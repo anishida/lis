@@ -1,3 +1,15 @@
+Version 2.1.26 (November 29, 2026)
+
+  - Added opt-in symbolic full-LU factorization, minimum-degree ordering, and fixed-pattern numeric reuse (-ilutp_symbolic, -ilutp_md, -ilutp_reuse) (thanks to Rafal Brzegowy).
+  - Extended the native Krylov eigensolver with 64-bit physical vector indexing, explicit callback budgets, and overflow validation (thanks to Rafal Brzegowy).
+  - Enhanced MFAMG with independently owned interpolation bases, improved hierarchy reuse, and consistent composite preconditioner setup (thanks to Rafal Brzegowy).
+  - Introduced managed Schur complement sessions with physical residual certification and versioned session diagnostics for linear and generalized eigenvalue problems (thanks to Rafal Brzegowy).
+  - Improved callback error propagation and recovery across linear solvers and nested eigensolvers, preventing invalid iterations and uncertified results (thanks to Rafal Brzegowy).
+  - Fixed BiCGSTAB(l) solution reconstruction with nonzero initial guesses and rejected zero eigenvectors during eigenpair residual certification (thanks to Rafal Brzegowy).
+  - Corrected transformed Block GLI convergence checks and preconditioner ownership cleanup, and hardened cached CSR refresh and ILUC/ILUT entry selection (thanks to Rafal Brzegowy).
+  - Improved solver configuration consistency, installed-header macro protection, ABI v3 checks, and serial USER contract regression coverage (thanks to Rafal Brzegowy).
+
+
 Version 2.1.25 (November 25, 2026)
 
   - Added an experimental opt-in MFAMG + native ILUTP composite preconditioner (-p mfamg_ilutp) with multiplicative residual correction and optional OpenMP ILUTP-RAS domain parallelism (thanks to Rafal Brzegowy).
