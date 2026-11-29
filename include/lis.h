@@ -27,7 +27,44 @@
 #ifndef __LIS_H__
 #define __LIS_H__
 
-#ifdef HAVE_CONFIG_H
+/* External clients may opt into the configuration installed alongside
+ * this header, without borrowing their own project's HAVE_CONFIG_H.
+ * Use matching include/library prefixes and compiler/MPI flags. */
+#if defined(LIS_USE_INSTALLED_CONFIG)
+/* Do not export Autoconf package identity into the consumer's namespace. */
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
+#pragma push_macro("PACKAGE")
+#undef PACKAGE
+#pragma push_macro("PACKAGE_BUGREPORT")
+#undef PACKAGE_BUGREPORT
+#pragma push_macro("PACKAGE_NAME")
+#undef PACKAGE_NAME
+#pragma push_macro("PACKAGE_STRING")
+#undef PACKAGE_STRING
+#pragma push_macro("PACKAGE_TARNAME")
+#undef PACKAGE_TARNAME
+#pragma push_macro("PACKAGE_URL")
+#undef PACKAGE_URL
+#pragma push_macro("PACKAGE_VERSION")
+#undef PACKAGE_VERSION
+#pragma push_macro("VERSION")
+#undef VERSION
+#pragma push_macro("LT_OBJDIR")
+#undef LT_OBJDIR
+#endif
+#include "lis_config.h"
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
+#pragma pop_macro("LT_OBJDIR")
+#pragma pop_macro("VERSION")
+#pragma pop_macro("PACKAGE_VERSION")
+#pragma pop_macro("PACKAGE_URL")
+#pragma pop_macro("PACKAGE_TARNAME")
+#pragma pop_macro("PACKAGE_STRING")
+#pragma pop_macro("PACKAGE_NAME")
+#pragma pop_macro("PACKAGE_BUGREPORT")
+#pragma pop_macro("PACKAGE")
+#endif
+#elif defined(HAVE_CONFIG_H)
 #include "lis_config.h"
 #else
 #ifdef HAVE_CONFIG_WIN_H
@@ -36,6 +73,9 @@
 #endif
 
 #include <math.h>
+#include "lis_abi.h"
+#include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 #undef HAVE_COMPLEX_H
@@ -43,7 +83,7 @@ extern "C" {
 #endif
 
 /**************************************/
-#define LIS_VERSION	"2.1.25"
+#define LIS_VERSION	"2.1.26"
 /**************************************/
 #include <stdio.h>
 #ifdef USE_COMPLEX
@@ -925,6 +965,10 @@ struct LIS_PRECON_STRUCT
 	LIS_INT ilutp_swap_count; /* number of dynamic column pivot swaps */
 	/* Optional column maximum scaling before ILUT/ILUTP pivoting. */
 	LIS_SCALAR *ilut_col_scale;
+	/* Built-in symbolic full-LU state; never uses public user_data. */
+	LIS_INT ilutp_symbolic_factor;
+	LIS_INT ilutp_symbolic_valid;
+	struct LIS_ILUTP_REUSE_STRUCT *ilutp_reuse;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 
@@ -1155,6 +1199,17 @@ struct LIS_SOLVER_STRUCT
 	LIS_INT *mfamg_contact_partition;
 	LIS_INT mfamg_contact_partition_n;
 	LIS_INT sequence_precon_mfamg_contact_aware;
+	/* Independent interpolation modes, appended to preserve existing offsets. */
+	LIS_VECTOR *amg_coarse_basis;
+	LIS_INT amg_coarse_basis_dim;
+	/* Configuration snapshot of the hierarchy construction controls. */
+	LIS_INT sequence_precon_mfamg_block_size;
+	LIS_INT sequence_precon_mfamg_fine_agg_factor;
+	LIS_INT sequence_precon_mfamg_vcycle_smooth_steps;
+	LIS_INT sequence_precon_mfamg_deep_sibling_merge;
+	/* Opt-in symbolic complete-fill LU; appended, existing offsets unchanged. */
+	LIS_INT ilutp_symbolic, ilutp_md, ilutp_reuse;
+	LIS_INT sequence_precon_ilutp_symbolic, sequence_precon_ilutp_md, sequence_precon_ilutp_reuse;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
@@ -1259,6 +1314,62 @@ struct LIS_ESOLVER_STRUCT
         LIS_INT inverse_recovery_shift_mask;
 };
 typedef struct LIS_ESOLVER_STRUCT *LIS_ESOLVER;
+
+/* Compile-time client description, NOT a query of the linked library.
+ * Compare with lis_abi_get_info before passing LIS objects across the
+ * ABI. Exact size checks catch many, not all, public layout mismatches. */
+#if defined(_MSC_VER)
+#define LIS_ABI_INLINE __inline
+#elif defined(__GNUC__) || defined(__clang__)
+#define LIS_ABI_INLINE __inline__
+#elif defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__>=199901L)
+#define LIS_ABI_INLINE inline
+#else
+#define LIS_ABI_INLINE
+#endif
+static LIS_ABI_INLINE void lis_abi_get_client_info(LIS_ABI_INFO *info)
+{
+    const uint16_t endian_probe=1;
+    if(!info) return;
+    info->version=LIS_ABI_INFO_VERSION;
+    info->struct_size=(uint32_t)sizeof(*info);
+    info->lis_int_bytes=(uint32_t)sizeof(LIS_INT);
+    info->lis_scalar_bytes=(uint32_t)sizeof(LIS_SCALAR);
+    info->lis_real_bytes=(uint32_t)sizeof(LIS_REAL);
+#ifdef _COMPLEX
+    info->scalar_kind=LIS_ABI_SCALAR_COMPLEX;
+#else
+    info->scalar_kind=LIS_ABI_SCALAR_REAL;
+#endif
+    info->flags=0;
+#ifdef USE_MPI
+    info->flags|=LIS_ABI_FLAG_MPI;
+#endif
+#ifdef _OPENMP
+    info->flags|=LIS_ABI_FLAG_OPENMP;
+#endif
+#ifdef USE_QUAD_PRECISION
+    info->flags|=LIS_ABI_FLAG_QUAD_SOLVER;
+#endif
+#ifdef _LONG__DOUBLE
+    info->flags|=LIS_ABI_FLAG_LONG_DOUBLE;
+#endif
+#if defined(_COMPLEX) && defined(_LONG__DOUBLE) && defined(HAVE_QUADMATH_H)
+    info->flags|=LIS_ABI_FLAG_FLOAT128;
+#endif
+    info->reserved=0;
+    info->pointer_bytes=(uint32_t)sizeof(void *);
+    info->endianness=*((const unsigned char *)&endian_probe)?
+        LIS_ABI_ENDIAN_LITTLE:LIS_ABI_ENDIAN_BIG;
+    info->comm_bytes=(uint32_t)sizeof(LIS_Comm);
+    info->vector_struct_bytes=(uint32_t)sizeof(struct LIS_VECTOR_STRUCT);
+    info->matrix_struct_bytes=(uint32_t)sizeof(struct LIS_MATRIX_STRUCT);
+    info->precon_struct_bytes=(uint32_t)sizeof(struct LIS_PRECON_STRUCT);
+    info->solver_struct_bytes=(uint32_t)sizeof(struct LIS_SOLVER_STRUCT);
+    info->esolver_struct_bytes=(uint32_t)sizeof(struct LIS_ESOLVER_STRUCT);
+}
+#undef LIS_ABI_INLINE
+
 
 struct LIS_CONV_OPTIONS_STRUCT
 {
@@ -1579,6 +1690,22 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_solver_set_mfamg_contact_partition(LIS_SOLVER solver,
 		LIS_INT nlocal, const LIS_INT *partition);
 	extern LIS_INT lis_solver_clear_near_nullspace(LIS_SOLVER solver);
+	/* Optional MFAMG interpolation basis. Copies caller vectors independently
+	 * of mathematical near-nullspace. With no explicit basis, MFAMG retains
+	 * its historical near-nullspace fallback. An explicit basis is not
+	 * deflation. Changes reset reusable sequence state; identical serial
+	 * default-precision vectors are a no-op. Retire caller-owned
+	 * preconditioners before changing the basis. nvec=0 clears it. */
+	extern LIS_INT lis_solver_set_amg_coarse_basis(LIS_SOLVER solver,
+		LIS_INT nvec, LIS_VECTOR vectors[]);
+	extern LIS_INT lis_solver_clear_amg_coarse_basis(LIS_SOLVER solver);
+	/* Dimension of the explicit basis, not the legacy fallback. */
+	extern LIS_INT lis_solver_get_amg_coarse_basis_dim(LIS_SOLVER solver,
+		LIS_INT *dim);
+	/* Copy one explicit mode to an already allocated compatible vector.
+	 * Zero-based index. Never exposes borrowed solver-owned storage. */
+	extern LIS_INT lis_solver_copy_amg_coarse_basis_vector(LIS_SOLVER solver,
+		LIS_INT index,LIS_VECTOR out);
 	extern LIS_INT lis_solver_set_gcrodr_recycle(
 		LIS_SOLVER solver, LIS_INT dim,
 		LIS_REAL keep_quality, LIS_REAL reject_quality);
@@ -1699,6 +1826,46 @@ extern LIS_INT lis_gesolve_matrix_session_get_esolver(
 extern LIS_INT lis_gesolve_matrix_session_solve(
     LIS_GESOLVE_MATRIX_SESSION session,LIS_MATRIX A,LIS_MATRIX B,
     LIS_VECTOR x,LIS_INT *policy_A,LIS_INT *policy_B);
+/* Diagnostics of the most recent session attempt, independent of the
+ * lifetime of the borrowed eigensolver. Numeric values are diagnostic,
+ * not certification of an eigenpair. A failure at VALIDATE or RETIRE can
+ * leave earlier committed results accessible; failures at PREPARE_A or
+ * later invalidate them. results_committed refers only to this attempt.
+ * iterations_available is false for an unsuccessful attempt with zero
+ * recorded iterations (zero may mean failure before iteration started).
+ * Explicit successful reset clears the report. */
+#define LIS_GESOLVE_STAGE_VALIDATE  1
+#define LIS_GESOLVE_STAGE_RETIRE    2
+#define LIS_GESOLVE_STAGE_PREPARE_A 3
+#define LIS_GESOLVE_STAGE_PREPARE_B 4
+#define LIS_GESOLVE_STAGE_SOLVE     5
+#define LIS_GESOLVE_STAGE_STORE     6
+#define LIS_GESOLVE_STAGE_COMPLETE 7
+#define LIS_GESOLVE_SESSION_REPORT_VERSION 1u
+typedef struct LIS_GESOLVE_SESSION_REPORT_STRUCT
+{
+    uint32_t struct_size,version;
+    LIS_INT stage;
+    LIS_INT return_code;
+    LIS_INT solver_called;
+    LIS_INT solver_api_return;
+    LIS_INT solver_status;
+    LIS_INT iterations_available;
+    LIS_INT iterations;
+    LIS_INT residual_available;
+    LIS_REAL residual_norm;
+    LIS_INT computed_nev;
+    LIS_INT results_committed;
+    LIS_INT cleanup_return;
+} LIS_GESOLVE_SESSION_REPORT;
+#define LIS_GESOLVE_SESSION_REPORT_V1_SIZE \
+    (offsetof(LIS_GESOLVE_SESSION_REPORT,cleanup_return)+sizeof(LIS_INT))
+extern LIS_INT lis_gesolve_matrix_session_get_report(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_GESOLVE_SESSION_REPORT *report);
+/* Sized form: v1 minimum; extra caller bytes remain untouched. */
+extern LIS_INT lis_gesolve_matrix_session_get_report_ex(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_GESOLVE_SESSION_REPORT *report,
+    size_t report_size);
 extern LIS_INT lis_gesolve_matrix_session_get_nev(
     LIS_GESOLVE_MATRIX_SESSION session,LIS_INT *computed_nev);
 extern LIS_INT lis_gesolve_matrix_session_get_eigenpair(

@@ -38,6 +38,9 @@ extern "C"
 {
 #endif
 	extern LIS_INT lis_solver_init(LIS_SOLVER solver);
+	/* Internal borrowed effective interpolation basis (explicit or legacy). */
+	extern LIS_INT lis_solver_amg_basis_dim(LIS_SOLVER solver);
+	extern LIS_VECTOR *lis_solver_amg_basis_vectors(LIS_SOLVER solver);
 	extern LIS_INT lis_solver_work_destroy(LIS_SOLVER solver);
 	extern LIS_INT lis_solver_sequence_prepare_precon(LIS_MATRIX A, LIS_SOLVER solver, LIS_PRECON *precon);
 	extern LIS_INT lis_solver_sequence_precon_destroy(LIS_SOLVER solver);
@@ -254,6 +257,13 @@ extern "C"
 /* FGMRES(m)       */
 /*******************/
 
+	/* Experimental internal projected-residual stop, synchronous and scoped
+	 * to one native solve. Nonzero requests a numerical stop after the
+	 * current Krylov approximation is applied, not convergence. */
+	typedef LIS_INT (*LIS_FGMRES_STOP)(LIS_INT,LIS_REAL,void *);
+	extern LIS_INT lis_fgmres_with_stop(LIS_SOLVER solver,LIS_FGMRES_STOP stop,void *data);
+	extern LIS_INT lis_solve_kernel_fgmres_stop(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+	    LIS_SOLVER solver,LIS_PRECON precon,LIS_FGMRES_STOP stop,void *data);
 	extern LIS_INT lis_fgmres(LIS_SOLVER solver);
 	extern LIS_INT lis_fgmres_quad(LIS_SOLVER solver);
 /*	extern LIS_INT lis_fgmres_switch(LIS_SOLVER solver);*/
