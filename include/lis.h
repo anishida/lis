@@ -969,6 +969,8 @@ struct LIS_PRECON_STRUCT
 	LIS_INT ilutp_symbolic_factor;
 	LIS_INT ilutp_symbolic_valid;
 	struct LIS_ILUTP_REUSE_STRUCT *ilutp_reuse;
+	/* Optional packed ILUTP numeric rows; index pattern and D remain FP64. */
+	float *ilutp_fp32_l, *ilutp_fp32_u;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 
@@ -1180,7 +1182,7 @@ struct LIS_SOLVER_STRUCT
 	LIS_INT sequence_precon_ilut_ras_overlap;
 	LIS_INT sequence_precon_ilut_ras_domains;
 	LIS_INT sequence_precon_ilut_schur;
-	/* Opt-in real-double serial ILUTP. Defaults off; tau defaults 0.5. */
+	/* ILUTP mode: 0 off, 1 FP64, 2 packed FP32 L/U. Tau defaults 0.5. */
 	LIS_INT ilutp_enabled;
 	LIS_REAL ilutp_threshold;
 	LIS_INT sequence_precon_ilutp_enabled;
