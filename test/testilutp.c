@@ -283,6 +283,33 @@ static int check_tau_zero(int rcm,int scale,int equil,double tau)
             if(!match)goto cleanup;
         }
     }
+#if !defined(USE_MPI)
+    /* tau=0, incomplete fill uses the legacy ILUT allocator. Check its
+     * numerical row ownership and exact row-major FP32 conversion. */
+    if(tau==0.0 && sizeof(LIS_SCALAR)==8)
+    {
+        size_t lp=0,up=0;
+        lis_precon_destroy(ppivot);ppivot=NULL;
+        err=lis_solver_set_option("-ilutp 2",pivot);if(err)goto cleanup;
+        err=lis_precon_create(pivot,&ppivot);
+        if(err){ppivot=NULL;goto cleanup;}
+        if(!ppivot->ilutp_fp32_l || !ppivot->ilutp_fp32_u)goto cleanup;
+        for(i=0;i<REG_N;i++)
+        {
+            if(ppivot->L->value[i] || ppivot->U->value[i] ||
+               ppivot->L->nnz[i]!=pbase->L->nnz[i] ||
+               ppivot->U->nnz[i]!=pbase->U->nnz[i])goto cleanup;
+            for(k=0;k<pbase->L->nnz[i];k++)
+                if(ppivot->L->index[i][k]!=pbase->L->index[i][k] ||
+                   ppivot->ilutp_fp32_l[lp++]!=(float)pbase->L->value[i][k])
+                    goto cleanup;
+            for(k=0;k<pbase->U->nnz[i];k++)
+                if(ppivot->U->index[i][k]!=pbase->U->index[i][k] ||
+                   ppivot->ilutp_fp32_u[up++]!=(float)pbase->U->value[i][k])
+                    goto cleanup;
+        }
+    }
+#endif
     failed=0;
 cleanup:
     if(failed)fprintf(stderr,
@@ -476,6 +503,32 @@ static int check_fp32_range_and_guards(void)
                pc->U->nnz[0]!=1 || pc->ilutp_fp32_u[0]!=0.0f)
                 goto done;
             lis_precon_destroy(pc);pc=NULL;
+#ifdef LIS_TEST_OOM
+            /* The packed L and U allocations are the last two tracked
+             * allocations in this non-symbolic setup. Test each failure,
+             * including cleanup of L when allocating U fails. */
+            {
+                size_t baseline=lis_test_oom_live(),calls,target;
+                lis_test_oom_begin(0);
+                err=lis_precon_create(solver,&pc);
+                lis_test_oom_end();
+                calls=lis_test_oom_calls();
+                if(err){pc=NULL;goto done;}
+                lis_precon_destroy(pc);pc=NULL;
+                if(calls<2 || lis_test_oom_live()!=baseline)goto done;
+                for(target=calls-1;target<=calls;target++)
+                {
+                    lis_test_oom_begin(target);
+                    err=lis_precon_create(solver,&pc);
+                    lis_test_oom_end();
+                    if(err)pc=NULL;
+                    if(err!=LIS_OUT_OF_MEMORY ||
+                       lis_test_oom_calls()!=target ||
+                       lis_test_oom_live()!=baseline)goto done;
+                }
+                puts("NATIVE_ILUTP_FP32 allocation failure cleanup PASS");
+            }
+#endif
             for(k=0;k<(LIS_INT)(sizeof(rejected)/sizeof(rejected[0]));k++)
             {
                 if(lis_solver_set_option_replace((char*)base,solver) ||
