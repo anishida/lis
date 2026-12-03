@@ -92,8 +92,7 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full, LIS_
     {
         if(!pc->ilutp_fp32_l || !pc->ilutp_fp32_u)goto cleanup;
         for(i=0;i<N;i++)
-            if((pc->L->nnz[i] && pc->L->value[i]) ||
-               (pc->U->nnz[i] && pc->U->value[i]))goto cleanup;
+            if(pc->L->value[i] || pc->U->value[i])goto cleanup;
     }
     else if(pc->ilutp_fp32_l || pc->ilutp_fp32_u)goto cleanup;
 
@@ -319,7 +318,8 @@ static int check_native_fp32(void)
     LIS_SOLVER solver=NULL;
     LIS_VECTOR b=NULL,x=NULL,truth=NULL,reference=NULL,work=NULL;
     LIS_PRECON pc=NULL;
-    LIS_INT i,mode,status,err;
+    LIS_INT i,k,step,mode,status,err;
+    LIS_UNSIGNED_INT sg,vg;
     LIS_REAL bn,rn;
     size_t count=0;
     int adj,failed=1;
@@ -355,11 +355,36 @@ static int check_native_fp32(void)
         for(i=0;i<REG_N;i++)
         {
             count+=(size_t)pc->L->nnz[i]+(size_t)pc->U->nnz[i];
-            if((pc->L->nnz[i] && pc->L->value[i]) ||
-               (pc->U->nnz[i] && pc->U->value[i]))goto done;
+            if(pc->L->value[i] || pc->U->value[i])goto done;
         }
     }
     if(!count)goto done;
+    /* Both SAFE and FROZEN_PATTERN must rebuild the compressed factor
+     * after numeric edits rather than write into released FP64 rows. */
+    for(step=0;step<2;step++)
+    {
+        if(lis_solver_set_sequence_precon_refresh_policy(solver,
+            step?LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN:
+                 LIS_SEQUENCE_PRECON_REFRESH_SAFE))goto done;
+        for(k=A->ptr[10];k<A->ptr[11];k++)
+            if(A->index[k]==10){A->value[k]*=1.15;break;}
+        if(k==A->ptr[11] || lis_matrix_mark_values_changed(A) ||
+           lis_matrix_get_generation(A,&sg,&vg) ||
+           lis_matvec(A,truth,b) || lis_vector_set_all(0,x) ||
+           lis_solve_sequence(A,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           lis_matvec(A,x,work) || lis_vector_axpy(-1.0,b,work) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(work,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-9)goto done;
+        pc=solver->sequence_precon;
+        if(!pc || !pc->ilutp_fp32_l || !pc->ilutp_fp32_u ||
+           solver->sequence_precon_value_generation!=vg ||
+           solver->sequence_precon_structure_generation!=sg)goto done;
+        for(i=0;i<REG_N;i++)
+            if(pc->L->value[i] || pc->U->value[i])goto done;
+    }
+    puts("NATIVE_ILUTP_FP32 numeric refresh SAFE/FROZEN_PATTERN PASS");
+
     /* Compare both native action paths with separately rebuilt factors. */
     for(adj=0;adj<2;adj++)
     {
@@ -391,6 +416,8 @@ static int check_native_fp32(void)
             diff=hypot(diff,(double)(x->value[i]-reference->value[i]));
             refnorm=hypot(refnorm,(double)reference->value[i]);
         }
+        /* Allow binary32 rounding amplified by these small factors;
+         * this is a fixture tolerance, not a general error bound. */
         if(!isfinite(diff) || !isfinite(refnorm) ||
            diff>2e-6*fmax(refnorm,1e-30))goto done;
     }
@@ -405,6 +432,70 @@ done:
     if(truth)lis_vector_destroy(truth);
     if(x)lis_vector_destroy(x);
     if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+
+/* A full 2x2 triangular factor with an exactly controlled off-diagonal:
+ * no scaling, no dropping, and diagonal-preferred pivoting. */
+static int check_fp32_range_and_guards(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT err,k,trial;
+    int failed=1;
+    const double values[]={1e-46,1e40};
+    const char *rejected[]={
+        "-p ilut -ilut_ras_overlap 1",
+        "-p ilut -adds true",
+        "-p hybrid",
+        "-p mfamg_ilutp",
+        "-p ilut -ilutp_symbolic 1"
+    };
+    const char *base="-i fgmres -p ilut -ilutp 2 -ilutp_threshold 0 "
+        "-ilutp_full 1 -ilutp_full_limit 32 -ilut_drop 0 "
+        "-ilu_pivot_tol 0 -scale none -omp_num_threads 1";
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    for(trial=0;trial<2;trial++)
+    {
+        if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+           lis_matrix_set_size(A,0,2) ||
+           lis_matrix_set_value(LIS_INS_VALUE,0,0,1.0,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,1,1,1.0,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,0,1,values[trial],A) ||
+           lis_matrix_set_type(A,LIS_MATRIX_CSR) ||
+           lis_matrix_assemble(A) || lis_solver_create(&solver) ||
+           lis_solver_set_option((char*)base,solver) ||
+           lis_solver_set_matrix(A,solver))goto done;
+        err=lis_precon_create(solver,&pc);
+        if(err)pc=NULL; /* factory frees partial state */
+        if(trial==0)
+        {
+            if(err || !pc || !pc->ilutp_fp32_u ||
+               pc->U->nnz[0]!=1 || pc->ilutp_fp32_u[0]!=0.0f)
+                goto done;
+            lis_precon_destroy(pc);pc=NULL;
+            for(k=0;k<(LIS_INT)(sizeof(rejected)/sizeof(rejected[0]));k++)
+            {
+                if(lis_solver_set_option_replace((char*)base,solver) ||
+                   lis_solver_set_option((char*)rejected[k],solver) ||
+                   lis_solver_set_matrix(A,solver))goto done;
+                err=lis_precon_create(solver,&pc);
+                if(err)pc=NULL;
+                if(err!=LIS_ERR_NOT_IMPLEMENTED)goto done;
+            }
+        }
+        else if(err!=LIS_BREAKDOWN)goto done;
+        lis_solver_destroy(solver);solver=NULL;
+        lis_matrix_destroy(A);A=NULL;
+    }
+    puts("NATIVE_ILUTP_FP32 underflow/overflow and unsupported options PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_ILUTP_FP32 range/guard FAIL\n");
+    if(pc)lis_precon_destroy(pc);
+    if(solver)lis_solver_destroy(solver);
     if(A)lis_matrix_destroy(A);
     return failed;
 }
@@ -1053,6 +1144,7 @@ int main(int argc,char **argv)
     failed|=check_fgmres_sequence();
 #if !defined(USE_MPI)
     failed|=check_native_fp32();
+    failed|=check_fp32_range_and_guards();
 #endif
     failed|=check_no_swap_kernel();
     failed|=check_option_replace();
