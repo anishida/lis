@@ -1667,6 +1667,11 @@ lis_ilut_ordered_apply(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X,
     LIS_INT i,j,n=solver->A->n,err;
     LIS_SCALAR colscale;
     LIS_VECTOR rhs=pc->ilut_work_b,sol=pc->ilut_work_x;
+    if((pc->ilutp_fp32_l || pc->ilutp_fp32_u) &&
+       (!B || !X || B->n!=n || X->n!=n ||
+        B->precision!=LIS_PRECISION_DEFAULT ||
+        X->precision!=LIS_PRECISION_DEFAULT))
+        return LIS_ERR_NOT_IMPLEMENTED;
     if(pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid)
         return LIS_ERR_ILL_ARG;
     if(!rhs || !sol || !pc->ilut_perm || !pc->ilut_row_scale)
