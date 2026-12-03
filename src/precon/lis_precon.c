@@ -861,6 +861,7 @@ LIS_INT lis_precon_init(LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_IN;
 
+	/* Includes the optional ILUTP FP32 pointers for both constructors. */
 	memset(precon,0,sizeof(struct LIS_PRECON_STRUCT));
 
 	LIS_DEBUG_FUNC_OUT;
@@ -926,6 +927,21 @@ LIS_INT lis_precon_get_user_data(LIS_PRECON precon, void **user_data)
     return LIS_SUCCESS;
 }
 
+/* Keep the FP32 option from silently selecting another preconditioner. */
+#undef __FUNC__
+#define __FUNC__ "lis_precon_validate_ilutp_mode"
+static LIS_INT lis_precon_validate_ilutp_mode(LIS_SOLVER solver,LIS_INT type)
+{
+    if(solver->ilutp_enabled==LIS_ILUTP_FP32 &&
+       (type!=LIS_PRECON_TYPE_ILUT || solver->options[LIS_OPTIONS_ADDS]))
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "-ilutp 2 requires -p ilut without additive Schwarz");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+    return LIS_SUCCESS;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_precon_create"
 LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
@@ -937,6 +953,8 @@ LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
 
 	*precon     = NULL;
 	precon_type = solver->options[LIS_OPTIONS_PRECON];
+	err=lis_precon_validate_ilutp_mode(solver,precon_type);
+	if(err)return err;
 
 	*precon = (LIS_PRECON)lis_malloc( sizeof(struct LIS_PRECON_STRUCT),"lis_precon_create::precon" );
 	if( NULL==*precon )
@@ -1001,6 +1019,8 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
 
 	*precon     = NULL;
 	precon_type = solver->options[LIS_OPTIONS_PRECON];
+	err=lis_precon_validate_ilutp_mode(solver,precon_type);
+	if(err)return err;
 
 	*precon = (LIS_PRECON)lis_malloc( sizeof(struct LIS_PRECON_STRUCT),"lis_precon_psd_create::precon" );
 	if( NULL==*precon )
@@ -1216,6 +1236,8 @@ LIS_INT lis_precon_destroy(LIS_PRECON precon)
 		lis_ilutp_destroy_attached(precon);
 		lis_free(precon->ilut_perm);
 		lis_free(precon->ilutp_colperm);
+		lis_free(precon->ilutp_fp32_l);
+		lis_free(precon->ilutp_fp32_u);
 		lis_free(precon->ilut_col_scale);
 		lis_free(precon->ilut_row_scale);
 		if(precon->ilut_work_b) lis_vector_destroy(precon->ilut_work_b);

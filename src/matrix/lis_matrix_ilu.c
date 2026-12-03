@@ -113,7 +113,7 @@ LIS_INT lis_matrix_ilu_create(LIS_INT n, LIS_INT bs, LIS_MATRIX_ILU *A)
 #define __FUNC__ "lis_matrix_ilu_setCR"
 LIS_INT lis_matrix_ilu_setCR(LIS_MATRIX_ILU A)
 {
-	LIS_INT n;
+	LIS_INT n,i;
 	LIS_SCALAR **value;
 
 	LIS_DEBUG_FUNC_IN;
@@ -126,6 +126,8 @@ LIS_INT lis_matrix_ilu_setCR(LIS_MATRIX_ILU A)
 		return LIS_OUT_OF_MEMORY;
 	}
 
+	/* Empty scalar rows have no numerical allocation. */
+	for(i=0;i<n;i++) value[i]=NULL;
 	A->value = value;
 
 	LIS_DEBUG_FUNC_OUT;
