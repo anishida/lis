@@ -937,6 +937,9 @@ LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
 
 	*precon     = NULL;
 	precon_type = solver->options[LIS_OPTIONS_PRECON];
+	if(solver->ilutp_enabled==2 &&
+	   (precon_type!=LIS_PRECON_TYPE_ILUT || solver->options[LIS_OPTIONS_ADDS]))
+	    return LIS_ERR_NOT_IMPLEMENTED;
 
 	*precon = (LIS_PRECON)lis_malloc( sizeof(struct LIS_PRECON_STRUCT),"lis_precon_create::precon" );
 	if( NULL==*precon )
@@ -1001,6 +1004,9 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
 
 	*precon     = NULL;
 	precon_type = solver->options[LIS_OPTIONS_PRECON];
+	if(solver->ilutp_enabled==2 &&
+	   (precon_type!=LIS_PRECON_TYPE_ILUT || solver->options[LIS_OPTIONS_ADDS]))
+	    return LIS_ERR_NOT_IMPLEMENTED;
 
 	*precon = (LIS_PRECON)lis_malloc( sizeof(struct LIS_PRECON_STRUCT),"lis_precon_psd_create::precon" );
 	if( NULL==*precon )
@@ -1216,6 +1222,8 @@ LIS_INT lis_precon_destroy(LIS_PRECON precon)
 		lis_ilutp_destroy_attached(precon);
 		lis_free(precon->ilut_perm);
 		lis_free(precon->ilutp_colperm);
+		lis_free(precon->ilutp_fp32_l);
+		lis_free(precon->ilutp_fp32_u);
 		lis_free(precon->ilut_col_scale);
 		lis_free(precon->ilut_row_scale);
 		if(precon->ilut_work_b) lis_vector_destroy(precon->ilut_work_b);
