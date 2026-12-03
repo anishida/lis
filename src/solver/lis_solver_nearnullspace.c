@@ -12,6 +12,9 @@
 #endif
 
 #include <math.h>
+#include <float.h>
+#include <stdint.h>
+#include "lis_solver_capabilities.h"
 
 #include "lislib.h"
 
@@ -308,6 +311,79 @@ lis_solver_near_nullspace_factor(
 }
 
 
+/* The balanced mode uses a symmetric positive coarse operator.
+ * Normalized basis vectors permit an operator-scale roundoff floor
+ * in addition to relative coarse pivots. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+#undef __FUNC__
+#define __FUNC__ "lis_balanced_coarse_factor"
+static LIS_INT lis_balanced_coarse_factor(LIS_INT n,LIS_SCALAR *e,LIS_SCALAR *l,
+                                           double operator_scale,LIS_INT rows)
+{
+    LIS_INT i,j,k;
+    double d,scale=0.0,a,b,tol,roundoff;
+    if(!(operator_scale>0) || !isfinite(operator_scale) || rows<=0)goto fail;
+    roundoff=16.0*DBL_EPSILON*sqrt((double)rows);
+    for(i=0;i<n;i++)
+        for(j=0;j<n;j++)
+        {
+            a=(double)e[(size_t)i*n+j];
+            if(!isfinite(a))goto fail;
+            if(fabs(a)>scale)scale=fabs(a);
+        }
+    if(!(scale>0))goto fail;
+    tol=64.0*DBL_EPSILON*(double)n;
+    for(i=0;i<n;i++)
+        for(j=0;j<=i;j++)
+        {
+            a=(double)e[(size_t)i*n+j];
+            b=(double)e[(size_t)j*n+i];
+            /* E may be tiny due to cancellation in AZ. Scale the
+             * symmetry check by A, not by the cancelled coarse energy. */
+            if(fabs(a/operator_scale-b/operator_scale)>roundoff)goto fail;
+            d=0.5*a+0.5*b;
+            for(k=0;k<j;k++)
+                d-=l[(size_t)i*n+k]*l[(size_t)j*n+k];
+            if(i==j)
+            {
+                if(!isfinite(d) || !(d/scale>tol) ||
+                   !(d/operator_scale>roundoff))goto fail;
+                l[(size_t)i*n+j]=sqrt(d);
+            }
+            else
+            {
+                d/=l[(size_t)j*n+j];
+                if(!isfinite(d))goto fail;
+                l[(size_t)i*n+j]=d;
+            }
+        }
+    return LIS_SUCCESS;
+fail:
+    LIS_SETERR(LIS_BREAKDOWN,"balanced coarse matrix is nonsymmetric, nonpositive or numerically rank deficient\n");
+    return LIS_BREAKDOWN;
+}
+
+static LIS_INT lis_balanced_coarse_solve(LIS_NEAR_NULLSPACE_COARSE c,
+                                        const LIS_SCALAR *rhs,LIS_SCALAR *x)
+{
+    LIS_INT i,j,n=c->dim;
+    for(i=0;i<n;i++)
+    {
+        x[i]=rhs[i];
+        for(j=0;j<i;j++)x[i]-=c->LU[(size_t)i*n+j]*x[j];
+        x[i]/=c->LU[(size_t)i*n+i];
+        if(!isfinite((double)x[i]))return LIS_BREAKDOWN;
+    }
+    for(i=n;i-->0;)
+    {
+        for(j=i+1;j<n;j++)x[i]-=c->LU[(size_t)j*n+i]*x[j];
+        x[i]/=c->LU[(size_t)i*n+i];
+        if(!isfinite((double)x[i]))return LIS_BREAKDOWN;
+    }
+    return LIS_SUCCESS;
+}
+#endif
+
 #undef __FUNC__
 #define __FUNC__ "lis_solver_near_nullspace_coarse_solve"
 LIS_INT
@@ -348,6 +424,10 @@ lis_solver_near_nullspace_coarse_solve(
         return LIS_ERR_ILL_ARG;
     }
 
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(coarse->balanced)return lis_balanced_coarse_solve(coarse,rhs,x);
+#endif
 
     n =
         coarse->dim;
@@ -481,6 +561,21 @@ lis_solver_near_nullspace_apply(
     if(solver->A==NULL)
         return LIS_ERR_ILL_ARG;
 
+    if(coarse->balanced)
+    {
+        LIS_UNSIGNED_INT sg,vg;
+        if(!solver->precon || solver->precon->precon_type!=LIS_PRECON_TYPE_JACOBI ||
+           !solver->precon->D || solver->precon->D->n!=solver->A->n ||
+           b->n!=solver->A->n || x->n!=solver->A->n ||
+           b->precision!=LIS_PRECISION_DEFAULT || x->precision!=LIS_PRECISION_DEFAULT ||
+           coarse->matrix!=solver->A ||
+           lis_matrix_get_generation(solver->A,&sg,&vg) ||
+           sg!=coarse->structure_generation || vg!=coarse->value_generation)
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"balanced coarse state is stale or incompatible\n");
+            return LIS_ERR_ILL_ARG;
+        }
+    }
 
     k =
         coarse->dim;
@@ -576,6 +671,21 @@ lis_solver_near_nullspace_apply(
         return err;
 
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(coarse->balanced)
+    {
+        /* x = D^-1 (I-AQ)b. Form Z^T A x using stored AZ and
+         * subtract Q A x, retaining the original Qb coefficients. */
+        for(i=0;i<k;i++)
+        {
+            err=lis_vector_dot(coarse->AZ[i],x,&coarse->coeff[i]);
+            if(err)return err;
+        }
+        err=lis_balanced_coarse_solve(coarse,coarse->coeff,coarse->coeff);
+        if(err)return err;
+        for(i=0;i<k;i++)coarse->rhs[i]-=coarse->coeff[i];
+    }
+#endif
     for(i=0;i<k;i++)
     {
         err =
@@ -589,6 +699,11 @@ lis_solver_near_nullspace_apply(
     }
 
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(coarse->balanced)
+        for(i=0;i<n;i++)
+            if(!isfinite((double)x->value[i]))return LIS_BREAKDOWN;
+#endif
     return LIS_SUCCESS;
 }
 
@@ -630,8 +745,44 @@ lis_solver_near_nullspace_coarse_setup(
         solver->near_nullspace_dim;
 
 
+    if(solver->near_nullspace_balanced)
+    {
+        LIS_INT issues;
+        err=lis_solver_check_nullspace_configuration(solver,&issues);
+        if(err)return err;
+        if(issues || A->matrix_type!=LIS_MATRIX_CSR ||
+           A->status<=LIS_MATRIX_ASSEMBLING || A->is_scaled || A->is_splited ||
+           A->nprocs!=1 || scale!=LIS_SCALE_NONE)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"balanced correction requires unscaled assembled serial CSR, CG/FGMRES, Jacobi and a basis\n");
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+        /* Positive actual Jacobi storage is required even for manual stale
+         * reuse. Full SPD of the physical operator is a caller contract. */
+        if(!solver->precon || solver->precon->precon_type!=LIS_PRECON_TYPE_JACOBI ||
+           !solver->precon->D || solver->precon->D->n!=A->n)
+            return LIS_ERR_ILL_ARG;
+        for(i=0;i<A->n;i++)
+        {
+            if(!isfinite((double)solver->precon->D->value[i]) ||
+               !(solver->precon->D->value[i]>0))
+            {
+                LIS_SETERR1(LIS_BREAKDOWN,"balanced Jacobi inverse diagonal invalid at row %D\n",i);
+                return LIS_BREAKDOWN;
+            }
+        }
+#endif
+    }
     if(k==0)
         return LIS_SUCCESS;
+
+    /* Dense coarse indexing uses LIS_INT, including in the MPI path. */
+    if((size_t)k>SIZE_MAX/sizeof(LIS_VECTOR) ||
+       (size_t)k>SIZE_MAX/sizeof(LIS_INT) ||
+       (size_t)k>SIZE_MAX/sizeof(LIS_SCALAR)/(size_t)k ||
+       (uint64_t)k>(uint64_t)(sizeof(LIS_INT)==4?INT32_MAX:INT64_MAX)/(uint64_t)k)
+        return LIS_OUT_OF_MEMORY;
 
 
     if(
@@ -723,6 +874,14 @@ lis_solver_near_nullspace_coarse_setup(
     coarse->rhs = NULL;
     coarse->coeff = NULL;
     coarse->ready = LIS_FALSE;
+    coarse->balanced = solver->near_nullspace_balanced;
+    coarse->matrix = A;
+    coarse->structure_generation = coarse->value_generation = 0;
+    if(coarse->balanced)
+    {
+        err=lis_matrix_get_generation(A,&coarse->structure_generation,&coarse->value_generation);
+        if(err)goto fail;
+    }
 
 
     coarse->Z =
@@ -874,7 +1033,18 @@ lis_solver_near_nullspace_coarse_setup(
                 goto fail;
         }
 
-
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+        if(coarse->balanced)
+        {
+            double norm=0.0;
+            for(l=0;l<n;l++)norm=hypot(norm,(double)coarse->Z[i]->value[l]);
+            if(!(norm>0.0) || !isfinite(norm))
+            {
+                err=LIS_BREAKDOWN;goto fail;
+            }
+            for(l=0;l<n;l++)coarse->Z[i]->value[l]/=norm;
+        }
+#endif
     }
 
 
@@ -974,11 +1144,30 @@ lis_solver_near_nullspace_coarse_setup(
 #endif
 
 
-    err =
-        lis_solver_near_nullspace_factor(
-            k,
-            coarse->LU,
-            coarse->pivots);
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(coarse->balanced)
+    {
+        double operator_scale=0.0,row;
+        LIS_INT entry;
+        /* The maximum absolute CSR row sum bounds the physical
+         * operator scale (also for duplicate stored entries). */
+        for(i=0;i<n;i++)
+        {
+            row=0.0;
+            for(entry=A->ptr[i];entry<A->ptr[i+1];entry++)
+                row+=fabs(A->value[entry]);
+            if(!isfinite(row))
+            {
+                LIS_SETERR(LIS_BREAKDOWN,"nonfinite balanced operator row norm\n");
+                err=LIS_BREAKDOWN;goto fail;
+            }
+            if(row>operator_scale)operator_scale=row;
+        }
+        err=lis_balanced_coarse_factor(k,coarse->E,coarse->LU,operator_scale,n);
+    }
+    else
+#endif
+        err=lis_solver_near_nullspace_factor(k,coarse->LU,coarse->pivots);
 
 
     if(err)

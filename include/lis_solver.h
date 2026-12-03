@@ -403,6 +403,9 @@ struct LIS_NEAR_NULLSPACE_COARSE_STRUCT
         LIS_SCALAR *coeff;
 
         LIS_INT ready;
+        LIS_INT balanced;
+        LIS_MATRIX matrix;
+        LIS_UNSIGNED_INT structure_generation,value_generation;
 };
 
 extern LIS_INT lis_solver_near_nullspace_coarse_setup(

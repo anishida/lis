@@ -1357,6 +1357,18 @@ LIS_INT lis_psolve_dispatch(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
 
 
 
+        if(solver->near_nullspace_balanced)
+        {
+                if(precon_type!=LIS_PRECON_TYPE_JACOBI ||
+                   !solver->near_nullspace_coarse ||
+                   !solver->near_nullspace_coarse->balanced)
+                {
+                        LIS_SETERR(LIS_ERR_ILL_ARG,"balanced preconditioner requires ready Jacobi coarse state\n");
+                        return LIS_ERR_ILL_ARG;
+                }
+                return lis_solver_near_nullspace_apply(solver,b,x,psolve);
+        }
+
         if(
                 (
                     solver->options[LIS_OPTIONS_SOLVER]
@@ -1493,6 +1505,9 @@ LIS_INT lis_psolveh_dispatch(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
 		LIS_SETERR(LIS_ERR_ILL_ARG,"invalid built-in preconditioner type\n");
 		return LIS_ERR_ILL_ARG;
 	}
+    /* The real balanced Jacobi operator is self-adjoint. */
+    if(solver->near_nullspace_balanced)
+        return lis_psolve_dispatch(solver,b,x);
 	return lis_psolveh_xxx[precon_type](solver,b,x);
 }
 
