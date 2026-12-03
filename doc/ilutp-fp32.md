@@ -23,8 +23,9 @@ apart from a sentinel for an empty factor. Index arrays, row tables,
 inverse diagonal and work vectors are additional storage. Setup
 temporarily needs both representations; peak memory is not halved.
 No speedup or convergence equivalence is guaranteed for ill-conditioned
-systems. Out-of-range, nonfinite or nonzero-to-zero conversions fail
-with a solver error; use mode 1 if FP32 storage is unsuitable.
+systems. Out-of-range and nonfinite coefficients fail with a solver error and a
+message suggesting mode 1. Tiny off-diagonal entries may round to zero;
+the inverse diagonal remains FP64 and must be finite and nonzero.
 
 The initial implementation supports non-MPI, real-double CSR and
 one active OpenMP thread, ordinary incomplete and full-fill ILUTP,
@@ -36,4 +37,6 @@ LIS and dependent applications together.
 
 The native regression checks the actual released FP64 rows, both
 triangular action directions, the sequence cache mode switch and
-physical residual on an incomplete factor.
+physical residual on an incomplete factor. Numerical changes in a
+sequence rebuild the FP32 factor instead of updating released FP64
+rows in place. Range tests cover off-diagonal underflow and overflow.
