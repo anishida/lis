@@ -1756,6 +1756,13 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 /*NEH support for extended "solve_kernel" workflow*/
     extern LIS_INT lis_solver_set_matrix(LIS_MATRIX A, LIS_SOLVER solver);
 	extern LIS_INT lis_solve(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
+        /* Unpreconditioned block CG for real SPD systems. All diagnostics
+         * are caller-owned; scalar_steps and relative_residual have nrhs entries. */
+        #define LIS_BLOCK_CG_MAX_RHS 16
+        extern LIS_INT lis_solve_block_cg(
+            LIS_MATRIX A, LIS_INT nrhs, LIS_VECTOR b[], LIS_VECTOR x[],
+            LIS_INT maxiter, LIS_REAL tol, LIS_INT *block_steps,
+            LIS_INT scalar_steps[], LIS_REAL relative_residual[]);
      extern LIS_INT lis_solve_sequence(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
      extern LIS_INT lis_solve_sequence_with_precon_matrix(LIS_MATRIX A, LIS_MATRIX precon_A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
      extern LIS_INT lis_solver_reset_sequence(LIS_SOLVER solver);
