@@ -5869,11 +5869,11 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	if(strcmp(arg1,"-ilutp")==0)
 	{
 		if(arg2!=NULL && strcmp(arg2,"1")==0)
-			solver->ilutp_enabled=1;
+			solver->ilutp_enabled=LIS_ILUTP_FP64;
 		else if(arg2!=NULL && strcmp(arg2,"2")==0)
-			solver->ilutp_enabled=2;
+			solver->ilutp_enabled=LIS_ILUTP_FP32;
 		else if(arg2!=NULL && strcmp(arg2,"0")==0)
-			solver->ilutp_enabled=0;
+			solver->ilutp_enabled=LIS_ILUTP_OFF;
 		else
 		{
 			LIS_SETERR(LIS_ERR_ILL_ARG,"-ilutp expects 0, 1 (FP64), or 2 (FP32 L/U)\n");
