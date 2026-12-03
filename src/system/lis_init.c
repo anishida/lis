@@ -295,7 +295,7 @@ LIS_INT lis_text2args(char *text, LIS_ARGS *args)
     strcpy(buf,text);
     p=buf;
     f=LIS_TRUE;
-    while(*p!='\0' && f)
+    while(f && *p!='\0')
     {
         while(*p==' ' || *p=='\t' || *p=='\n' || *p=='\r') p++;
         s1=p;
@@ -315,8 +315,10 @@ LIS_INT lis_text2args(char *text, LIS_ARGS *args)
             *p=(char)tolower(*p);
             p++;
         }
+        /* Do not advance beyond the terminating NUL. The next loop
+         * condition must never inspect uninitialized buffer bytes. */
         if(*p=='\0') f=LIS_FALSE;
-        *p++='\0';
+        else *p++='\0';
         k1=(LIS_INT)strlen(s1);
         k2=(LIS_INT)strlen(s2);
         if(k1>0 && k2>0)

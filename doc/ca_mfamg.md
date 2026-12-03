@@ -91,3 +91,88 @@ real contact snapshots before selecting a production default.
 
 Changing the public `LIS_SOLVER_STRUCT` size extends the ABI; applications
 using the struct must be rebuilt against matching LIS headers/library.
+
+
+## Independent USERDEF example for saddle-point constraints
+
+For an explicitly partitioned symmetric KKT system
+`[K G^T; G -C]`, the application may instead register a diagonal
+Schur preconditioner using the existing USERDEF lifecycle. The reference
+implementation in `test/testcondense_lis.c` uses
+
+```
+D = diag(K)
+s_i = C_ii + sum_j G_ij^2 / D_jj
+P = diag(D, diag(s_i))
+```
+
+Setup costs O(nnz) work and O(n) additional storage; application costs
+O(n). The test application binds an explicit contiguous primal/dual split to
+its current solver before setup. The USERDEF context owns the inverse
+diagonal and stores the split, matrix identity and generation counters.
+The binding is serial and test-local, not a generic concurrent field
+configuration API. It must provide an assembled, unsplit, unscaled serial
+real-double CSR matrix with positive primal diagonal and nonnegative
+constraint regularization diagonal. The reference rejects nonfinite
+or nonpositive resulting diagonal entries, including an unregularized
+empty constraint. These checks do not prove that the full KKT matrix is
+nonsingular or that its primal block is SPD.
+
+The example registers `kktschur` locally through
+`lis_precon_register_ex`, uses FGMRES and releases its state through the
+registered destructor. It is not a new built-in option, does not alter
+CA-MFAMG, and does not implement a full Schur solve, contact active-set
+logic, MPI, or automatic field identification. Rebuild the preconditioner after changes to the matrix or field layout.
+Callbacks reject a different matrix, nonzero count or structure/value
+generation. Call the matrix generation API after any direct coefficient
+edit. The example does not register numerical refresh callbacks.
+
+The default `testcondense_lis` regression exercises manufactured
+symmetric indefinite systems with zero and positive constraint
+regularization, verifies the diagonal formula, the known solution and
+the true full residual, and checks rejection of an empty constraint and stale matrix generation.
+These small tests establish an integration contract, not performance or
+mesh-independent convergence for realistic contact models.
+
+
+### Lower triangular variant
+
+The same diagonal factors can also be used with the nonsymmetric
+lower block-triangular preconditioner
+
+```
+P_L = [ D   0 ]
+      [ G  -S ],   S = diag(s_i).
+
+P_L^{-1} b:
+    x_u = D^{-1} b_u
+    x_l = S^{-1} (G x_u - b_l)
+
+P_L^{-T} b:
+    x_l = -S^{-1} b_l
+    x_u = D^{-1} (b_u - G^T x_l)
+```
+
+The example registers this separately as `kkttri`, with a distinct
+transpose callback. Both actions traverse the lower coupling block
+from the same CSR matrix, use the same diagonal state, and support
+exact input/output aliasing. No extra vector allocation or inner
+iteration is necessary during application. The setup assumptions of
+the diagonal example apply, including unique CSR entries and an
+unchanged matrix snapshot. The application cost increases from O(n)
+to O(n + nnz(G)) work (or O(n + nnz of the dual rows) for the actual
+CSR traversal). The extra persistent storage is still O(n).
+
+The triangular preconditioner is not SPD: use a nonsymmetric
+Krylov method such as FGMRES, not CG or MINRES. The example uses
+serial loops, including the transpose scatter, and introduces no
+OpenMP race or new build dependency. It is not a general FieldSplit
+implementation or a contact active-set solver.
+
+The default regression checks the forward and transpose
+triangular equations independently using the manufactured block
+entries, verifies in-place application, and solves the original KKT
+systems with both preconditioners using identical FGMRES settings.
+It logs iteration counts and independently recomputed full residuals;
+it deliberately does not require the triangular method to converge
+faster on a six-DOF example.
