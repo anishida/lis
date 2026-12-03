@@ -85,6 +85,8 @@ lis_psolve_builtin_unavailable(
 }
 
 
+#include "lis_precon_kkt.inc"
+
 LIS_PRECON_CREATE_XXX lis_precon_create_xxx[] = {
         lis_precon_create_none, lis_precon_create_jacobi, lis_precon_create_iluk,
         lis_precon_create_ssor, lis_precon_create_hybrid, lis_precon_create_is,
@@ -92,7 +94,8 @@ LIS_PRECON_CREATE_XXX lis_precon_create_xxx[] = {
         lis_precon_create_ilut, lis_precon_create_bjacobi,
         lis_precon_builtin_unavailable,
         lis_precon_create_mfamg,
-        lis_precon_create_mfamg_ilutp
+        lis_precon_create_mfamg_ilutp,
+        lis_precon_create_kkt
 };
 
 /*NEH support for extended "solve_kernel" workflow*/
@@ -103,6 +106,7 @@ LIS_PRECON_PSD_CREATE_XXX lis_precon_psd_create_xxx[] = {
         NULL,                   NULL,
         lis_precon_builtin_unavailable,
         lis_precon_create_mfamg,
+        lis_precon_builtin_unavailable,
         lis_precon_builtin_unavailable
 };
 
@@ -114,6 +118,7 @@ LIS_PRECON_PSD_UPDATE_XXX lis_precon_psd_update_xxx[] = {
         NULL,                   NULL,
         lis_precon_builtin_unavailable,
         lis_precon_psd_update_mfamg,
+        lis_precon_builtin_unavailable,
         lis_precon_builtin_unavailable
 };
 
@@ -123,7 +128,8 @@ LIS_PSOLVE_XXX lis_psolve_xxx[] = {
         lis_psolve_sainv,    lis_psolve_saamg,  lis_psolve_iluc,
         lis_psolve_ilut_csr, lis_psolve_bjacobi, lis_psolve_adds,
         lis_psolve_mfamg,
-        lis_psolve_mfamg_ilutp
+        lis_psolve_mfamg_ilutp,
+        lis_psolve_kkt
 };
 
 LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
@@ -132,7 +138,8 @@ LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
         lis_psolveh_sainv,    lis_psolveh_saamg,  lis_psolveh_iluc,
         lis_psolveh_ilut_csr, lis_psolveh_bjacobi, lis_psolveh_adds,
         lis_psolve_builtin_unavailable,
-        lis_psolve_builtin_unavailable
+        lis_psolve_builtin_unavailable,
+        lis_psolveh_kkt
 };
 
 LIS_PRECON_REGISTER *precon_register_top = NULL;
@@ -861,7 +868,7 @@ LIS_INT lis_precon_init(LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_IN;
 
-	/* Includes the optional ILUTP FP32 pointers for both constructors. */
+	/* Initialize all owned optional contexts, including FP32 ILUTP and KKT. */
 	memset(precon,0,sizeof(struct LIS_PRECON_STRUCT));
 
 	LIS_DEBUG_FUNC_OUT;
@@ -973,12 +980,13 @@ LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
 		LIS_CALLBACK_INVOKE(err,precon_register_top[precon_type-LIS_PRECON_TYPE_USERDEF].pcreate(solver,*precon));
 	}
 	else if( (precon_type==LIS_PRECON_TYPE_MFAMG ||
-          precon_type==LIS_PRECON_TYPE_MFAMG_ILUTP) &&
+          precon_type==LIS_PRECON_TYPE_MFAMG_ILUTP ||
+          precon_type==LIS_PRECON_TYPE_KKT) &&
          solver->options[LIS_OPTIONS_ADDS] )
     {
         LIS_SETERR(
             LIS_ERR_NOT_IMPLEMENTED,
-            "MFAMG-based preconditioners do not support additive Schwarz\n");
+            "MFAMG-based and KKT preconditioners do not support additive Schwarz\n");
 
         err =
             LIS_ERR_NOT_IMPLEMENTED;
@@ -1209,6 +1217,8 @@ LIS_INT lis_precon_destroy(LIS_PRECON precon)
 
 	if( precon )
 	{
+        lis_kkt_destroy(precon->kkt);
+        precon->kkt=NULL;
 	    if( precon->user_destroy )
 	    {
 	        err = precon->user_destroy(precon);

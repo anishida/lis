@@ -92,6 +92,8 @@ lis_solver_set_option_replace(
         solver->params[i] = fresh->params[i];
 
     /* This parsed option is stored outside the public options[] array. */
+    solver->kkt_primal = fresh->kkt_primal;
+    solver->kkt_triangular = fresh->kkt_triangular;
     solver->mfamg_block_size = fresh->mfamg_block_size;
     solver->mfamg_fine_agg_factor = fresh->mfamg_fine_agg_factor;
     solver->mfamg_vcycle_smooth_steps = fresh->mfamg_vcycle_smooth_steps;
@@ -206,6 +208,9 @@ lis_solver_set_option_replace_if_changed(
         }
     }
 
+    if(!different && (solver->kkt_primal!=fresh->kkt_primal ||
+                      solver->kkt_triangular!=fresh->kkt_triangular))
+        different = LIS_TRUE;
     if(!different && solver->mfamg_block_size!=fresh->mfamg_block_size)
         different = LIS_TRUE;
     if(!different && solver->mfamg_fine_agg_factor!=fresh->mfamg_fine_agg_factor)

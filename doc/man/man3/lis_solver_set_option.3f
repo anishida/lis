@@ -200,6 +200,16 @@ The drop criterion
 .IP "-ilut_rate [5.0]"
 The ration of maximum fill-in
 .RE
+.IP "-p {\fIkkt\fR|14}"
+Native diagonal or lower triangular KKT Schur preconditioner for real-double
+serial unscaled CSR saddle-point systems and GMRES-family solvers.
+.RS
+.IP "-kkt_primal NP"
+Required number of contiguous primal unknowns (0 < NP < n).
+.IP "-kkt_triangular {0|1} [0]"
+0 applies the positive block diagonal approximation; 1 applies the
+inverse lower triangular KKT approximation.
+.RE
 .IP "-adds \fItrue\fR"
 Additive Schwarz
 .RS 

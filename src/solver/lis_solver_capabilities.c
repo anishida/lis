@@ -44,6 +44,12 @@ lis_solver_get_effective_preconditioner(
         return LIS_ERR_NOT_IMPLEMENTED;
     }
 
+    if(inner==LIS_PRECON_TYPE_KKT)
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"KKT Schur is not supported inside Hybrid");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+
     /* Hybrid has no independent composite option scope. Match its
      * constructor rather than advertising an unusable leaf. */
     if(inner==LIS_PRECON_TYPE_MFAMG_ILUTP)

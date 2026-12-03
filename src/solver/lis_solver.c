@@ -65,7 +65,6 @@
  ************************************************/
 
 #define LIS_SOLVERS_LEN                 27
-#define LIS_PRECON_TYPE_LEN            14
 
 
 LIS_SOLVER_CHECK_PARAMS lis_solver_check_params[] = {
@@ -202,7 +201,7 @@ LIS_INT LIS_SOLVER_OPTACT[] = {
 };
 
 char *lis_solver_atoi[]    = {"cg", "bicg", "cgs", "bicgstab", "bicgstabl", "gpbicg", "tfqmr","orthomin", "gmres", "jacobi", "gs", "sor", "bicgsafe", "cr", "bicr", "crs", "bicrstab", "gpbicr", "bicrsafe", "fgmres", "idrs", "idr1", "minres", "cocg", "cocr", "gcrodr", "fgcrodr"};
-char *lis_precon_atoi[]    = {"none", "jacobi", "ilu", "ssor", "hybrid", "is", "sainv", "saamg", "iluc", "ilut", "bjacobi", "", "mfamg", "mfamg_ilutp"};
+char *lis_precon_atoi[]    = {"none", "jacobi", "ilu", "ssor", "hybrid", "is", "sainv", "saamg", "iluc", "ilut", "bjacobi", "", "mfamg", "mfamg_ilutp", "kkt"};
 char *lis_storage_atoi[]   = {"csr", "csc", "msr", "dia", "ell", "jad", "bsr", "bsc", "vbr", "coo", "dns"};
 char *lis_print_atoi[]     = {"none", "mem", "out", "all"};
 char *lis_scale_atoi[]     = {"none", "jacobi", "symm_diag"};
@@ -211,7 +210,7 @@ char *lis_precision_atoi[] = {"double", "quad", "switch"};
 char *lis_conv_cond_atoi[] = {"nrm2_r", "nrm2_b", "nrm1_b"};
 
 char *lis_solvername[] = {"", "CG", "BiCG", "CGS", "BiCGSTAB", "BiCGSTAB(l)", "GPBiCG", "TFQMR", "Orthomin", "GMRES", "Jacobi",	"Gauss-Seidel", "SOR", "BiCGSafe", "CR", "BiCR", "CRS", "BiCRSTAB", "GPBiCR", "BiCRSafe", "FGMRES", "IDR(s)", "IDR(1)", "MINRES", "COCG", "COCR", "GCRO-DR", "FGCRO-DR"};
-char *lis_preconname[] = {"none", "Jacobi", "ILU", "SSOR", "Hybrid", "I+S", "SAINV", "SAAMG", "Crout ILU", "ILUT", "Block Jacobi", "", "MFAMG", "MFAMG+P"};
+char *lis_preconname[] = {"none", "Jacobi", "ILU", "SSOR", "Hybrid", "I+S", "SAINV", "SAAMG", "Crout ILU", "ILUT", "Block Jacobi", "", "MFAMG", "MFAMG+P", "KKT Schur"};
 
 char *lis_returncode[] = {"LIS_SUCCESS", "LIS_ILL_OPTION", "LIS_BREAKDOWN", "LIS_OUT_OF_MEMORY", "LIS_MAXITER", "LIS_NOT_IMPLEMENTED", "LIS_ERR_FILE_IO"};
 char *lis_precisionname[] = {"double", "quad", "switch"};
@@ -319,6 +318,8 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_contact_partition = NULL;
 	solver->mfamg_contact_partition_n = 0;
 	solver->sequence_precon_mfamg_contact_aware = 0;
+	solver->kkt_primal = solver->kkt_triangular = 0;
+	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
 	solver->sequence_precon_mfamg_block_size = 1;
 	solver->sequence_precon_mfamg_fine_agg_factor = 0;
 	solver->sequence_precon_mfamg_vcycle_smooth_steps = 1;
@@ -2831,6 +2832,10 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 		return LIS_FALSE;
 	}
 
+	if(solver->sequence_precon_kkt_primal!=solver->kkt_primal ||
+	   solver->sequence_precon_kkt_triangular!=solver->kkt_triangular)
+		return LIS_FALSE;
+
 	if(solver->sequence_precon_ilut_rcm!=solver->ilut_rcm ||
 	   solver->sequence_precon_ilut_row_scale!=solver->ilut_row_scale ||
 	   solver->sequence_precon_ilutp_enabled!=solver->ilutp_enabled ||
@@ -2882,6 +2887,8 @@ static void lis_solver_sequence_precon_snapshot(
 
 	solver->sequence_precon_mfamg_contact_aware =
 		solver->mfamg_contact_aware;
+	solver->sequence_precon_kkt_primal=solver->kkt_primal;
+	solver->sequence_precon_kkt_triangular=solver->kkt_triangular;
 	solver->sequence_precon_mfamg_block_size=solver->mfamg_block_size;
 	solver->sequence_precon_mfamg_fine_agg_factor=solver->mfamg_fine_agg_factor;
 	solver->sequence_precon_mfamg_vcycle_smooth_steps=solver->mfamg_vcycle_smooth_steps;
@@ -2935,6 +2942,7 @@ LIS_INT lis_solver_sequence_precon_destroy(LIS_SOLVER solver)
 	solver->sequence_precon_matrix_type = LIS_MATRIX_NULL;
 	solver->sequence_precon_is_scaled = LIS_FALSE;
 	solver->sequence_precon_type = LIS_PRECON_TYPE_NONE;
+	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
 	solver->sequence_precon_age = 0;
 	solver->sequence_precon_half_mode =
 		LIS_PRECON_HALF_OFF;
@@ -5832,6 +5840,36 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 		else solver->ilutp_reuse=enabled;
 		return LIS_SUCCESS;
 	}
+    if(strcmp(arg1,"-kkt_primal")==0)
+    {
+        char *end=NULL;
+        unsigned long long parsed,maxval =
+            sizeof(LIS_INT)==4 ? INT32_MAX : INT64_MAX;
+        if(!arg2 || arg2[0]<'0' || arg2[0]>'9')
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_primal requires a positive integer");
+            return LIS_ERR_ILL_ARG;
+        }
+        errno=0;
+        parsed=strtoull(arg2,&end,10);
+        if(errno==ERANGE || end==arg2 || *end!='\0' || !parsed || parsed>maxval)
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_primal is out of LIS_INT range");
+            return LIS_ERR_ILL_ARG;
+        }
+        solver->kkt_primal=(LIS_INT)parsed;
+        return LIS_SUCCESS;
+    }
+    if(strcmp(arg1,"-kkt_triangular")==0)
+    {
+        if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1")))
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_triangular expects 0 or 1");
+            return LIS_ERR_ILL_ARG;
+        }
+        solver->kkt_triangular=(arg2[0]=='1');
+        return LIS_SUCCESS;
+    }
 	if(strcmp(arg1,"-ilutp_full_limit")==0)
 	{
 		char *end=NULL;
