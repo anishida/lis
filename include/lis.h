@@ -1798,6 +1798,24 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_esolver_set_refine_gap_fraction(LIS_REAL fraction, LIS_ESOLVER esolver);
 	extern LIS_INT lis_esolve(LIS_MATRIX A, LIS_VECTOR x, LIS_SCALAR *evalue0, LIS_ESOLVER esolver);
 	extern LIS_INT lis_gesolve(LIS_MATRIX A, LIS_MATRIX B, LIS_VECTOR x, LIS_SCALAR *evalue0, LIS_ESOLVER esolver);
+        /* Locally optimal block iteration for real symmetric A, SPD B.
+         * All vectors and result arrays are supplied by the caller. */
+        #define LIS_LOBPCG_MAX_MODES 8
+        typedef LIS_INT (*LIS_LOBPCG_PRECON)(LIS_INT iteration,LIS_INT mode,
+            LIS_VECTOR residual,LIS_VECTOR correction,void *user_data);
+        extern LIS_INT lis_gesolve_lobpcg(
+            LIS_MATRIX A,LIS_MATRIX B,LIS_INT nmodes,LIS_VECTOR x[],
+            LIS_INT maxiter,LIS_REAL tol,LIS_LOBPCG_PRECON precon,
+            void *user_data,LIS_SCALAR eigenvalues[],LIS_REAL residuals[],
+            LIS_INT *iterations);
+        /* Optional independent action-relative residual gate.
+         * physical_tol=0 disables the gate (both residuals are still returned).
+         * All output arrays must have nmodes disjoint entries. */
+        extern LIS_INT lis_gesolve_lobpcg_ex(
+            LIS_MATRIX A,LIS_MATRIX B,LIS_INT nmodes,LIS_VECTOR x[],
+            LIS_INT maxiter,LIS_REAL tol,LIS_REAL physical_tol,
+            LIS_LOBPCG_PRECON precon,void *user_data,LIS_SCALAR eigenvalues[],
+            LIS_REAL residuals[],LIS_REAL physical_residuals[],LIS_INT *iterations);
 /* Generic, conservative matrix-pair generalized eigensolver session.
  * The session owns both CSR caches and the eigensolver.  A previous
  * eigensolver is fully retired before either cache changes. Only the
