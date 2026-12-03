@@ -112,6 +112,8 @@ lis_precon_release_ilut_numeric_values(
  * in the existing ILU objects. Commit the conversion only after both
  * allocations and all conversions succeed; destruction remains safe. */
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+#undef __FUNC__
+#define __FUNC__ "lis_ilutp_pack_fp32"
 static LIS_INT lis_ilutp_pack_fp32(LIS_PRECON pc)
 {
     LIS_MATRIX_ILU factors[2]={pc->L,pc->U};
@@ -122,13 +124,23 @@ static LIS_INT lis_ilutp_pack_fp32(LIS_PRECON pc)
     float w;
 
     if(pc->ilutp_fp32_l || pc->ilutp_fp32_u)
-        return LIS_ERR_ILL_ARG; /* conversion is deliberately one-shot */
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"ILUTP FP32 conversion requires fresh factors");
+        return LIS_ERR_ILL_ARG;
+    }
     if(!pc->D || !pc->ilutp_colperm || sizeof(LIS_SCALAR)!=8 ||
        sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24)
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "ILUTP FP32 requires real-double factors and binary32 float");
         return LIS_ERR_NOT_IMPLEMENTED;
+    }
     for(i=0;i<pc->D->n;i++)
         if(!isfinite((double)pc->D->value[i]) || pc->D->value[i]==0)
+        {
+            LIS_SETERR(LIS_BREAKDOWN,"ILUTP FP32 requires finite nonzero inverse diagonal");
             return LIS_BREAKDOWN;
+        }
     for(f=0;f<2;f++)
     {
         LIS_MATRIX_ILU a=factors[f];
@@ -183,6 +195,8 @@ fail:
 
 /* Substitutions use the original index rows and packed numerical
  * coefficients. All arithmetic and the inverse diagonal remain FP64. */
+#undef __FUNC__
+#define __FUNC__ "lis_ilutp_fp32_apply"
 static LIS_INT lis_ilutp_fp32_apply(LIS_PRECON pc,LIS_VECTOR b,
                                    LIS_VECTOR sol,LIS_INT adjoint)
 {
@@ -195,7 +209,11 @@ static LIS_INT lis_ilutp_fp32_apply(LIS_PRECON pc,LIS_VECTOR b,
     if(!lv || !uv || b->n!=n || sol->n!=n ||
        b->precision!=LIS_PRECISION_DEFAULT ||
        sol->precision!=LIS_PRECISION_DEFAULT)
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "ILUTP FP32 factor apply requires matching default-precision vectors");
         return LIS_ERR_NOT_IMPLEMENTED;
+    }
     for(i=0;i<n;i++)
     {
         upper+=(size_t)U->nnz[i];
@@ -239,8 +257,7 @@ static LIS_INT lis_ilutp_fp32_apply(LIS_PRECON pc,LIS_VECTOR b,
                 x[L->index[i][k]]-=(LIS_SCALAR)lv[pos+(size_t)k]*x[i];
         }
     }
-    for(i=0;i<n;i++)
-        if(!isfinite((double)x[i]))return LIS_BREAKDOWN;
+    /* The ordered dispatcher checks the final, rescaled output. */
     return LIS_SUCCESS;
 }
 #endif
@@ -757,16 +774,36 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
     if(solver->ilutp_enabled==LIS_ILUTP_FP32)
     {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"ILUTP FP32 requires a non-MPI real build");
         return LIS_ERR_NOT_IMPLEMENTED;
 #else
         if(sizeof(LIS_SCALAR)!=8 || !solver->A ||
-           solver->A->matrix_type!=LIS_MATRIX_CSR || solver->ilutp_symbolic ||
-           solver->ilutp_md || solver->ilutp_reuse ||
-           solver->ilut_ras_overlap>=0 || solver->ilut_schur ||
-           solver->options[LIS_OPTIONS_ADDS] ||
-           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
-           solver->precon_half_mode!=LIS_PRECON_HALF_OFF)
+           solver->A->matrix_type!=LIS_MATRIX_CSR ||
+           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+                "ILUTP FP32 requires real-double CSR and double solver arithmetic");
             return LIS_ERR_NOT_IMPLEMENTED;
+        }
+        if(solver->ilutp_symbolic || solver->ilutp_md || solver->ilutp_reuse)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+                "ILUTP FP32 is incompatible with symbolic LU, MD and numeric reuse");
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
+        if(solver->ilut_ras_overlap>=0 || solver->ilut_schur ||
+           solver->options[LIS_OPTIONS_ADDS])
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+                "ILUTP FP32 does not support RAS, Schur or additive Schwarz");
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
+        if(solver->precon_half_mode!=LIS_PRECON_HALF_OFF)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+                "ILUTP FP32 cannot be combined with FP16 storage");
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
 #endif
     }
 
@@ -1662,17 +1699,23 @@ LIS_INT lis_precon_create_ilut_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 
 /* Apply in factor coordinates; no preprocessor-dependent else chains. */
+/* Global factors must not enter the block-local OpenMP kernels.
+ * Keep global symbolic LU and packed FP32 substitutions separate. */
+#undef __FUNC__
+#define __FUNC__ "lis_ilut_factor_apply"
 static LIS_INT lis_ilut_factor_apply(LIS_SOLVER solver,LIS_VECTOR rhs,
                                     LIS_VECTOR sol,LIS_INT adjoint)
 {
     LIS_PRECON pc=solver->precon;
     LIS_INT err;
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    LIS_INT i,n=solver->A->n;
+#endif
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
     if(pc->ilutp_fp32_l || pc->ilutp_fp32_u)
         return lis_ilutp_fp32_apply(pc,rhs,sol,adjoint);
 #endif
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX)
-    LIS_INT i,n=solver->A->n;
     if(pc->ilutp_colperm && pc->ilutp_symbolic_factor && pc->ilutp_symbolic_valid) {
         LIS_INT k; LIS_SCALAR *x=sol->value; LIS_MATRIX_ILU L=pc->L,U=pc->U;
         memcpy(x,rhs->value,(size_t)n*sizeof(*x));
@@ -1684,7 +1727,6 @@ static LIS_INT lis_ilut_factor_apply(LIS_SOLVER solver,LIS_VECTOR rhs,
             for(i=n;i-->0;) for(k=0;k<L->nnz[i];k++) x[L->index[i][k]]-=L->value[i][k]*x[i];
         }
         return LIS_SUCCESS;
-
     }
 #endif
     pc->ilut_apply_active=1;
@@ -1701,6 +1743,8 @@ static LIS_INT lis_ilut_factor_apply(LIS_SOLVER solver,LIS_VECTOR rhs,
  * Workspace ownership is per preconditioner; concurrent applies to
  * the SAME preconditioner must be externally serialized.
  */
+#undef __FUNC__
+#define __FUNC__ "lis_ilut_ordered_apply"
 static LIS_INT
 lis_ilut_ordered_apply(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X,
                        LIS_INT adjoint)
@@ -1713,7 +1757,11 @@ lis_ilut_ordered_apply(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X,
        (!B || !X || B->n!=n || X->n!=n ||
         B->precision!=LIS_PRECISION_DEFAULT ||
         X->precision!=LIS_PRECISION_DEFAULT))
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "ILUTP FP32 requires matching default-precision input and output vectors");
         return LIS_ERR_NOT_IMPLEMENTED;
+    }
     if(pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid)
         return LIS_ERR_ILL_ARG;
     if(!rhs || !sol || !pc->ilut_perm || !pc->ilut_row_scale)
@@ -1758,7 +1806,10 @@ lis_ilut_ordered_apply(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X,
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX)
         if((pc->ilutp_fp32_l || pc->ilutp_fp32_u) &&
            !isfinite((double)X->value[pc->ilut_perm[j]]))
+        {
+            LIS_SETERR(LIS_BREAKDOWN,"ILUTP FP32 produced a nonfinite output");
             return LIS_BREAKDOWN;
+        }
 #endif
     }
     return LIS_SUCCESS;
@@ -1768,11 +1819,14 @@ lis_ilut_ordered_apply(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X,
 #define __FUNC__ "lis_psolve_ilut_csr"
 LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 {
-    /* The packed factor may only be accessed via the ordered dispatcher. */
-    if(solver && solver->precon &&
-       (solver->precon->ilutp_fp32_l || solver->precon->ilutp_fp32_u) &&
-       (!solver->precon->ilut_perm || solver->precon->ilut_apply_active))
-        return LIS_ERR_ILL_ARG;
+	/* The packed factor may only be accessed via the ordered dispatcher. */
+	if(solver && solver->precon &&
+	   (solver->precon->ilutp_fp32_l || solver->precon->ilutp_fp32_u) &&
+	   (!solver->precon->ilut_perm || solver->precon->ilut_apply_active))
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,"ILUTP FP32 requires the ordered dispatcher");
+		return LIS_ERR_ILL_ARG;
+	}
 	if(solver && solver->precon && solver->precon->ilut_ras)
 		return lis_psolve_ilut_ras(solver,B,X);
 	if(solver && solver->precon && solver->precon->ilut_perm &&
@@ -2015,11 +2069,14 @@ LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 #define __FUNC__ "lis_psolveh_ilut_csr"
 LIS_INT lis_psolveh_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 {
-    /* The packed factor may only be accessed via the ordered dispatcher. */
-    if(solver && solver->precon &&
-       (solver->precon->ilutp_fp32_l || solver->precon->ilutp_fp32_u) &&
-       (!solver->precon->ilut_perm || solver->precon->ilut_apply_active))
-        return LIS_ERR_ILL_ARG;
+	/* The packed factor may only be accessed via the ordered dispatcher. */
+	if(solver && solver->precon &&
+	   (solver->precon->ilutp_fp32_l || solver->precon->ilutp_fp32_u) &&
+	   (!solver->precon->ilut_perm || solver->precon->ilut_apply_active))
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,"ILUTP FP32 requires the ordered dispatcher");
+		return LIS_ERR_ILL_ARG;
+	}
 	if(solver && solver->precon && solver->precon->ilut_ras)
 	{
 		LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
