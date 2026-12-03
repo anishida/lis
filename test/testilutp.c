@@ -346,7 +346,7 @@ static int check_native_fp32(void)
     LIS_VECTOR b=NULL,x=NULL,truth=NULL,reference=NULL,work=NULL;
     LIS_PRECON pc=NULL;
     LIS_INT i,k,step,mode,status,err;
-    LIS_UNSIGNED_INT sg,vg;
+    LIS_UNSIGNED_INT sg,vg,old_sg,old_vg;
     LIS_REAL bn,rn;
     size_t count=0;
     int adj,failed=1;
@@ -392,12 +392,19 @@ static int check_native_fp32(void)
     {
         if(lis_solver_set_sequence_precon_refresh_policy(solver,
             step?LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN:
-                 LIS_SEQUENCE_PRECON_REFRESH_SAFE))goto done;
+                 LIS_SEQUENCE_PRECON_REFRESH_SAFE) ||
+           lis_matrix_get_generation(A,&old_sg,&old_vg))goto done;
         for(k=A->ptr[10];k<A->ptr[11];k++)
             if(A->index[k]==10){A->value[k]*=1.15;break;}
         if(k==A->ptr[11] || lis_matrix_mark_values_changed(A) ||
            lis_matrix_get_generation(A,&sg,&vg) ||
-           lis_matvec(A,truth,b) || lis_vector_set_all(0,x) ||
+           sg!=old_sg || vg==old_vg)goto done;
+        /* A direct frozen update must refuse without destroying the
+         * borrowed cached factor; the sequence manager owns teardown. */
+        if(step && (lis_precon_update_ilut_frozen(solver,pc)!=LIS_ERR_NOT_IMPLEMENTED ||
+           !pc->ilutp_fp32_l || !pc->ilutp_fp32_u ||
+           solver->sequence_precon!=pc))goto done;
+        if(lis_matvec(A,truth,b) || lis_vector_set_all(0,x) ||
            lis_solve_sequence(A,b,x,solver) ||
            lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
            lis_matvec(A,x,work) || lis_vector_axpy(-1.0,b,work) ||
@@ -411,6 +418,20 @@ static int check_native_fp32(void)
             if(pc->L->value[i] || pc->U->value[i])goto done;
     }
     puts("NATIVE_ILUTP_FP32 numeric refresh SAFE/FROZEN_PATTERN PASS");
+
+    /* Nonfinite physical output is diagnosed by the ordered apply,
+     * including the inverse permutation and output scaling. */
+    {
+        LIS_SCALAR saved=b->value[0];
+        LIS_PRECON saved_pc=solver->precon;
+        b->value[0]=(LIS_SCALAR)NAN;
+        solver->precon=pc;
+        err=lis_psolve_ilut_csr(solver,b,x);
+        b->value[0]=saved;
+        solver->precon=saved_pc;
+        if(err!=LIS_BREAKDOWN)goto done;
+        puts("NATIVE_ILUTP_FP32 nonfinite output rejected PASS");
+    }
 
     /* Compare both native action paths with separately rebuilt factors. */
     for(adj=0;adj<2;adj++)
