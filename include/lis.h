@@ -1223,6 +1223,8 @@ struct LIS_SOLVER_STRUCT
 	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower). */
 	LIS_INT kkt_primal, kkt_triangular;
 	LIS_INT sequence_precon_kkt_primal, sequence_precon_kkt_triangular;
+	/* Optional AUTO MFAMG reuse policy, independent of manual max age. */
+	LIS_INT sequence_mfamg_max_age, sequence_mfamg_iteration_budget;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
@@ -1761,6 +1763,8 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_solver_set_num_threads(LIS_SOLVER solver, LIS_INT num_threads);
 	extern LIS_INT lis_solver_get_num_threads(LIS_SOLVER solver, LIS_INT *num_threads);
 	extern LIS_INT lis_solver_set_sequence_precon_max_age(LIS_SOLVER solver, LIS_INT max_age);
+	/* (0,0) disables; positive values enable bounded adaptive MFAMG reuse. */
+	extern LIS_INT lis_solver_set_sequence_mfamg_adaptive(LIS_SOLVER solver, LIS_INT max_age, LIS_INT iteration_budget);
 	extern LIS_INT lis_solver_get_sequence_precon_max_age(LIS_SOLVER solver, LIS_INT *max_age);
 	extern LIS_INT lis_solver_get_sequence_precon_age(LIS_SOLVER solver, LIS_INT *age);
         extern LIS_INT lis_solver_get_rhistory(LIS_SOLVER solver, LIS_VECTOR v);

@@ -250,6 +250,8 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->sequence_precon_is_scaled = LIS_FALSE;
 	solver->sequence_precon_type = LIS_PRECON_TYPE_NONE;
 	solver->sequence_precon_max_age = 0;
+	solver->sequence_mfamg_max_age = 0;
+	solver->sequence_mfamg_iteration_budget = 0;
 	solver->sequence_precon_age = 0;
 	solver->precon_half_mode = LIS_PRECON_HALF_OFF;
 	solver->ilut_rcm = 0;
@@ -3049,6 +3051,24 @@ LIS_INT lis_solver_sequence_prepare_precon(
                    return LIS_SUCCESS;
            }
 
+           /* Adaptive AUTO is restricted to native standalone MFAMG.
+            * The finest operator is borrowed, while coarse levels and
+            * transfer data may remain stale for a bounded number of solves. */
+           if(solver->sequence_mfamg_max_age>0 &&
+              solver->sequence_policy==LIS_SEQUENCE_POLICY_AUTO &&
+              precon_type==LIS_PRECON_TYPE_MFAMG)
+           {
+               if(solver->sequence_precon_age<solver->sequence_mfamg_max_age)
+               {
+                   solver->sequence_precon_age++;
+                   solver->precon=solver->sequence_precon;
+                   *precon=solver->sequence_precon;
+                   return LIS_SUCCESS;
+               }
+               /* Force new aggregation, not only a frozen numeric update. */
+               goto rebuild_precon;
+           }
+
            /*
             * Refresh only numerical preconditioner state.
             */
@@ -3124,6 +3144,7 @@ LIS_INT lis_solver_sequence_prepare_precon(
                    LIS_PRECON_TYPE_NONE;
    }
 
+rebuild_precon:
    if( solver->sequence_precon!=NULL )
    {
            err = lis_solver_sequence_precon_destroy(solver);
@@ -3380,6 +3401,29 @@ LIS_INT lis_solver_get_sequence_precon_refresh_policy(
 
 
 #undef __FUNC__
+#define __FUNC__ "lis_solver_set_sequence_mfamg_adaptive"
+LIS_INT lis_solver_set_sequence_mfamg_adaptive(
+    LIS_SOLVER solver,LIS_INT max_age,LIS_INT iteration_budget)
+{
+    LIS_INT err;
+    if(!solver || max_age<0 || iteration_budget<0 ||
+       ((max_age==0)!=(iteration_budget==0)))
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,
+            "adaptive MFAMG requires (0,0) or positive age and iteration budget");
+        return LIS_ERR_ILL_ARG;
+    }
+    if(solver->sequence_mfamg_max_age==max_age &&
+       solver->sequence_mfamg_iteration_budget==iteration_budget)
+        return LIS_SUCCESS;
+    err=lis_solver_sequence_precon_destroy(solver);
+    if(err)return err;
+    solver->sequence_mfamg_max_age=max_age;
+    solver->sequence_mfamg_iteration_budget=iteration_budget;
+    return LIS_SUCCESS;
+}
+
+#undef __FUNC__
 #define __FUNC__ "lis_solver_set_sequence_precon_max_age"
 LIS_INT lis_solver_set_sequence_precon_max_age(
     LIS_SOLVER solver,
@@ -3396,7 +3440,7 @@ LIS_INT lis_solver_set_sequence_precon_max_age(
     }
 
     solver->sequence_precon_max_age = max_age;
-    solver->sequence_precon_age = 0;
+    if(!solver->sequence_mfamg_max_age)solver->sequence_precon_age = 0;
 
     LIS_DEBUG_FUNC_OUT;
     return LIS_SUCCESS;
@@ -3947,6 +3991,27 @@ lis_solver_sequence_clear_active_recycle(
 }
 
 
+/* Adaptive policy uses the existing independently computed physical
+ * residual. The iteration budget is a rebuild trigger only for stale
+ * hierarchies, never a new stopping tolerance for a fresh solve. */
+static LIS_INT lis_sequence_mfamg_adaptive_retry(LIS_SOLVER solver)
+{
+    if(!solver->sequence_true_residual_valid ||
+       !isfinite((double)solver->sequence_true_relative_residual))
+    {
+        solver->retcode=LIS_BREAKDOWN;
+        return LIS_TRUE;
+    }
+    if(solver->sequence_true_relative_residual>
+       fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]))
+    {
+        if(solver->retcode==LIS_SUCCESS)solver->retcode=LIS_MAXITER;
+        return LIS_TRUE;
+    }
+    return solver->sequence_precon_age>0 &&
+           solver->iter>solver->sequence_mfamg_iteration_budget;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solve_sequence_with_precon_matrix"
 LIS_INT lis_solve_sequence_with_precon_matrix(
@@ -3960,6 +4025,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     LIS_INT nsolver;
     LIS_INT had_sequence_precon;
     LIS_INT recycling_solver;
+    LIS_INT adaptive, retry;
 
     LIS_INT saved_num_threads;
     LIS_INT thread_scope_changed;
@@ -3973,6 +4039,32 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
             LIS_ERR_ILL_ARG,
             "invalid sequence solve arguments\n");
         return LIS_ERR_ILL_ARG;
+    }
+
+    adaptive=(solver->sequence_mfamg_max_age>0);
+    if(adaptive)
+    {
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+        solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+        return LIS_ERR_NOT_IMPLEMENTED;
+#else
+        if(sizeof(LIS_SCALAR)!=8 || A!=precon_A ||
+           A->matrix_type!=LIS_MATRIX_CSR || A->nprocs!=1 ||
+           A->is_scaled || A->is_splited ||
+           solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+           solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+           solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+           solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+           solver->options[LIS_OPTIONS_ADDS] || solver->nullspace_dim ||
+           solver->setup || solver->convergence || solver->monitor)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+                "adaptive MFAMG requires AUTO standalone FGMRES/MFAMG, unscaled real-double serial CSR and default convergence");
+            solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
+#endif
     }
 
     err = lis_solver_thread_scope_begin(
@@ -4087,7 +4179,13 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
         return err;
     }
 
-    if( !lis_solver_sequence_retryable(solver) )
+    retry=lis_solver_sequence_retryable(solver);
+    if(adaptive)
+    {
+        had_sequence_precon=(solver->sequence_precon_age>0);
+        if(lis_sequence_mfamg_adaptive_retry(solver))retry=LIS_TRUE;
+    }
+    if(!retry)
     {
         solver->sequence_diag_first_retcode = solver->retcode;
         solver->sequence_diag_final_retcode = solver->retcode;
@@ -4246,6 +4344,11 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
         (solver->retcode==LIS_MAXITER || solver->retcode==LIS_BREAKDOWN) )
         (void)lis_solver_sequence_retryable(solver);
 
+    if(!err && adaptive)
+    {
+        (void)lis_solver_sequence_retryable(solver);
+        (void)lis_sequence_mfamg_adaptive_retry(solver);
+    }
     solver->sequence_diag_final_retcode = solver->retcode;
 
     if( err )

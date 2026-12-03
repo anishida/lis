@@ -1174,6 +1174,121 @@ done:
 }
 #endif
 
+
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+static LIS_INT build_adaptive_chain(LIS_MATRIX *a)
+{
+    LIS_INT i,err;
+    err=lis_matrix_create(LIS_COMM_WORLD,a);if(err)return err;
+    err=lis_matrix_set_size(*a,0,32);if(err)return err;
+    for(i=0;i<32;i++)
+    {
+        err=lis_matrix_set_value(LIS_INS_VALUE,i,i,2.0,*a);if(err)return err;
+        if(i>0){err=lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,*a);if(err)return err;}
+        if(i<31){err=lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-1.0,*a);if(err)return err;}
+    }
+    err=lis_matrix_set_type(*a,LIS_MATRIX_CSR);if(err)return err;
+    return lis_matrix_assemble(*a);
+}
+
+static int check_native_adaptive_mfamg(void)
+{
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,r=NULL,z=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_INT i,k,step,age,status,expected;
+    LIS_UNSIGNED_INT sg,vg,old_sg,old_vg;
+    LIS_REAL bn,rn;
+    int failed=1;
+    const LIS_INT ages[]={0,1,2,0,0,0};
+    const char *profile="-i fgmres -p mfamg -scale none -print none "
+                        "-maxiter 150 -restart 30 -tol 1e-10";
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    if(build_adaptive_chain(&a) ||
+       lis_vector_duplicate(a,&b) || lis_vector_duplicate(a,&x) ||
+       lis_vector_duplicate(a,&truth) || lis_vector_duplicate(a,&r) ||
+       lis_vector_duplicate(a,&z) || lis_solver_create(&solver) ||
+       lis_vector_set_all(1,z) ||
+       lis_solver_set_option((char*)profile,solver) ||
+       lis_solver_set_amg_coarse_basis(solver,1,&z) ||
+       lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO) ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,2,150))goto done;
+    if(lis_solver_set_sequence_mfamg_adaptive(solver,0,1)!=LIS_ERR_ILL_ARG ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,-1,1)!=LIS_ERR_ILL_ARG)
+        goto done;
+    for(step=0;step<6;step++)
+    {
+        /* Reconfigure only once: fresh solves must not retry even when
+         * they exceed the quality budget. The next stale solve must. */
+        if(step==4 && lis_solver_set_sequence_mfamg_adaptive(solver,2,1))
+            goto done;
+        if(step)
+        {
+            if(lis_matrix_get_generation(a,&old_sg,&old_vg))goto done;
+            for(i=0;i<a->n;i++)
+                for(k=a->ptr[i];k<a->ptr[i+1];k++)
+                    if(a->index[k]==i)a->value[k]+=(LIS_SCALAR)0.03;
+            if(lis_matrix_mark_values_changed(a) ||
+               lis_matrix_get_generation(a,&sg,&vg) || sg!=old_sg || vg==old_vg)
+                goto done;
+        }
+        for(i=0;i<a->n;i++)truth->value[i]=(LIS_SCALAR)(1.0+sin(0.13*i+step));
+        if(lis_matvec(a,truth,b) || lis_vector_set_all(0,x) ||
+           lis_solve_sequence(a,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           lis_solver_get_sequence_precon_age(solver,&age) || age!=ages[step] ||
+           lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-10)goto done;
+        expected=(step==5)?1:0;
+        if(solver->sequence_diag_attempts!=1+expected ||
+           solver->sequence_diag_retries!=expected ||
+           solver->sequence_diag_precon_rebuilds!=expected)goto done;
+        if(step==4 && solver->iter<=1)goto done;
+        if(!age && lis_matrix_get_generation(a,&sg,&vg))goto done;
+        if(!age && (solver->sequence_precon_structure_generation!=sg ||
+                    solver->sequence_precon_value_generation!=vg))goto done;
+        printf("NATIVE_ADAPTIVE_MFAMG step=%d age=%d retries=%d residual=%.3e PASS\n",
+               (int)step,(int)age,(int)expected,(double)(rn/bn));
+    }
+    /* Even with initial-residual kernel normalization, the adaptive
+     * certificate is b-relative and AUTO discards poor/nonfinite guesses. */
+    if(lis_solver_set_option("-conv_cond 0",solver))goto done;
+    for(step=0;step<2;step++)
+    {
+        if(lis_vector_set_all(step?NAN:1e6,x) ||
+           lis_solve_sequence(a,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           !solver->sequence_diag_initial_residual_valid ||
+           solver->sequence_diag_initial_warm_start_kept ||
+           lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-10)goto done;
+    }
+    puts("NATIVE_ADAPTIVE_MFAMG poor and nonfinite warm-start certificate PASS");
+    /* Unsupported profiles must not silently enable adaptive reuse. */
+    if(lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_MANUAL) ||
+       lis_solve_sequence(a,b,x,solver)!=LIS_ERR_NOT_IMPLEMENTED ||
+       lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO) ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,0,0) ||
+       lis_vector_set_all(0,x) || lis_solve_sequence(a,b,x,solver) ||
+       lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+       lis_solver_get_sequence_precon_age(solver,&age) || age!=0)goto done;
+    puts("NATIVE_ADAPTIVE_MFAMG age bound, budget retry and disable PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_ADAPTIVE_MFAMG FAIL\n");
+    if(solver)lis_solver_destroy(solver);
+    if(z)lis_vector_destroy(z);
+    if(r)lis_vector_destroy(r);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+#endif
+
 int main(int argc,char **argv){
     int status;
     if(lis_initialize(&argc,&argv)!=LIS_SUCCESS)return 1;
@@ -1184,6 +1299,7 @@ int main(int argc,char **argv){
 #else
     status=check_native_kkt();
     if(!status && sizeof(LIS_SCALAR)==8)status=check_native_kkt_input_guards();
+    if(!status)status=check_native_adaptive_mfamg();
     if(!status)status=run(argc,argv);
 #endif
     lis_finalize();
