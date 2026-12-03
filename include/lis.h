@@ -304,15 +304,16 @@ extern "C" {
 #define LIS_PRECISION_QUAD 1
 #define LIS_PRECISION_SWITCH 2
 
+/* ILUTP mode, independent of solver arithmetic. */
+#define LIS_ILUTP_OFF         0
+#define LIS_ILUTP_FP64        1
+#define LIS_ILUTP_FP32        2
+
 /*
  * Storage precision policy for supported preconditioners.
  *
  * This is independent of LIS_PRECISION_* solver arithmetic.
  */
-#define LIS_ILUTP_OFF         0
-#define LIS_ILUTP_FP64        1
-#define LIS_ILUTP_FP32        2
-
 #define LIS_PRECON_HALF_OFF   0
 #define LIS_PRECON_HALF_ON    1
 #define LIS_PRECON_HALF_NOPROBE 2
