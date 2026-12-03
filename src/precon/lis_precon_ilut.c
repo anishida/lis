@@ -48,6 +48,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include <stdint.h>
+#include <float.h>
 #ifdef _OPENMP
 	#include <omp.h>
 #endif
@@ -106,6 +107,138 @@ lis_precon_release_ilut_numeric_values(
 #endif
 }
 
+
+/* Pack only numerical coefficients. The row counts and indices stay
+ * in the existing ILU objects. Commit the conversion only after both
+ * allocations and all conversions succeed; destruction remains safe. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static LIS_INT lis_ilutp_pack_fp32(LIS_PRECON pc)
+{
+    LIS_MATRIX_ILU factors[2]={pc->L,pc->U};
+    float *packed[2]={NULL,NULL};
+    size_t count[2]={0,0},pos;
+    LIS_INT i,k,f,err=LIS_SUCCESS;
+    double v;
+    float w;
+
+    if(!pc->D || !pc->ilutp_colperm || sizeof(LIS_SCALAR)!=8 ||
+       sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    for(f=0;f<2;f++)
+    {
+        LIS_MATRIX_ILU a=factors[f];
+        if(!a || !a->nnz || !a->index || !a->value ||
+           a->n!=pc->D->n){err=LIS_ERR_ILL_ARG;goto fail;}
+        for(i=0;i<a->n;i++)
+        {
+            if(a->nnz[i]<0 || (size_t)a->nnz[i]>SIZE_MAX/sizeof(float)-count[f])
+            {err=LIS_OUT_OF_MEMORY;goto fail;}
+            if(a->nnz[i] && (!a->value[i] || !a->index[i]))
+            {err=LIS_ERR_ILL_ARG;goto fail;}
+            count[f]+=(size_t)a->nnz[i];
+        }
+        /* Allocate a sentinel even for an empty triangular factor. */
+        packed[f]=(float*)lis_malloc((count[f]?count[f]:1)*sizeof(float),
+                                    "lis_ilutp_pack_fp32::values");
+        if(!packed[f]){err=LIS_OUT_OF_MEMORY;goto fail;}
+        pos=0;
+        for(i=0;i<a->n;i++)
+            for(k=0;k<a->nnz[i];k++)
+            {
+                v=(double)a->value[i][k];
+                if(!isfinite(v) || fabs(v)>FLT_MAX)
+                {err=LIS_BREAKDOWN;goto fail;}
+                w=(float)v;
+                if(!isfinite((double)w) || (v!=0.0 && w==0.0f))
+                {err=LIS_BREAKDOWN;goto fail;}
+                packed[f][pos++]=w;
+            }
+    }
+    for(i=0;i<pc->D->n;i++)
+        if(!isfinite((double)pc->D->value[i]) || pc->D->value[i]==0)
+        {err=LIS_BREAKDOWN;goto fail;}
+
+    /* ILUTP numerical rows are allocated with malloc, not lis_malloc.
+     * Keep the row pointer tables, setting released entries to NULL. */
+    for(f=0;f<2;f++)
+        for(i=0;i<factors[f]->n;i++)
+            if(factors[f]->nnz[i]>0)
+            {
+                free(factors[f]->value[i]);
+                factors[f]->value[i]=NULL;
+            }
+    pc->ilutp_fp32_l=packed[0];
+    pc->ilutp_fp32_u=packed[1];
+    return LIS_SUCCESS;
+fail:
+    lis_free(packed[0]);
+    lis_free(packed[1]);
+    return err;
+}
+
+/* Substitutions use the original index rows and packed numerical
+ * coefficients. All arithmetic and the inverse diagonal remain FP64. */
+static LIS_INT lis_ilutp_fp32_apply(LIS_PRECON pc,LIS_VECTOR b,
+                                   LIS_VECTOR sol,LIS_INT adjoint)
+{
+    LIS_MATRIX_ILU L=pc->L,U=pc->U;
+    LIS_INT i,k,n=L->n;
+    size_t pos,upper=0,lower=0;
+    LIS_SCALAR *x=sol->value,v;
+    const float *lv=pc->ilutp_fp32_l,*uv=pc->ilutp_fp32_u;
+
+    if(!lv || !uv || b->n!=n || sol->n!=n ||
+       b->precision!=LIS_PRECISION_DEFAULT ||
+       sol->precision!=LIS_PRECISION_DEFAULT)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    for(i=0;i<n;i++)
+    {
+        upper+=(size_t)U->nnz[i];
+        lower+=(size_t)L->nnz[i];
+    }
+    memcpy(x,b->value,(size_t)n*sizeof(*x));
+    if(!adjoint)
+    {
+        pos=0;
+        for(i=0;i<n;i++)
+        {
+            v=x[i];
+            for(k=0;k<L->nnz[i];k++)
+                v-=(LIS_SCALAR)lv[pos++]*x[L->index[i][k]];
+            x[i]=v;
+        }
+        pos=upper;
+        for(i=n;i-->0;)
+        {
+            pos-=(size_t)U->nnz[i];
+            v=x[i];
+            for(k=0;k<U->nnz[i];k++)
+                v-=(LIS_SCALAR)uv[pos+(size_t)k]*x[U->index[i][k]];
+            x[i]=pc->D->value[i]*v;
+        }
+    }
+    else
+    {
+        pos=0;
+        for(i=0;i<n;i++)
+        {
+            x[i]*=pc->D->value[i];
+            for(k=0;k<U->nnz[i];k++)
+                x[U->index[i][k]]-=(LIS_SCALAR)uv[pos++]*x[i];
+        }
+        pos=lower;
+        for(i=n;i-->0;)
+        {
+            pos-=(size_t)L->nnz[i];
+            for(k=0;k<L->nnz[i];k++)
+                x[L->index[i][k]]-=(LIS_SCALAR)lv[pos+(size_t)k]*x[i];
+        }
+    }
+    for(i=0;i<n;i++)
+        if(!isfinite((double)x[i]))return LIS_BREAKDOWN;
+    return LIS_SUCCESS;
+}
+#endif
 
 static LIS_INT
 lis_precon_refresh_half_ilut(
@@ -612,6 +745,23 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_IN;
 
+    /* FP32 is intentionally limited to the ordinary serial ILUTP path.
+     * Symbolic refactorization requires writable FP64 numerical rows. */
+    if(solver->ilutp_enabled==2)
+    {
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+        return LIS_ERR_NOT_IMPLEMENTED;
+#else
+        if(sizeof(LIS_SCALAR)!=8 || solver->ilutp_symbolic ||
+           solver->ilutp_md || solver->ilutp_reuse ||
+           solver->ilut_ras_overlap>=0 || solver->ilut_schur ||
+           solver->options[LIS_OPTIONS_ADDS] ||
+           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+           solver->precon_half_mode!=LIS_PRECON_HALF_OFF)
+            return LIS_ERR_NOT_IMPLEMENTED;
+#endif
+    }
+
     if(solver->ilutp_symbolic || solver->ilutp_md || solver->ilutp_reuse)
     {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
@@ -704,6 +854,14 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 	}
 
 	if( err ) return err;
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(solver->ilutp_enabled==2)
+    {
+        err=lis_ilutp_pack_fp32(precon);
+        if(err)return err;
+    }
+#endif
 
 	err = lis_precon_refresh_half_ilut(
 		solver,
@@ -1542,6 +1700,11 @@ lis_ilut_ordered_apply(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X,
     /* Global factors must never be applied by the block-local OMP kernels.
      * The experimental path keeps both triangular substitutions serial;
      * the outer solver's SpMV, dot products and vector ops can use threads. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(pc->ilutp_fp32_l || pc->ilutp_fp32_u)
+        err=lis_ilutp_fp32_apply(pc,rhs,sol,adjoint);
+    else
+#endif
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX)
     if(pc->ilutp_colperm && pc->ilutp_symbolic_factor && pc->ilutp_symbolic_valid) {
         LIS_INT k; LIS_SCALAR *x=sol->value; LIS_MATRIX_ILU L=pc->L,U=pc->U;
