@@ -77,6 +77,28 @@
 #define LIS_TRUE 1
 #define LIS_FALSE 0
 
+#define LIS_PRECON_TYPE_NONE 0
+#define LIS_PRECON_TYPE_JACOBI 1
+#define LIS_PRECON_TYPE_ILU 2
+#define LIS_PRECON_TYPE_SSOR 3
+#define LIS_PRECON_TYPE_HYBRID 4
+#define LIS_PRECON_TYPE_IS 5
+#define LIS_PRECON_TYPE_SAI 6
+#define LIS_PRECON_TYPE_SAAMG 7
+#define LIS_PRECON_TYPE_ILUC 8
+#define LIS_PRECON_TYPE_ILUT 9
+#define LIS_PRECON_TYPE_BJACOBI 10
+#define LIS_PRECON_TYPE_ADDS 11
+#define LIS_PRECON_TYPE_MFAMG 12
+#define LIS_PRECON_TYPE_MFAMG_ILUTP 13
+#define LIS_PRECON_TYPE_KKT 14
+#define LIS_PRECON_TYPE_LEN 15
+#define LIS_PRECON_TYPE_USERDEF LIS_PRECON_TYPE_LEN
+
+#define LIS_SEQUENCE_POLICY_MANUAL 0
+#define LIS_SEQUENCE_POLICY_AUTO 1
+
+
 #define LIS_INS_VALUE 0
 #define LIS_ADD_VALUE 1
 #define LIS_SUB_VALUE 2      
@@ -159,6 +181,9 @@
 /*NEH support for extended "solve_kernel" workflow*/
 #define lis_matrix_psd_set_value lis_matrix_psd_set_value_f
 #define LIS_MATRIX_PSD_SET_VALUE lis_matrix_psd_set_value_f
+
+#define lis_matrix_mark_values_changed lis_matrix_mark_values_changed_f
+#define LIS_MATRIX_MARK_VALUES_CHANGED lis_matrix_mark_values_changed_f
 
 #define lis_matrix_get_type lis_matrix_get_type_f
 #define LIS_MATRIX_GET_TYPE lis_matrix_get_type_f
@@ -396,6 +421,27 @@
 /*NEH support for extended "solve_kernel" workflow*/
 #define lis_solver_set_matrix lis_solver_set_matrix_f
 #define LIS_SOLVER_SET_MATRIX lis_solver_set_matrix_f
+
+#define lis_solver_set_near_nullspace lis_solver_set_near_nullspace_f
+#define LIS_SOLVER_SET_NEAR_NULLSPACE lis_solver_set_near_nullspace_f
+
+#define lis_solver_set_near_nullspace_balanced lis_solver_set_near_nullspace_balanced_f
+#define LIS_SOLVER_SET_NEAR_NULLSPACE_BALANCED lis_solver_set_near_nullspace_balanced_f
+
+#define lis_solver_set_amg_coarse_basis lis_solver_set_amg_coarse_basis_f
+#define LIS_SOLVER_SET_AMG_COARSE_BASIS lis_solver_set_amg_coarse_basis_f
+
+#define lis_solver_set_sequence_policy lis_solver_set_sequence_policy_f
+#define LIS_SOLVER_SET_SEQUENCE_POLICY lis_solver_set_sequence_policy_f
+
+#define lis_solver_set_sequence_mfamg_adaptive lis_solver_set_sequence_mfamg_adaptive_f
+#define LIS_SOLVER_SET_SEQUENCE_MFAMG_ADAPTIVE lis_solver_set_sequence_mfamg_adaptive_f
+
+#define lis_solver_get_sequence_precon_age lis_solver_get_sequence_precon_age_f
+#define LIS_SOLVER_GET_SEQUENCE_PRECON_AGE lis_solver_get_sequence_precon_age_f
+
+#define lis_solve_sequence lis_solve_sequence_f
+#define LIS_SOLVE_SEQUENCE lis_solve_sequence_f
 
 #define lis_solve lis_solve_f
 #define LIS_SOLVE lis_solve_f

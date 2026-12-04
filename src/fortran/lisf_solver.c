@@ -101,6 +101,76 @@ void lis_solver_set_matrix_f(LIS_MATRIX_F *A, LIS_SOLVER_F *solver, LIS_INT *ier
 	return;
 }
 
+/* Copy Fortran integer handles into a genuine C pointer array.
+ * Both C setters own copies of the input vectors; this temporary
+ * array can be released immediately, including on failure. */
+static LIS_INT lisf_set_basis(LIS_SOLVER solver,LIS_INT nvec,
+                              LIS_VECTOR_F vectors[],LIS_INT amg)
+{
+    LIS_VECTOR *basis=NULL;
+    LIS_INT i,err;
+    if(!solver || nvec<0 || (nvec>0 && !vectors))
+        return LIS_ERR_ILL_ARG;
+    if((size_t)nvec>((size_t)-1)/sizeof(*basis))
+        return LIS_OUT_OF_MEMORY;
+    if(nvec>0)
+    {
+        basis=(LIS_VECTOR*)lis_malloc((size_t)nvec*sizeof(*basis),
+                                     "lisf_set_basis::basis");
+        if(!basis)return LIS_OUT_OF_MEMORY;
+        for(i=0;i<nvec;i++)basis[i]=(LIS_VECTOR)LIS_V2P(&vectors[i]);
+    }
+    err=amg?lis_solver_set_amg_coarse_basis(solver,nvec,basis):
+            lis_solver_set_near_nullspace(solver,nvec,basis);
+    lis_free(basis);
+    return err;
+}
+
+void lis_solver_set_near_nullspace_f(LIS_SOLVER_F *solver,LIS_INT *nvec,
+                                    LIS_VECTOR_F vectors[],LIS_INT *ierr)
+{
+    *ierr=lisf_set_basis((LIS_SOLVER)LIS_V2P(solver),*nvec,vectors,LIS_FALSE);
+}
+
+void lis_solver_set_amg_coarse_basis_f(LIS_SOLVER_F *solver,LIS_INT *nvec,
+                                     LIS_VECTOR_F vectors[],LIS_INT *ierr)
+{
+    *ierr=lisf_set_basis((LIS_SOLVER)LIS_V2P(solver),*nvec,vectors,LIS_TRUE);
+}
+
+void lis_solver_set_near_nullspace_balanced_f(LIS_SOLVER_F *solver,
+                                             LIS_INT *enabled,LIS_INT *ierr)
+{
+    *ierr=lis_solver_set_near_nullspace_balanced((LIS_SOLVER)LIS_V2P(solver),
+                                               *enabled);
+}
+
+void lis_solver_set_sequence_policy_f(LIS_SOLVER_F *solver,LIS_INT *policy,
+                                     LIS_INT *ierr)
+{
+    *ierr=lis_solver_set_sequence_policy((LIS_SOLVER)LIS_V2P(solver),*policy);
+}
+
+void lis_solver_set_sequence_mfamg_adaptive_f(LIS_SOLVER_F *solver,
+                    LIS_INT *max_age,LIS_INT *iteration_budget,LIS_INT *ierr)
+{
+    *ierr=lis_solver_set_sequence_mfamg_adaptive((LIS_SOLVER)LIS_V2P(solver),
+                                               *max_age,*iteration_budget);
+}
+
+void lis_solver_get_sequence_precon_age_f(LIS_SOLVER_F *solver,
+                                         LIS_INT *age,LIS_INT *ierr)
+{
+    *ierr=lis_solver_get_sequence_precon_age((LIS_SOLVER)LIS_V2P(solver),age);
+}
+
+void lis_solve_sequence_f(LIS_MATRIX_F *A,LIS_VECTOR_F *b,LIS_VECTOR_F *x,
+                         LIS_SOLVER_F *solver,LIS_INT *ierr)
+{
+    *ierr=lis_solve_sequence((LIS_MATRIX)LIS_V2P(A),(LIS_VECTOR)LIS_V2P(b),
+                            (LIS_VECTOR)LIS_V2P(x),(LIS_SOLVER)LIS_V2P(solver));
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solve_f"
 void lis_solve_f(LIS_MATRIX_F *A, LIS_VECTOR_F *b, LIS_VECTOR_F *x, LIS_SOLVER_F *solver, LIS_INT *ierr)

@@ -197,6 +197,11 @@ void lis_matrix_psd_set_value_f(LIS_INT *flag, LIS_INT *i, LIS_INT *j, LIS_SCALA
 	return;
 }
 
+void lis_matrix_mark_values_changed_f(LIS_MATRIX_F *A,LIS_INT *ierr)
+{
+    *ierr=lis_matrix_mark_values_changed((LIS_MATRIX)LIS_V2P(A));
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_set_type_f"
 void lis_matrix_set_type_f(LIS_MATRIX_F *A, LIS_INT *matrix_type, LIS_INT *ierr)

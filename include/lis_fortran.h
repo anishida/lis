@@ -160,6 +160,7 @@ extern LIS_Comm_f lis_comm_world_f;
 #define lis_matrix_set_value_f F77_FUNC_(lis_matrix_set_value_f, LIS_MATRIX_SET_VALUE_F) 
 /*NEH support for extended "solve_kernel" workflow*/
 #define lis_matrix_psd_set_value_f F77_FUNC_(lis_matrix_psd_set_value_f, LIS_MATRIX_PSD_SET_VALUE_F) 
+#define lis_matrix_mark_values_changed_f F77_FUNC_(lis_matrix_mark_values_changed_f, LIS_MATRIX_MARK_VALUES_CHANGED_F)
 #define lis_matrix_get_type_f F77_FUNC_(lis_matrix_get_type_f, LIS_MATRIX_GET_TYPE_F) 
 #define lis_matrix_set_type_f F77_FUNC_(lis_matrix_set_type_f, LIS_MATRIX_SET_TYPE_F)
 #define lis_matrix_set_csr_f F77_FUNC_(lis_matrix_set_csr_f, LIS_MATRIX_SET_CSR_F)
@@ -226,6 +227,13 @@ extern LIS_Comm_f lis_comm_world_f;
 #define lis_solver_destroy_f F77_FUNC_(lis_solver_destroy_f, LIS_SOLVER_DESTROY_F) 
 /*NEH support for extended "solve_kernel" workflow*/
 #define lis_solver_set_matrix_f F77_FUNC_(lis_solver_set_matrix_f, LIS_SOLVER_SET_MATRIX_F) 
+#define lis_solver_set_near_nullspace_f F77_FUNC_(lis_solver_set_near_nullspace_f, LIS_SOLVER_SET_NEAR_NULLSPACE_F)
+#define lis_solver_set_near_nullspace_balanced_f F77_FUNC_(lis_solver_set_near_nullspace_balanced_f, LIS_SOLVER_SET_NEAR_NULLSPACE_BALANCED_F)
+#define lis_solver_set_amg_coarse_basis_f F77_FUNC_(lis_solver_set_amg_coarse_basis_f, LIS_SOLVER_SET_AMG_COARSE_BASIS_F)
+#define lis_solver_set_sequence_policy_f F77_FUNC_(lis_solver_set_sequence_policy_f, LIS_SOLVER_SET_SEQUENCE_POLICY_F)
+#define lis_solver_set_sequence_mfamg_adaptive_f F77_FUNC_(lis_solver_set_sequence_mfamg_adaptive_f, LIS_SOLVER_SET_SEQUENCE_MFAMG_ADAPTIVE_F)
+#define lis_solver_get_sequence_precon_age_f F77_FUNC_(lis_solver_get_sequence_precon_age_f, LIS_SOLVER_GET_SEQUENCE_PRECON_AGE_F)
+#define lis_solve_sequence_f F77_FUNC_(lis_solve_sequence_f, LIS_SOLVE_SEQUENCE_F)
 #define lis_solve_f F77_FUNC_(lis_solve_f, LIS_SOLVE_F)
 #define lis_solve_setup_f F77_FUNC_(lis_solve_setup_f, LIS_SOLVE_SETUP_F) 
 #define lis_solve_kernel_f F77_FUNC_(lis_solve_kernel_f, LIS_SOLVE_KERNEL_F)
