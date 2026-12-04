@@ -171,6 +171,102 @@ void lis_solve_sequence_f(LIS_MATRIX_F *A,LIS_VECTOR_F *b,LIS_VECTOR_F *x,
                             (LIS_VECTOR)LIS_V2P(x),(LIS_SOLVER)LIS_V2P(solver));
 }
 
+/* Fortran block interfaces use integer handles, not C pointer arrays.
+ * The bounded arrays are converted on the stack before entering the
+ * native solvers. No additional workspace allocation is required. */
+static void lisf_block_vectors(LIS_INT n,LIS_VECTOR_F b[],LIS_VECTOR_F x[],
+                               LIS_VECTOR cb[],LIS_VECTOR cx[])
+{
+    LIS_INT i;
+    for(i=0;i<n;i++)
+    {
+        cb[i]=(LIS_VECTOR)LIS_V2P(&b[i]);
+        cx[i]=(LIS_VECTOR)LIS_V2P(&x[i]);
+    }
+}
+
+void lis_solve_block_cg_f(LIS_MATRIX_F *A,LIS_INT *nrhs,
+    LIS_VECTOR_F b[],LIS_VECTOR_F x[],LIS_INT *maxiter,LIS_REAL *tol,
+    LIS_INT *block_steps,LIS_INT scalar_steps[],LIS_REAL relative_residual[],
+    LIS_INT *ierr)
+{
+    LIS_VECTOR cb[LIS_BLOCK_CG_MAX_RHS],cx[LIS_BLOCK_CG_MAX_RHS];
+    if(*nrhs<1 || *nrhs>LIS_BLOCK_CG_MAX_RHS || !b || !x)
+    {
+        *ierr=LIS_ERR_ILL_ARG;
+        return;
+    }
+    lisf_block_vectors(*nrhs,b,x,cb,cx);
+    *ierr=lis_solve_block_cg((LIS_MATRIX)LIS_V2P(A),*nrhs,cb,cx,
+                           *maxiter,*tol,block_steps,scalar_steps,
+                           relative_residual);
+}
+
+/* The callback is a Fortran subroutine with all arguments by reference.
+ * Its integer context array belongs to the caller. The adapter context
+ * is local to this synchronous solve; no global callback state. */
+typedef void (*LISF_BLOCK_FGMRES_PRECON)(LIS_INT*,LIS_VECTOR_F*,
+                                        LIS_VECTOR_F*,LIS_INT*,LIS_INT*);
+typedef struct
+{
+    LISF_BLOCK_FGMRES_PRECON apply;
+    LIS_INT *user_data;
+} LISF_BLOCK_FGMRES_CONTEXT;
+
+static LIS_INT lisf_block_fgmres_apply(LIS_INT direction,LIS_VECTOR v,
+                                      LIS_VECTOR z,void *user_data)
+{
+    LISF_BLOCK_FGMRES_CONTEXT *ctx=(LISF_BLOCK_FGMRES_CONTEXT*)user_data;
+    LIS_VECTOR_F fv=LIS_P2V(v),fz=LIS_P2V(z);
+    LIS_INT ierr=LIS_ERR_ILL_ARG;
+    ctx->apply(&direction,&fv,&fz,ctx->user_data,&ierr);
+    return ierr;
+}
+
+static LIS_INT lisf_block_fgmres(LIS_MATRIX A,LIS_INT nrhs,
+    LIS_VECTOR_F b[],LIS_VECTOR_F x[],LIS_INT max_directions,
+    LIS_INT restart,LIS_REAL tol,LIS_BLOCK_FGMRES_PRECON precon,
+    void *user_data,LIS_INT *directions,LIS_INT *block_matvecs,
+    LIS_REAL relative_residual[])
+{
+    LIS_VECTOR cb[LIS_BLOCK_FGMRES_MAX_RHS],cx[LIS_BLOCK_FGMRES_MAX_RHS];
+    if(nrhs<1 || nrhs>LIS_BLOCK_FGMRES_MAX_RHS || !b || !x)
+        return LIS_ERR_ILL_ARG;
+    lisf_block_vectors(nrhs,b,x,cb,cx);
+    return lis_solve_block_fgmres(A,nrhs,cb,cx,max_directions,restart,tol,
+                                 precon,user_data,directions,block_matvecs,
+                                 relative_residual);
+}
+
+void lis_solve_block_fgmres_f(LIS_MATRIX_F *A,LIS_INT *nrhs,
+    LIS_VECTOR_F b[],LIS_VECTOR_F x[],LIS_INT *max_directions,
+    LIS_INT *restart,LIS_REAL *tol,LIS_INT *directions,
+    LIS_INT *block_matvecs,LIS_REAL relative_residual[],LIS_INT *ierr)
+{
+    *ierr=lisf_block_fgmres((LIS_MATRIX)LIS_V2P(A),*nrhs,b,x,
+        *max_directions,*restart,*tol,NULL,NULL,directions,block_matvecs,
+        relative_residual);
+}
+
+void lis_solve_block_fgmres_with_precon_f(LIS_MATRIX_F *A,LIS_INT *nrhs,
+    LIS_VECTOR_F b[],LIS_VECTOR_F x[],LIS_INT *max_directions,
+    LIS_INT *restart,LIS_REAL *tol,LISF_BLOCK_FGMRES_PRECON precon,
+    LIS_INT user_data[],LIS_INT *directions,LIS_INT *block_matvecs,
+    LIS_REAL relative_residual[],LIS_INT *ierr)
+{
+    LISF_BLOCK_FGMRES_CONTEXT ctx;
+    if(!precon || !user_data)
+    {
+        *ierr=LIS_ERR_ILL_ARG;
+        return;
+    }
+    ctx.apply=precon;
+    ctx.user_data=user_data;
+    *ierr=lisf_block_fgmres((LIS_MATRIX)LIS_V2P(A),*nrhs,b,x,
+        *max_directions,*restart,*tol,lisf_block_fgmres_apply,&ctx,
+        directions,block_matvecs,relative_residual);
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solve_f"
 void lis_solve_f(LIS_MATRIX_F *A, LIS_VECTOR_F *b, LIS_VECTOR_F *x, LIS_SOLVER_F *solver, LIS_INT *ierr)

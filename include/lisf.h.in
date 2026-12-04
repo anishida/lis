@@ -446,6 +446,19 @@
 #define lis_solve lis_solve_f
 #define LIS_SOLVE lis_solve_f
 
+#define LIS_BLOCK_CG_MAX_RHS 16
+#define LIS_BLOCK_FGMRES_MAX_RHS 8
+#define LIS_BLOCK_FGMRES_MAX_RESTART 64
+
+#define lis_solve_block_cg lis_solve_block_cg_f
+#define LIS_SOLVE_BLOCK_CG lis_solve_block_cg_f
+
+#define lis_solve_block_fgmres lis_solve_block_fgmres_f
+#define LIS_SOLVE_BLOCK_FGMRES lis_solve_block_fgmres_f
+
+#define lis_solve_block_fgmres_with_precon lis_solve_block_fgmres_with_precon_f
+#define LIS_SOLVE_BLOCK_FGMRES_WITH_PRECON lis_solve_block_fgmres_with_precon_f
+
 #define lis_solve_kernel lis_solve_kernel_f
 #define LIS_SOLVE_KERNEL lis_solve_kernel_f
 
