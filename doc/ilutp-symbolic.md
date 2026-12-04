@@ -143,3 +143,53 @@ selected existing member offsets. This is a migration screening test, not
 proof of binary compatibility or a substitute for maintainer ABI policy.
 Clients must rebuild. The option remains opt-in; changing public structure
 sizes still requires an explicit release/ABI decision.
+
+
+## Adaptive AUTO reuse of symbolic ILUTP
+
+For AUTO sequences with FGMRES and complete-fill symbolic MD ILUTP,
+the optional adaptive refresh policy may retain numerical factors for
+a bounded number of solves after a value-generation change. Enable with:
+
+```c
+lis_solver_set_sequence_policy(solver, LIS_SEQUENCE_POLICY_AUTO);
+lis_solver_set_sequence_precon_refresh_policy(
+    solver, LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP);
+lis_solver_set_sequence_precon_max_age(solver, 3);
+```
+
+Check all return codes and solver status. Use `-i fgmres -p ilut
+-ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1
+-ilutp_md 1 -ilutp_reuse 1 -scale none`, a finite positive tolerance,
+and a normal iteration budget. The maximum age must be positive;
+updating its setting does not reset the current age in adaptive mode.
+The same compatible CSR matrix and structure generation are required.
+A different structure or preconditioner configuration follows the
+existing rebuild path.
+
+A retained factor is used for a bounded-age pilot. If residual reduction
+between iterations 4 and 8 is insufficient, the pilot stops; otherwise
+it may continue up to the configured iteration limit. The age and
+iteration limits are not elapsed-time limits. Accept a numerical solve
+only when the independently evaluated original residual satisfies
+`||b-Ax||/||b|| <= tol` (absolute norm for zero RHS).
+If the stale attempt does not satisfy this criterion, one eager numeric
+refresh/rebuild and one retry from zero are allowed. A hard API error or
+non-numerical solver error is not converted into success or retried.
+A failed numeric refresh invalidates the factors and uses the existing
+rebuild/cleanup path. No unbounded retries are introduced.
+
+Supported scope: real-double int32 non-MPI, unscaled unsplit serial CSR
+with the same solve and preconditioner matrix, standalone FP64 symbolic
+full ILUTP, default callbacks and no exact or near-nullspace projection,
+no RAS, Schur, additive Schwarz, compressed factors or adaptive MFAMG.
+Other configurations return LIS_ERR_NOT_IMPLEMENTED.
+The ordinary SAFE, FROZEN_PATTERN and JACOBI_NUMERIC policies are
+unchanged. No public structure layout change is introduced.
+
+The standard testsequence regression checks age preservation, stale
+success, eager refresh at the age cap, one failed stale attempt and
+numeric recovery, invalid tolerance, unsupported solver selection,
+policy changes, singular refresh cleanup and zero RHS certification.
+This is not a universal performance guarantee; rejected pilot work must
+be included in any benchmark.

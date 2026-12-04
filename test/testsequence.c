@@ -7,6 +7,7 @@
 #include "lis_solver.h"
 
 #include <stdio.h>
+#include <math.h>
 
 static int create_count = 0;
 static int destroy_count = 0;
@@ -90,6 +91,109 @@ check_counts(
 
 	return 0;
 }
+
+/* Standard AUTO regression for native symbolic ILUTP. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+#define AUTO_CHECK(c) do { if(!(c)) { fprintf(stderr,"adaptive ILUTP failure at %d: %s\n",__LINE__,#c); goto done; } } while(0)
+#define AUTO_OK(c) AUTO_CHECK((c)==LIS_SUCCESS)
+static int check_adaptive_ilutp(void)
+{
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b=NULL,x=NULL,t=NULL,r=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON factor=NULL;
+    LIS_SEQUENCE_DIAGNOSTICS diag;
+    LIS_UNSIGNED_INT generation=0;
+    LIS_SCALAR saved[46];
+    LIS_INT i,k,step,status,rc;
+    int failed=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+    AUTO_OK(lis_matrix_create(LIS_COMM_WORLD,&a));
+    AUTO_OK(lis_matrix_set_size(a,0,16));
+    for(i=0;i<16;i++) {
+        if(i)AUTO_OK(lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,a));
+        AUTO_OK(lis_matrix_set_value(LIS_INS_VALUE,i,i,6.0+i*0.1,a));
+        if(i<15)AUTO_OK(lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.5,a));
+    }
+    AUTO_OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));AUTO_OK(lis_matrix_assemble(a));
+    AUTO_CHECK(a->nnz==46);
+    AUTO_OK(lis_vector_duplicate(a,&b));AUTO_OK(lis_vector_duplicate(a,&x));
+    AUTO_OK(lis_vector_duplicate(a,&t));AUTO_OK(lis_vector_duplicate(a,&r));
+    for(i=0;i<16;i++)t->value[i]=0.5+i*0.13;
+    AUTO_OK(lis_solver_create(&s));
+    AUTO_OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 10000 -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1 -scale none -tol 1e-12 -maxiter 1 -restart 20 -print none",s));
+    AUTO_OK(lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP));
+    AUTO_OK(lis_solver_set_sequence_precon_max_age(s,1));
+    for(step=0;step<4;step++) {
+        LIS_REAL rn,bn;
+        if(step==2) {
+            /* Reapplying the limit cannot make an old factor young again. */
+            AUTO_OK(lis_solver_set_sequence_precon_max_age(s,1));
+            AUTO_CHECK(s->sequence_precon_age==1);
+        }
+        if(step) {
+            for(k=0;k<a->nnz;k++)a->value[k]*=step<3?1.01:(1.0+0.15*(k%5));
+            AUTO_OK(lis_matrix_mark_values_changed(a));
+        }
+        AUTO_OK(lis_matvec(a,t,b));AUTO_OK(lis_vector_set_all(0,x));
+        AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+        AUTO_OK(lis_solver_get_sequence_diagnostics(s,&diag));
+        AUTO_CHECK(status==LIS_SUCCESS && diag.true_residual_valid && diag.true_relative_residual<=1e-12);
+        AUTO_CHECK(s->sequence_precon && s->sequence_precon->ilutp_reuse && s->sequence_precon->ilutp_symbolic_valid);
+        if(step==0){factor=s->sequence_precon;generation=a->value_generation;}
+        else AUTO_CHECK(s->sequence_precon==factor);
+        AUTO_CHECK(s->sequence_precon_age==(step==1?1:0));
+        AUTO_CHECK(s->sequence_precon_value_generation==(step==1?generation:a->value_generation));
+        AUTO_CHECK(diag.attempts==(step==3?2:1) && diag.retries==(step==3?1:0));
+        AUTO_OK(lis_matvec(a,x,r));AUTO_OK(lis_vector_axpy(-1,b,r));
+        AUTO_OK(lis_vector_nrm2(b,&bn));AUTO_OK(lis_vector_nrm2(r,&rn));
+        AUTO_CHECK(bn>0 && isfinite((double)rn) && rn/bn<1e-12);
+    }
+    /* Reject invalid tolerances without touching the retained factors. */
+    s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=NAN;
+    AUTO_CHECK(lis_solve_sequence(a,b,x,s)==LIS_ERR_ILL_ARG && s->sequence_precon==factor);
+    s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=1e-12;
+    AUTO_OK(lis_solver_set_option("-i cg",s));
+    AUTO_CHECK(lis_solve_sequence(a,b,x,s)==LIS_ERR_NOT_IMPLEMENTED && s->sequence_precon==factor);
+    AUTO_OK(lis_solver_set_option("-i fgmres",s));
+    /* A policy switch to eager refresh must not retain stale coefficients. */
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN));
+    for(k=0;k<a->nnz;k++)a->value[k]*=1.02;
+    AUTO_OK(lis_matrix_mark_values_changed(a));AUTO_OK(lis_matvec(a,t,b));AUTO_OK(lis_vector_set_all(0,x));
+    AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+    AUTO_CHECK(status==LIS_SUCCESS && s->sequence_precon_value_generation==a->value_generation && s->sequence_precon_age==0);
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP));
+    /* Failure in stale solve and zero-pivot refresh must retire invalid factors. */
+    for(k=0;k<a->nnz;k++){saved[k]=a->value[k];a->value[k]=0;}
+    AUTO_OK(lis_matrix_mark_values_changed(a));AUTO_OK(lis_vector_set_all(1,b));AUTO_OK(lis_vector_set_all(0,x));
+    rc=lis_solve_sequence(a,b,x,s);AUTO_OK(lis_solver_get_status(s,&status));
+    AUTO_CHECK((rc!=LIS_SUCCESS || status!=LIS_SUCCESS) && !s->sequence_precon && !s->precon);
+    for(k=0;k<a->nnz;k++)a->value[k]=saved[k];
+    AUTO_OK(lis_matrix_mark_values_changed(a));AUTO_OK(lis_matvec(a,t,b));AUTO_OK(lis_vector_set_all(0,x));
+    AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+    AUTO_CHECK(status==LIS_SUCCESS && s->sequence_precon && s->sequence_precon->ilutp_symbolic_valid);
+    AUTO_OK(lis_vector_set_all(0,b));AUTO_OK(lis_vector_set_all(0,x));
+    AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+    AUTO_OK(lis_solver_get_sequence_diagnostics(s,&diag));
+    AUTO_CHECK(status==LIS_SUCCESS && diag.true_residual_valid && diag.true_relative_residual==0);
+    puts("ADAPTIVE_SYMBOLIC_ILUTP PASSED");failed=0;
+done:
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
+    if(t)lis_vector_destroy(t);if(r)lis_vector_destroy(r);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+#undef AUTO_OK
+#undef AUTO_CHECK
+#else
+static int check_adaptive_ilutp(void)
+{
+    /* The policy is rejected at solve time on unsupported builds. */
+    return 0;
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -1734,6 +1838,7 @@ cleanup:
 		create_count,
 		destroy_count);
 
+	failed |= check_adaptive_ilutp();
 	lis_finalize();
 
 	return failed ? 1 : 0;
