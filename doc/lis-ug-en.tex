@@ -2948,7 +2948,7 @@ GMRES, FGMRES, GCRO-DR or FGCRO-DR. The option
 \verb|-kkt_triangular 0| (default) selects a positive block-diagonal
 approximation, and 1 selects a lower-triangular approximation.
 The split must satisfy $0<NP<n$. With
-$A=\left(\begin{smallmatrix}K&G^T\\G&-C\end{smallmatrix}\right)$,
+$A=\left(\begin{array}{cc}K&G^T\\G&-C\end{array}\right)$,
 the approximation uses $D=\mathrm{diag}(K)$ and
 $S=\mathrm{diag}(C+GD^{-1}G^T)$; positive finite $D$ and $S$ are
 required. It does not certify full operator symmetry or rank.
@@ -2979,24 +2979,34 @@ The generated header \verb|lisf.h| defines
 \verb|LIS_PRECON_TYPE_USERDEF| (15), as well as the AUTO and MANUAL
 sequence policy constants. Fortran uses the existing integer
 handles and an additional \verb|ierr| output for each subroutine.
-For example, with \verb|modes| an array of initialized vector handles:
+For example, the following fixed-form Fortran calls configure
+balanced correction, with \verb|modes| an array of initialized vector
+handles:
 \begin{verbatim}
-call lis_solver_set_near_nullspace(solver, nmodes, modes, ierr)
-call lis_solver_set_near_nullspace_balanced(solver, LIS_TRUE, ierr)
-call lis_solver_set_amg_coarse_basis(solver, nmodes, modes, ierr)
-call lis_solver_set_sequence_policy(solver, LIS_SEQUENCE_POLICY_AUTO,
-     & ierr)
-call lis_solver_set_sequence_mfamg_adaptive(solver, 2, 40, ierr)
-call lis_matrix_mark_values_changed(A, ierr)
-call lis_solve_sequence(A, b, x, solver, ierr)
-call lis_solver_get_sequence_precon_age(solver, age, ierr)
+      call lis_solver_set_option('-i cg -p jacobi -scale none',
+     &     solver,ierr)
+      call lis_solver_set_near_nullspace(solver,nmodes,modes,ierr)
+      call lis_solver_set_near_nullspace_balanced(
+     &     solver,LIS_TRUE,ierr)
+      call lis_solve(A,b,x,solver,ierr)
 \end{verbatim}
-The balanced and adaptive MFAMG examples are separate profiles:
-configure the corresponding solver and basis before each use, not
-both features on the same solver. Check every return code and final
-iterative status. The basis setters copy their vectors; count zero
-clears the basis. Mark numerical matrix changes before the next
-sequence solve.
+For a separate MFAMG solver, use:
+\begin{verbatim}
+      call lis_solver_set_option('-i fgmres -p mfamg -scale none',
+     &     solver,ierr)
+      call lis_solver_set_amg_coarse_basis(solver,nmodes,modes,ierr)
+      call lis_solver_set_sequence_policy(
+     &     solver,LIS_SEQUENCE_POLICY_AUTO,ierr)
+      call lis_solver_set_sequence_mfamg_adaptive(
+     &     solver,2,40,ierr)
+      call lis_matrix_mark_values_changed(A,ierr)
+      call lis_solve_sequence(A,b,x,solver,ierr)
+      call lis_solver_get_sequence_precon_age(solver,age,ierr)
+\end{verbatim}
+These examples omit error checks for brevity. In applications check
+every return code and final iterative status. The basis setters copy
+their vectors; count zero clears the basis. Mark numerical matrix
+changes before the next sequence solve.
 
 \paragraph{Compatibility.}
 The public C solver and preconditioner structures grow. Rebuild Lis

@@ -82,8 +82,8 @@ C     Exercise the actual Fortran entry points on manufactured systems.
       LIS_VECTOR b,x,u,r,z(1)
       LIS_SOLVER solver
       
-      if (LIS_PRECON_TYPE_KKT.ne.14.or.
-     .    LIS_PRECON_TYPE_USERDEF.ne.15) stop 1
+      if (LIS_PRECON_TYPE_KKT .ne. 14 .or.
+     .    LIS_PRECON_TYPE_USERDEF .ne. 15) stop 1
 
 C     KKT with a regularized multiplier block and nonzero coupling.
       n=6
@@ -203,6 +203,25 @@ C     SPD chain for balanced correction and adaptive MFAMG.
       call check_native_precon_f(ierr)
       call lis_matvec(a,u,b,ierr)
       call check_native_precon_f(ierr)
+      call lis_solver_create(solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_option(
+     .     '-i fgmres -p ilut -ilutp 2 -scale none',
+     .     solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_option(
+     .     '-omp_num_threads 1 -tol 1e-10 -maxiter 150',
+     .     solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_set_all(0.0d0,x,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solve(a,b,x,solver,ierr)
+      call check_native_precon_f(ierr)
+      call certify_native_precon_f(a,b,x,r,solver)
+      call lis_solver_destroy(solver,ierr)
+      call check_native_precon_f(ierr)
+      write(*,*) 'FORTRAN ILUTP FP32 PASS'
+
       call lis_solver_create(solver,ierr)
       call check_native_precon_f(ierr)
       call lis_solver_set_option('-i cg -p jacobi -scale none',
