@@ -3302,6 +3302,12 @@ LIS_INT lis_solver_set_sequence_policy(
         return LIS_ERR_ILL_ARG;
     }
 
+    /* Do not transfer a factor cache across the adaptive AUTO boundary. */
+    if(solver->sequence_policy!=policy &&
+       solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP) {
+        LIS_INT err=lis_solver_sequence_precon_destroy(solver);
+        if(err)return err;
+    }
     solver->sequence_policy = policy;
 
     LIS_DEBUG_FUNC_OUT;
@@ -3409,6 +3415,14 @@ LIS_INT lis_solver_set_sequence_precon_refresh_policy(
         return LIS_ERR_ILL_ARG;
     }
 
+    /* The shared age belongs to the old policy. Retire the cache rather
+     * than resetting age on potentially stale numerical factors. */
+    if(solver->sequence_precon_refresh_policy!=policy &&
+       (solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP ||
+        policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP)) {
+        LIS_INT err=lis_solver_sequence_precon_destroy(solver);
+        if(err)return err;
+    }
     solver->sequence_precon_refresh_policy = policy;
     return LIS_SUCCESS;
 }
