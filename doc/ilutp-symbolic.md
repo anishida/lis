@@ -322,7 +322,17 @@ The guard does not guarantee global optimality, numerical stability or
 lower setup time. Evaluating both candidates may add significant setup
 cost. The fill cap does not bound total process memory or ordering
 workspace; the quotient graph uses O(n + nnz) temporary storage and
-is freed before numerical setup. There is no numerical pivoting guarantee. The supported scope remains
+is freed before numerical setup.
+
+With `-ilutp_full_limit 0`, the default entry cap is 20 times the input
+CSR nnz, clamped to INT32_MAX and then raised to at least 4*n. Larger
+3D grids can exceed this cap even with ND: reduced fill relative to MD
+does not imply that either ordering fits. Set a positive explicit
+`-ilutp_full_limit` (in combined L/U off-diagonal entries) when the
+default is insufficient, subject to index limits and available memory.
+For example, a 7-point 24^3 grid has 93,312 input entries and a default
+cap of 1,866,240; the fill may exceed this even with ND. Estimate the
+required entries and memory before increasing the cap. There is no numerical pivoting guarantee. The supported scope remains
 real-double int32 non-MPI, structurally symmetric sorted CSR and
 the existing complete-fill symbolic ILUTP requirements.
 
@@ -349,5 +359,8 @@ selector allocation, including optional MD comparison, and checks
 successful recovery and zero live temporary buffers. The numerical
 integration test now also runs through standard make check (testsequence),
 including tree and partial-hub solves and consistent asymmetric-input
-errors. No new external dependency is required.
+errors. A seven-point 12^3 grid requires a strict ND fill advantage over
+MD, checks the selected permutation against raw ND, certifies the initial
+solve and three numerical refreshes, and verifies that the exact ND entry
+cap admits ND but rejects MD. No new external dependency is required.
 The ordering is not an eigensolver or parallel initial factorization.
