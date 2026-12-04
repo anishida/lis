@@ -38,6 +38,8 @@
         #include <malloc.h>
 #endif
 #include <math.h>
+#include <float.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdarg.h>
 #ifdef USE_SSE2
@@ -1828,4 +1830,364 @@ callback_failure:
   if( Aop ) lis_matrix_destroy(Aop);
   LIS_DEBUG_FUNC_OUT;
   return err;
+}
+
+
+/* B-orthogonal locally optimal block iteration for the smallest
+ * algebraic generalized eigenvalues. No scalar dispatch changes. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+#define LOB_K LIS_LOBPCG_MAX_MODES
+#define LOB_N (3*LOB_K)
+
+/* Scaled sum of squares preserves tiny operator and residual norms. */
+static LIS_INT lis_lob_norm2(LIS_VECTOR v,LIS_REAL *norm)
+{
+    LIS_INT i;
+    double scale=0.0,ssq=1.0,a,q;
+    for(i=0;i<v->n;i++)
+    {
+        a=fabs(v->value[i]);
+        if(!isfinite(a))return LIS_BREAKDOWN;
+        if(a==0)continue;
+        if(a>scale){q=scale/a;ssq=1.0+ssq*q*q;scale=a;}
+        else{q=a/scale;ssq+=q*q;}
+    }
+    *norm=scale*sqrt(ssq);
+    return isfinite((double)*norm)?LIS_SUCCESS:LIS_BREAKDOWN;
+}
+
+
+static LIS_INT lis_lob_matrix_norm(LIS_MATRIX a,LIS_REAL *norm)
+{
+    LIS_INT i,j;
+    double row;
+    *norm=0;
+    if(!a->ptr || !a->index || !a->value || a->nnz<0 ||
+       a->ptr[0]!=0 || a->ptr[a->n]!=a->nnz)return LIS_ERR_ILL_ARG;
+    for(i=0;i<a->n;i++)
+    {
+        if(a->ptr[i]<0 || a->ptr[i+1]<a->ptr[i] ||
+           a->ptr[i+1]>a->nnz)return LIS_ERR_ILL_ARG;
+        row=0;
+        for(j=a->ptr[i];j<a->ptr[i+1];j++)
+        {
+            if(a->index[j]<0 || a->index[j]>=a->n)return LIS_ERR_ILL_ARG;
+            row+=fabs(a->value[j]);
+        }
+        if(!isfinite(row))return LIS_BREAKDOWN;
+        if(row>*norm)*norm=row;
+    }
+    return LIS_SUCCESS;
+}
+
+static LIS_INT lis_lob_vector_ok(LIS_MATRIX a,LIS_VECTOR v)
+{
+    return v && v->label==LIS_LABEL_VECTOR && v->value &&
+        v->precision==LIS_PRECISION_DEFAULT && !v->is_scaled &&
+        v->n==a->n && v->gn==a->gn && v->np==a->np &&
+        v->pad==a->pad && v->is==a->is && v->ie==a->ie &&
+        v->nprocs==1 && v->comm==a->comm;
+}
+
+/* Append one candidate after twice B-MGS. BQ is kept in step with Q.
+ * The initial Euclidean normalization avoids scale-dependent rejection
+ * of very small residual or previous-direction vectors. */
+static LIS_INT lis_lob_append(LIS_MATRIX b,LIS_VECTOR w,
+    LIS_VECTOR q[],LIS_VECTOR bq[],LIS_INT *rank)
+{
+    LIS_INT i,j,pass,err,t=*rank;
+    LIS_REAL norm,bnorm;
+    LIS_SCALAR initial,energy,dot;
+    if(t>=b->n)return LIS_SUCCESS;
+    if(t>=LOB_N)return LIS_ERR_ILL_ARG;
+    err=lis_lob_norm2(w,&norm);if(err)return err;
+    if(!isfinite((double)norm))return LIS_BREAKDOWN;
+    if(norm==0)return LIS_SUCCESS;
+    for(j=0;j<w->n;j++)q[t]->value[j]=w->value[j]/norm;
+    err=lis_matvec(b,q[t],bq[t]);if(err)return err;
+    err=lis_vector_dot(q[t],bq[t],&initial);if(err)return err;
+    if(!isfinite((double)initial) || !(initial>0))return LIS_BREAKDOWN;
+    for(pass=0;pass<2;pass++)
+    {
+        for(i=0;i<t;i++)
+        {
+            err=lis_vector_dot(q[i],bq[t],&dot);if(err)return err;
+            if(!isfinite((double)dot))return LIS_BREAKDOWN;
+            err=lis_vector_axpy(-dot,q[i],q[t]);if(err)return err;
+            err=lis_vector_axpy(-dot,bq[i],bq[t]);if(err)return err;
+        }
+        /* Recompute Bq rather than accumulating cancellation error. */
+        err=lis_matvec(b,q[t],bq[t]);if(err)return err;
+    }
+    err=lis_vector_dot(q[t],bq[t],&energy);if(err)return err;
+    if(!isfinite((double)energy) || energy<0)return LIS_BREAKDOWN;
+    if(energy==0 || sqrt(energy)/sqrt(initial)<=128*DBL_EPSILON)
+        return LIS_SUCCESS;
+    bnorm=sqrt(energy);
+    for(j=0;j<w->n;j++)
+    {
+        q[t]->value[j]/=bnorm;
+        bq[t]->value[j]/=bnorm;
+        if(!isfinite((double)q[t]->value[j]) ||
+           !isfinite((double)bq[t]->value[j]))return LIS_BREAKDOWN;
+    }
+    for(i=0;i<=t;i++)
+    {
+        err=lis_vector_dot(q[i],bq[t],&dot);if(err)return err;
+        if(!isfinite((double)dot) || fabs(dot-(i==t?1.0:0.0))>1e-10)
+            return LIS_BREAKDOWN;
+    }
+    (*rank)++;
+    return LIS_SUCCESS;
+}
+
+/* Solve the symmetric Ritz problem in a B-orthonormal trial basis.
+ * The native dense helper has an absolute floor in its tolerance;
+ * normalize the projected matrix to preserve tiny operator scales. */
+static LIS_INT lis_lob_ritz(LIS_MATRIX a,LIS_INT k,LIS_INT rank,
+    LIS_VECTOR q[],LIS_VECTOR aq[],LIS_VECTOR x[],LIS_VECTOR p[])
+{
+    LIS_SCALAR h[LOB_N*LOB_N],eval[LOB_N],evec[LOB_N*LOB_N],v;
+    LIS_INT i,j,t,order[LOB_N],sweeps,err;
+    LIS_REAL scale=0,error;
+    err=lis_matvec_block(a,rank,q,aq);if(err)return err;
+    err=lis_eigen_block_gram(rank,q,rank,aq,h);if(err)return err;
+    for(i=0;i<rank*rank;i++)
+    {
+        if(!isfinite((double)h[i]))return LIS_BREAKDOWN;
+        if(fabs(h[i])>scale)scale=fabs(h[i]);
+    }
+    if(scale>0)
+    {
+        for(i=0;i<rank;i++)
+            for(j=0;j<=i;j++)
+            {
+                /* A is symmetric by the API contract. Cancellation in
+                 * Q^T A Q can amplify the relative skew far beyond epsilon;
+                 * enforce symmetry rather than reject valid small Ritz values.
+                 * This is not a test of the full operator's symmetry. */
+                v=0.5*(h[i*rank+j]/scale)+0.5*(h[j*rank+i]/scale);
+                h[i*rank+j]=h[j*rank+i]=v;
+            }
+        err=lis_eigen_projected_solve(rank,h,eval,evec,&sweeps,&error);
+        if(err)return err;
+        if(!isfinite((double)error) || error>1e-10)return LIS_BREAKDOWN;
+    }
+    else
+    {
+        memset(evec,0,sizeof(evec));
+        for(i=0;i<rank;i++){eval[i]=0;evec[i*rank+i]=1;}
+    }
+    for(i=0;i<rank;i++)
+    {
+        if(!isfinite((double)eval[i]))return LIS_BREAKDOWN;
+        order[i]=i;
+    }
+    for(i=1;i<rank;i++)
+    {
+        t=order[i];j=i;
+        while(j>0 && eval[order[j-1]]>eval[t])
+        {order[j]=order[j-1];j--;}
+        order[j]=t;
+    }
+    /* P_new contains the non-X part of the Ritz update, preserving
+     * the previous search directions for the next local optimum. */
+    for(j=0;j<k;j++)
+    {
+        err=lis_vector_set_all(0,x[j]);if(err)return err;
+        err=lis_vector_set_all(0,p[j]);if(err)return err;
+        for(i=0;i<rank;i++)
+        {
+            v=evec[i*rank+order[j]];
+            err=lis_vector_axpy(v,q[i],x[j]);if(err)return err;
+            if(i>=k){err=lis_vector_axpy(v,q[i],p[j]);if(err)return err;}
+        }
+    }
+    return LIS_SUCCESS;
+}
+
+/* Independently compute Rayleigh quotients and physical residuals.
+ * A symmetric CSR row-sum norm gives a scale for rigid-body modes
+ * without dividing by the eigenvalue. */
+static LIS_INT lis_lob_certify(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
+    LIS_VECTOR x[],LIS_VECTOR ax[],LIS_VECTOR bx[],LIS_VECTOR r[],
+    LIS_REAL an,LIS_REAL bn,LIS_SCALAR eval[],LIS_REAL rel[],
+    LIS_REAL tol,LIS_REAL physical_tol,LIS_REAL physical[],
+    LIS_INT *converged)
+{
+    LIS_INT i,j,err;
+    LIS_SCALAR u,v;
+    LIS_REAL rn,xn,scale,axn,bxn,denom;
+    *converged=1;
+    err=lis_matvec_block(a,k,x,ax);if(err)return err;
+    err=lis_matvec_block(b,k,x,bx);if(err)return err;
+    for(j=0;j<k;j++)
+    {
+        for(i=0;i<=j;i++)
+        {
+            err=lis_vector_dot(x[i],bx[j],&v);if(err)return err;
+            if(!isfinite((double)v) || fabs(v-(i==j?1.0:0.0))>1e-9)
+                return LIS_BREAKDOWN;
+        }
+        err=lis_vector_dot(x[j],ax[j],&u);if(err)return err;
+        eval[j]=u/v;
+        if(!isfinite((double)eval[j]))return LIS_BREAKDOWN;
+        err=lis_lob_norm2(ax[j],&axn);if(err)return err;
+        err=lis_lob_norm2(bx[j],&bxn);if(err)return err;
+        denom=axn+fabs(eval[j])*bxn;
+        if(!isfinite((double)denom))return LIS_BREAKDOWN;
+        err=lis_vector_copy(ax[j],r[j]);if(err)return err;
+        err=lis_vector_axpy(-eval[j],bx[j],r[j]);if(err)return err;
+        err=lis_lob_norm2(r[j],&rn);if(err)return err;
+        err=lis_lob_norm2(x[j],&xn);if(err)return err;
+        scale=an+fabs(eval[j])*bn;
+        if(!isfinite((double)scale) || !isfinite((double)rn) ||
+           !isfinite((double)xn) || !(xn>0))return LIS_BREAKDOWN;
+        rel[j]=scale>0?(rn/xn)/scale:rn;
+        if(!isfinite((double)rel[j]))return LIS_BREAKDOWN;
+        physical[j]=denom>0?rn/denom:rn;
+        if(!isfinite((double)physical[j]))return LIS_BREAKDOWN;
+        if(rel[j]>tol || (physical_tol>0 && physical[j]>physical_tol))
+            *converged=0;
+    }
+    return LIS_SUCCESS;
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_gesolve_lobpcg_ex"
+LIS_INT lis_gesolve_lobpcg_ex(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
+    LIS_VECTOR x[],LIS_INT maxiter,LIS_REAL tol,LIS_REAL physical_tol,
+    LIS_LOBPCG_PRECON precon,void *user_data,LIS_SCALAR eigenvalues[],
+    LIS_REAL residuals[],LIS_REAL physical[],LIS_INT *iterations)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)a;(void)b;(void)k;(void)x;(void)maxiter;(void)tol;
+    (void)precon;(void)user_data;(void)eigenvalues;(void)residuals;(void)iterations;
+    (void)physical_tol;(void)physical;
+    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"LOBPCG requires a non-MPI real build\n");
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR q[LOB_N]={0},bq[LOB_N]={0},aq[LOB_N]={0};
+    LIS_VECTOR r[LOB_K]={0},p[LOB_K]={0},w=NULL;
+    LIS_INT i,j,rank,err,conv,cap;
+    LIS_REAL an,bn;
+    size_t bytes;
+    uintptr_t xi,xj;
+    if(!a || !b || !x || !eigenvalues || !residuals || !physical || !iterations ||
+       k<1 || k>LOB_K || maxiter<0 || !isfinite((double)tol) || !(tol>0) ||
+       !isfinite((double)physical_tol) || physical_tol<0)
+        return LIS_ERR_ILL_ARG;
+    if(sizeof(LIS_SCALAR)!=8 || a->nprocs!=1 || b->nprocs!=1 ||
+       a->matrix_type!=LIS_MATRIX_CSR || b->matrix_type!=LIS_MATRIX_CSR ||
+       a->is_scaled || b->is_scaled || a->is_splited || b->is_splited)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(a->label!=LIS_LABEL_MATRIX || b->label!=LIS_LABEL_MATRIX ||
+       a->status<=LIS_MATRIX_ASSEMBLING || b->status<=LIS_MATRIX_ASSEMBLING ||
+       a->n<k || a->n!=a->gn || b->n!=a->n || b->gn!=a->gn ||
+       a->np!=b->np || a->pad!=b->pad || a->is!=b->is ||
+       a->ie!=b->ie || a->comm!=b->comm ||
+       (size_t)a->n>SIZE_MAX/sizeof(LIS_SCALAR))
+        return LIS_ERR_ILL_ARG;
+    /* All three output arrays have double elements in this build.
+     * Reject even partial overlaps before publishing any result. */
+    bytes=(size_t)k*sizeof(LIS_SCALAR);
+    {
+        uintptr_t outputs[3]={(uintptr_t)eigenvalues,(uintptr_t)residuals,
+                              (uintptr_t)physical};
+        for(i=0;i<3;i++)
+            for(j=0;j<i;j++)
+                if((outputs[i]>=outputs[j]?outputs[i]-outputs[j]:
+                    outputs[j]-outputs[i])<bytes)return LIS_ERR_ILL_ARG;
+    }
+    bytes=(size_t)a->n*sizeof(LIS_SCALAR);
+    for(i=0;i<k;i++)if(!lis_lob_vector_ok(a,x[i]))return LIS_ERR_ILL_ARG;
+    for(i=0;i<k;i++)
+        for(j=0;j<i;j++)
+        {
+            xi=(uintptr_t)x[i]->value;xj=(uintptr_t)x[j]->value;
+            if((xi>=xj?xi-xj:xj-xi)<bytes)return LIS_ERR_ILL_ARG;
+        }
+    *iterations=0;
+    for(i=0;i<k;i++){eigenvalues[i]=NAN;residuals[i]=physical[i]=HUGE_VAL;}
+    err=lis_lob_matrix_norm(a,&an);if(err)return err;
+    err=lis_lob_matrix_norm(b,&bn);if(err)return err;
+    if(!(bn>0))return LIS_BREAKDOWN;
+    cap=3*k;if(cap>a->n)cap=a->n;
+    for(i=0;i<cap;i++)
+    {
+        err=lis_vector_duplicate(a,&q[i]);if(err)goto done;
+        err=lis_vector_duplicate(b,&bq[i]);if(err)goto done;
+        err=lis_vector_duplicate(a,&aq[i]);if(err)goto done;
+    }
+    for(i=0;i<k;i++)
+    {
+        err=lis_vector_duplicate(a,&r[i]);if(err)goto done;
+        err=lis_vector_duplicate(a,&p[i]);if(err)goto done;
+    }
+    err=lis_vector_duplicate(a,&w);if(err)goto done;
+    rank=0;
+    for(i=0;i<k;i++)
+    {err=lis_lob_append(b,x[i],q,bq,&rank);if(err)goto done;}
+    if(rank!=k){err=LIS_BREAKDOWN;goto done;}
+    /* Initial Rayleigh-Ritz within the input block, not counted as
+     * an improvement iteration. Then expand by residuals and P. */
+    err=lis_lob_ritz(a,k,rank,q,aq,x,p);if(err)goto done;
+    while(1)
+    {
+        err=lis_lob_certify(a,b,k,x,aq,bq,r,an,bn,eigenvalues,
+                            residuals,tol,physical_tol,physical,&conv);
+        if(err)goto done;
+        if(conv){err=LIS_SUCCESS;goto done;}
+        if(*iterations==maxiter){err=LIS_MAXITER;goto done;}
+        rank=0;
+        for(i=0;i<k;i++)
+        {err=lis_lob_append(b,x[i],q,bq,&rank);if(err)goto done;}
+        if(rank!=k){err=LIS_BREAKDOWN;goto done;}
+        for(i=0;i<k && rank<cap;i++)
+        {
+            if(residuals[i]<=tol && (physical_tol==0 || physical[i]<=physical_tol))
+                continue;
+            if(precon)
+            {
+                err=lis_vector_set_all(0,w);if(err)goto done;
+                LIS_CALLBACK_INVOKE(err,precon(*iterations,i,r[i],w,user_data));
+            }
+            else err=lis_vector_copy(r[i],w);
+            if(err)goto done;
+            err=lis_lob_append(b,w,q,bq,&rank);if(err)goto done;
+        }
+        for(i=0;i<k && rank<cap;i++)
+        {err=lis_lob_append(b,p[i],q,bq,&rank);if(err)goto done;}
+        if(rank==k){err=LIS_BREAKDOWN;goto done;}
+        err=lis_lob_ritz(a,k,rank,q,aq,x,p);if(err)goto done;
+        (*iterations)++;
+    }
+done:
+    if(w)lis_vector_destroy(w);
+    for(i=0;i<LOB_N;i++)
+    {
+        if(aq[i])lis_vector_destroy(aq[i]);
+        if(bq[i])lis_vector_destroy(bq[i]);
+        if(q[i])lis_vector_destroy(q[i]);
+    }
+    for(i=0;i<LOB_K;i++)
+    {
+        if(p[i])lis_vector_destroy(p[i]);
+        if(r[i])lis_vector_destroy(r[i]);
+    }
+    return err;
+#endif
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_gesolve_lobpcg"
+LIS_INT lis_gesolve_lobpcg(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
+    LIS_VECTOR x[],LIS_INT maxiter,LIS_REAL tol,LIS_LOBPCG_PRECON precon,
+    void *user_data,LIS_SCALAR eigenvalues[],LIS_REAL residuals[],
+    LIS_INT *iterations)
+{
+    LIS_REAL physical[LIS_LOBPCG_MAX_MODES];
+    return lis_gesolve_lobpcg_ex(a,b,k,x,maxiter,tol,0,precon,user_data,
+                                eigenvalues,residuals,physical,iterations);
 }

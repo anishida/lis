@@ -1,4 +1,9 @@
-#include "lis.h"
+#ifdef HAVE_CONFIG_H
+#include "lis_config.h"
+#endif
+#include "lislib.h"
+#include <math.h>
+#include <string.h>
 #include "lis_matrix_graph.h"
 #include <stdio.h>
 #ifdef _COMPLEX
@@ -102,6 +107,124 @@ static int check_distributed_rejection(void)
     return failed;
 }
 
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int check_singularity_diagnostics(void)
+{
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR v=NULL,av=NULL;
+    LIS_INT *ptr=NULL,*index=NULL,labels[8],flags[8],i,j,c,err=0;
+    LIS_SCALAR *value=NULL,old;
+    LIS_MATRIX_COMPONENT_DIAGNOSTIC_V1 components[8];
+    LIS_MATRIX_SINGULARITY_REPORT_V1 report,saved;
+    const LIS_INT rows[]={0,2,4,7,9,11,12,14,14};
+    const LIS_INT cols[]={0,1,0,1,2,3,0,2,3,5,5,5,6,7};
+    const LIS_SCALAR vals[]={1,-1,-1,1,2,-2,1e-8,-2,2,3,-3,1e-10,1e-12,1};
+    LIS_REAL norm,expected;
+    int failed=1,owned=0;
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&a) ||
+       lis_matrix_set_size(a,0,8) ||
+       lis_matrix_malloc_csr(8,14,&ptr,&index,&value))goto done;
+    memcpy(ptr,rows,sizeof(rows));
+    memcpy(index,cols,sizeof(cols));
+    memcpy(value,vals,sizeof(vals));
+    err=lis_matrix_set_csr(14,ptr,index,value,a);
+    if(err)goto done;
+    owned=1;
+    if(lis_matrix_assemble(a) || lis_vector_duplicate(a,&v) ||
+       lis_vector_duplicate(a,&av))goto done;
+    err=lis_matrix_diagnose_singularity_v1(a,1e-6,1e-12,1e-7,1e-8,
+            labels,flags,components,&report);
+    if(err || report.n!=8 || report.component_count!=5 ||
+       report.zero_rows!=2 || report.zero_columns!=1 ||
+       report.missing_diagonals!=2 || report.zero_diagonals!=2 ||
+       report.small_rows!=1 || report.small_diagonals!=1 ||
+       report.exact_indicators!=2 || report.near_indicators!=2 ||
+       fabs(report.operator_scale-(4+1e-8))>1e-14)goto done;
+    if(labels[0]!=labels[1] || labels[2]!=labels[3] ||
+       labels[0]==labels[2] || labels[6]!=labels[7] ||
+       flags[4]!=(LIS_SINGULAR_ZERO_ROW|LIS_SINGULAR_ZERO_COLUMN|
+                 LIS_SINGULAR_MISSING_DIAG|LIS_SINGULAR_ZERO_DIAG) ||
+       flags[5]!=LIS_SINGULAR_SMALL_ROW ||
+       flags[6]!=LIS_SINGULAR_SMALL_DIAG ||
+       flags[7]!=(LIS_SINGULAR_ZERO_ROW|LIS_SINGULAR_MISSING_DIAG|
+                 LIS_SINGULAR_ZERO_DIAG))goto done;
+    /* Independent matvec certification on the full physical operator,
+     * including the graph-dropped coupling in a different component. */
+    for(c=0;c<report.component_count;c++)
+    {
+        j=0;
+        for(i=0;i<8;i++){v->value[i]=labels[i]==c?1:0;if(labels[i]==c)j++;}
+        if(lis_matvec(a,v,av) || lis_vector_nrm2(av,&norm))goto done;
+        expected=norm/(sqrt((double)j)*report.operator_scale);
+        if(components[c].size!=j ||
+           fabs(expected-components[c].indicator_defect)>1e-14)goto done;
+    }
+    if(components[labels[0]].indicator_class!=LIS_SINGULAR_INDICATOR_NEAR ||
+       components[labels[2]].indicator_class!=LIS_SINGULAR_INDICATOR_EXACT ||
+       components[labels[4]].indicator_class!=LIS_SINGULAR_INDICATOR_EXACT ||
+       components[labels[6]].indicator_class!=LIS_SINGULAR_INDICATOR_OTHER)
+        goto done;
+    printf("NATIVE_SINGULARITY components=%d zero_rows=%d zero_columns=%d exact=%d near=%d PASS\n",
+        (int)report.component_count,(int)report.zero_rows,(int)report.zero_columns,
+        (int)report.exact_indicators,(int)report.near_indicators);
+    /* Outputs must remain untouched for invalid or nonfinite input. */
+    saved=report;labels[0]=-123;flags[0]=-456;components[0].size=-789;
+    old=a->value[0];a->value[0]=NAN;
+    err=lis_matrix_diagnose_singularity_v1(a,1e-6,1e-12,1e-7,1e-8,
+        labels,flags,components,&report);
+    a->value[0]=old;
+    if(err!=LIS_BREAKDOWN || labels[0]!=-123 || flags[0]!=-456 ||
+       components[0].size!=-789 || memcmp(&report,&saved,sizeof(report)))goto done;
+    if(lis_matrix_diagnose_singularity_v1(a,INFINITY,1e-12,1e-7,1e-8,
+        labels,flags,components,&report)!=LIS_ERR_ILL_ARG ||
+       lis_matrix_diagnose_singularity_v1(a,0,1e-7,1e-12,1e-8,
+        labels,flags,components,&report)!=LIS_ERR_ILL_ARG)goto done;
+#ifdef LIS_TEST_OOM
+    {
+        size_t baseline,calls,target;
+        baseline=lis_test_oom_live();
+        lis_test_oom_begin(0);
+        err=lis_matrix_diagnose_singularity_v1(a,1e-6,1e-12,1e-7,1e-8,
+            labels,flags,components,&report);
+        lis_test_oom_end();
+        calls=lis_test_oom_calls();
+        if(err || calls!=6 || lis_test_oom_live()!=baseline)goto done;
+        for(target=1;target<=calls;target++)
+        {
+            labels[0]=-123;flags[0]=-456;components[0].size=-789;
+            lis_test_oom_begin(target);
+            err=lis_matrix_diagnose_singularity_v1(a,1e-6,1e-12,1e-7,1e-8,
+                labels,flags,components,&report);
+            lis_test_oom_end();
+            if(err!=LIS_OUT_OF_MEMORY || lis_test_oom_live()!=baseline ||
+               labels[0]!=-123 || flags[0]!=-456 || components[0].size!=-789)
+                goto done;
+        }
+        printf("NATIVE_SINGULARITY OOM cleanup PASS (%zu sites)\n",calls);
+    }
+#endif
+    /* Re-evaluate the same pattern after a numeric edit; no stale cache. */
+    for(i=0;i<a->nnz;i++)a->value[i]=0;
+    if(lis_matrix_mark_values_changed(a) ||
+       lis_matrix_diagnose_singularity_v1(a,0,0,0,0,
+           labels,flags,components,&report) ||
+       report.component_count!=8 || report.zero_rows!=8 ||
+       report.zero_columns!=8 || report.exact_indicators!=8 ||
+       report.operator_scale!=0)goto done;
+    puts("NATIVE_SINGULARITY duplicate cancellation, dropped coupling, zero operator and failure guards PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_SINGULARITY FAIL err=%d\n",(int)err);
+    if(av)lis_vector_destroy(av);
+    if(v)lis_vector_destroy(v);
+    if(a)lis_matrix_destroy(a);
+    if(!owned){lis_free(ptr);lis_free(index);lis_free(value);}
+    return failed;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     LIS_MATRIX A=NULL,C=NULL,U=NULL,O=NULL;
@@ -119,6 +242,9 @@ int main(int argc, char **argv)
     if(err) return 1;
 
     failed |= check_distributed_rejection();
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    failed |= check_singularity_diagnostics();
+#endif
 
     /* The remainder is a serial regression. */
     err = lis_matrix_create(LIS_COMM_WORLD,&A);

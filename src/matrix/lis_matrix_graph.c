@@ -13,6 +13,8 @@
 #include <complex.h>
 #endif
 #include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
 #include "lislib.h"
 #include "lis_precon.h"
 #include "lis_matrix_graph.h"
@@ -272,4 +274,204 @@ cleanup:
 
     LIS_DEBUG_FUNC_OUT;
     return err;
+}
+
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+/* Scratch is linear in n, including for heavily disconnected systems.
+ * Column duplicates are combined before taking absolute values. */
+typedef struct
+{
+    LIS_INT column_mark,component_mark;
+    LIS_SCALAR value,component_sum;
+    LIS_REAL row_norm,diagonal,defect;
+    LIS_INT label,flags,size,column_nonzero;
+} LIS_SINGULAR_ROW;
+
+static LIS_INT lis_singular_combine_row(LIS_MATRIX a,LIS_INT i,
+    LIS_SINGULAR_ROW *work,LIS_INT *touched,LIS_INT *count)
+{
+    LIS_INT k,j;
+    LIS_SCALAR v;
+    *count=0;
+    for(k=a->ptr[i];k<a->ptr[i+1];k++)
+    {
+        j=a->index[k];v=a->value[k];
+        if(j<0 || j>=a->n)return LIS_ERR_ILL_ARG;
+        if(!isfinite((double)v))return LIS_BREAKDOWN;
+        if(work[j].column_mark!=i)
+        {
+            work[j].column_mark=i;work[j].value=v;
+            touched[(*count)++]=j;
+        }
+        else
+        {
+            work[j].value+=v;
+            if(!isfinite((double)work[j].value))return LIS_BREAKDOWN;
+        }
+    }
+    return LIS_SUCCESS;
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_diagnose_singularity_v1"
+LIS_INT lis_matrix_diagnose_singularity_v1(
+    LIS_MATRIX a,LIS_REAL graph_drop,LIS_REAL exact_tol,
+    LIS_REAL near_tol,LIS_REAL small_tol,
+    LIS_INT labels[],LIS_INT flags[],
+    LIS_MATRIX_COMPONENT_DIAGNOSTIC_V1 components[],
+    LIS_MATRIX_SINGULARITY_REPORT_V1 *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)a;(void)graph_drop;(void)exact_tol;(void)near_tol;(void)small_tol;
+    (void)labels;(void)flags;(void)components;(void)report;
+    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"singularity diagnostics require a non-MPI real build\n");
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SINGULAR_ROW *work=NULL;
+    LIS_INT *parent=NULL,*rank=NULL,*root_label=NULL,*touched=NULL,*groups=NULL;
+    LIS_MATRIX_SINGULARITY_REPORT_V1 out;
+    LIS_INT n,i,j,k,c,ncols,ngroups,root,err=LIS_SUCCESS;
+    LIS_REAL mag,row_norm,scale=0;
+    if(!a || !report || !isfinite((double)graph_drop) || graph_drop<0 ||
+       !isfinite((double)exact_tol) || exact_tol<0 ||
+       !isfinite((double)near_tol) || near_tol<exact_tol ||
+       !isfinite((double)small_tol) || small_tol<0 || small_tol>=1)
+        return LIS_ERR_ILL_ARG;
+    if(sizeof(LIS_SCALAR)!=8 || a->nprocs!=1 ||
+       a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    err=lis_matrix_check(a,LIS_MATRIX_CHECK_ALL);if(err)return err;
+    n=a->n;
+    if(n<0 || n!=a->gn)return LIS_ERR_ILL_ARG;
+    memset(&out,0,sizeof(out));out.n=n;
+    if(n==0){*report=out;return LIS_SUCCESS;}
+    if(!labels || !flags || !components || !a->ptr ||
+       a->nnz<0 || (a->nnz && (!a->index || !a->value)) ||
+       a->ptr[0]!=0 || a->ptr[n]!=a->nnz)
+        return LIS_ERR_ILL_ARG;
+    for(i=0;i<n;i++)
+        if(a->ptr[i]<0 || a->ptr[i+1]<a->ptr[i] || a->ptr[i+1]>a->nnz)
+            return LIS_ERR_ILL_ARG;
+    if((size_t)n>SIZE_MAX/sizeof(*work) ||
+       (size_t)n>SIZE_MAX/sizeof(*parent))return LIS_OUT_OF_MEMORY;
+
+    work=(LIS_SINGULAR_ROW*)lis_calloc((size_t)n*sizeof(*work),"singularity rows");
+    if(!work){err=LIS_OUT_OF_MEMORY;goto cleanup;}
+    parent=(LIS_INT*)lis_malloc((size_t)n*sizeof(*parent),"singularity parent");
+    if(!parent){err=LIS_OUT_OF_MEMORY;goto cleanup;}
+    rank=(LIS_INT*)lis_malloc((size_t)n*sizeof(*rank),"singularity rank");
+    if(!rank){err=LIS_OUT_OF_MEMORY;goto cleanup;}
+    root_label=(LIS_INT*)lis_malloc((size_t)n*sizeof(*root_label),"singularity root labels");
+    if(!root_label){err=LIS_OUT_OF_MEMORY;goto cleanup;}
+    touched=(LIS_INT*)lis_malloc((size_t)n*sizeof(*touched),"singularity touched columns");
+    if(!touched){err=LIS_OUT_OF_MEMORY;goto cleanup;}
+    groups=(LIS_INT*)lis_malloc((size_t)n*sizeof(*groups),"singularity touched components");
+    if(!groups){err=LIS_OUT_OF_MEMORY;goto cleanup;}
+    for(i=0;i<n;i++)
+    {
+        parent[i]=i;rank[i]=0;root_label[i]=-1;
+        work[i].column_mark=work[i].component_mark=-1;
+    }
+
+    /* First pass: algebraic CSR semantics, scale, DOF diagnostics,
+     * and weak components of the thresholded graph. */
+    for(i=0;i<n;i++)
+    {
+        err=lis_singular_combine_row(a,i,work,touched,&ncols);if(err)goto cleanup;
+        row_norm=0;
+        for(k=0;k<ncols;k++)
+        {
+            j=touched[k];mag=fabs(work[j].value);
+            row_norm+=mag;
+            if(mag>0)work[j].column_nonzero=1;
+            if(j!=i && mag>graph_drop)
+                lis_matrix_graph_union(parent,rank,i,j);
+        }
+        if(!isfinite((double)row_norm)){err=LIS_BREAKDOWN;goto cleanup;}
+        work[i].row_norm=row_norm;
+        if(row_norm>scale)scale=row_norm;
+        if(work[i].column_mark!=i)
+            work[i].flags|=LIS_SINGULAR_MISSING_DIAG;
+        else work[i].diagonal=fabs(work[i].value);
+        if(work[i].diagonal==0)work[i].flags|=LIS_SINGULAR_ZERO_DIAG;
+        if(row_norm==0)work[i].flags|=LIS_SINGULAR_ZERO_ROW;
+    }
+    out.operator_scale=scale;
+    for(i=0;i<n;i++)
+    {
+        root=lis_matrix_graph_find(parent,i);
+        if(root_label[root]<0)root_label[root]=out.component_count++;
+        c=root_label[root];work[i].label=c;work[c].size++;
+        if(!work[i].column_nonzero)work[i].flags|=LIS_SINGULAR_ZERO_COLUMN;
+        if(scale>0 && work[i].row_norm>0 && work[i].row_norm/scale<=small_tol)
+            work[i].flags|=LIS_SINGULAR_SMALL_ROW;
+        if(work[i].row_norm>0 && work[i].diagonal>0 &&
+           work[i].diagonal/work[i].row_norm<=small_tol)
+            work[i].flags|=LIS_SINGULAR_SMALL_DIAG;
+        if(work[i].flags&LIS_SINGULAR_ZERO_ROW)out.zero_rows++;
+        if(work[i].flags&LIS_SINGULAR_ZERO_COLUMN)out.zero_columns++;
+        if(work[i].flags&LIS_SINGULAR_MISSING_DIAG)out.missing_diagonals++;
+        if(work[i].flags&LIS_SINGULAR_ZERO_DIAG)out.zero_diagonals++;
+        if(work[i].flags&LIS_SINGULAR_SMALL_ROW)out.small_rows++;
+        if(work[i].flags&LIS_SINGULAR_SMALL_DIAG)out.small_diagonals++;
+        work[i].column_mark=-1;
+    }
+
+    /* Second pass: compute A times all component indicators together.
+     * Even graph-dropped couplings contribute to the defect, including
+     * entries in rows outside the indicator's support. Normalize before
+     * accumulation to avoid overflow in the squared norm. */
+    if(scale>0)
+        for(i=0;i<n;i++)
+        {
+            err=lis_singular_combine_row(a,i,work,touched,&ncols);if(err)goto cleanup;
+            ngroups=0;
+            for(k=0;k<ncols;k++)
+            {
+                j=touched[k];c=work[j].label;
+                if(work[c].component_mark!=i)
+                {
+                    work[c].component_mark=i;work[c].component_sum=0;
+                    groups[ngroups++]=c;
+                }
+                work[c].component_sum+=work[j].value/scale;
+            }
+            for(k=0;k<ngroups;k++)
+            {
+                c=groups[k];
+                work[c].defect=hypot(work[c].defect,work[c].component_sum);
+                if(!isfinite((double)work[c].defect)){err=LIS_BREAKDOWN;goto cleanup;}
+            }
+        }
+
+    /* Publish only after all computations have succeeded. */
+    for(c=0;c<out.component_count;c++)
+    {
+        components[c].size=work[c].size;
+        components[c].indicator_defect=work[c].defect/sqrt((double)work[c].size);
+        if(components[c].indicator_defect<=exact_tol)
+        {
+            components[c].indicator_class=LIS_SINGULAR_INDICATOR_EXACT;
+            out.exact_indicators++;
+        }
+        else if(components[c].indicator_defect<=near_tol)
+        {
+            components[c].indicator_class=LIS_SINGULAR_INDICATOR_NEAR;
+            out.near_indicators++;
+        }
+        else components[c].indicator_class=LIS_SINGULAR_INDICATOR_OTHER;
+    }
+    for(i=0;i<n;i++){labels[i]=work[i].label;flags[i]=work[i].flags;}
+    *report=out;
+cleanup:
+    lis_free(groups);lis_free(touched);lis_free(root_label);
+    lis_free(rank);lis_free(parent);lis_free(work);
+    if(err==LIS_BREAKDOWN)
+        LIS_SETERR(LIS_BREAKDOWN,"nonfinite matrix coefficient or singularity diagnostic sum\n");
+    else if(err==LIS_OUT_OF_MEMORY)
+        LIS_SETERR(LIS_OUT_OF_MEMORY,"singularity diagnostic workspace allocation failed\n");
+    return err;
+#endif
 }
