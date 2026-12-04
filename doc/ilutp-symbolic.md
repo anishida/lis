@@ -283,8 +283,13 @@ owning preconditioner session. Each worker writes only its own factor
 row and uses a private dense scratch row. Wider levels execute with
 OpenMP worksharing; consecutive narrow levels are processed by one
 worker. Barriers separate dependency groups and synchronize errors.
-A failure invalidates the factors and uses the existing recovery path.
-The schedule is freed with its session.
+An optional schedule or parallel scratch allocation failure before numeric
+work falls back to the serial kernel. Mandatory allocation failures and
+numerical failures still invalidate the factors and use the existing
+recovery path. After a failed row, that worker skips further rows in the
+current group because its scratch may contain partial results. The reported
+error is an observed error from the first failed group, not necessarily
+the first error in serial index order. The schedule is freed with its session.
 
 Supported scope is unchanged: real-double int32 non-MPI CSR, full
 symbolic minimum-degree ILUTP with no scaling or compressed factors.
@@ -292,18 +297,28 @@ Without OpenMP, with one configured thread, or with more than 64
 configured threads, mode 2 uses the serial refresh kernel. Initial
 symbolic ordering, initial numeric setup and triangular application
 are unchanged. LIS's initialized thread capacity still applies;
-changes in thread count within that capacity are supported. Each
-parallel refresh allocates scratch proportional to the configured
-thread count times the number of rows. The fill cap is not a process
-memory cap. No universal speedup or scaling guarantee is made.
+changes in thread count within that capacity are supported. The parallel scratch payload is bounded by an internal 64 MiB limit:
+reduce the requested team size to fit the budget, or use the serial kernel
+when fewer than two dense scratch rows fit. If no cached level is wide
+enough for worksharing at the selected team size, use the serial kernel
+without allocating a multi-row scratch buffer. The schedule remains cached;
+scratch is released after each refresh. The limit covers parallel scratch
+only, not the serial scratch row, schedule, factors or process RSS. The
+fill cap is not a process memory cap. No universal speedup or scaling
+guarantee is made. The width threshold and dynamic chunk size remain
+implementation heuristics.
 
 The focused symbolic regression compares mode 2 against fresh serial
 reference factors on nonsymmetric and indefinite grids and disconnected
 blocks, verifies repeated refresh, mode changes, thread-count changes
 within the initialized capacity, and recovery after a failed pivot.
 The separate GNU linker fault-injection test
-`test/testilutp_level_alloc.c` checks each initial refresh allocation,
-cached scratch failure, and that subsequent refreshes do not allocate
-the schedule again. CI exercises the OpenMP path with 1, 2 and 4 threads
+`test/testilutp_level_alloc.c` discovers the allocation count and injects each failure, checks serial
+fallback and mandatory scratch failure, verifies no repeated schedule
+allocations and no parallel scratch for a narrow path graph. Additional
+mixed block/grid cases compare serial and scheduled refresh L/U/D
+bit for bit over repeated updates, varying thread counts within the
+initialized capacity, and exercise failures in narrow and wide groups.
+CI exercises the OpenMP path with 1, 2, 4 and 8 threads
 and runs the allocation test with 4 threads, including an OpenMP
 ASan/UBSan build. ThreadSanitizer qualification is not claimed.

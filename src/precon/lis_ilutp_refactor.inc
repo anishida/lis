@@ -36,7 +36,7 @@ typedef struct LIS_ILUTP_REUSE_STRUCT {
     LIS_INT *ptr, *index;
     LIS_PRECON factors;
 #ifdef _OPENMP
-    LIS_INT level_count;
+    LIS_INT level_count,level_max_width;
     LIS_INT *level_offset, *level_rows;
 #endif
 } *LIS_ILUTP_REUSE;
@@ -65,7 +65,10 @@ static LIS_INT reuse_build_levels(LIS_ILUTP_REUSE c, LIS_MATRIX_ILU L)
         level[i]=l;offset[l+1]++;
         if(l+1>count)count=l+1;
     }
-    for(l=0;l<count;l++){offset[l+1]+=offset[l];cursor[l]=offset[l];}
+    for(l=0;l<count;l++){
+        if(offset[l+1]>c->level_max_width)c->level_max_width=offset[l+1];
+        offset[l+1]+=offset[l];cursor[l]=offset[l];
+    }
     for(i=0;i<n;i++)rows[cursor[level[i]]++]=i;
     c->level_count=count;c->level_offset=offset;c->level_rows=rows;
     offset=NULL;rows=NULL;rc=LIS_SUCCESS;
@@ -76,18 +79,34 @@ static LIS_INT reuse_build_levels(LIS_ILUTP_REUSE c, LIS_MATRIX_ILU L)
 /* A single team across the levels. Each worker owns a zero-initialized
  * dense scratch row. Consecutive narrow levels are executed by one worker
  * to avoid repeated team-wide barriers. All workers observe a failure
- * before entering the next group. Preserve the actual error code (including
- * negative codes) of the smallest failing row in a group. */
+ * before entering the next group. After its first failed row a worker
+ * skips further rows, since its scratch may contain partial results.
+ * Report an observed error from the first failed group, not necessarily
+ * the first row in serial order. Optional setup failures fall back before
+ * any numerical row is changed. */
 static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
-    LIS_PRECON p,const LIS_INT *inv,int threads)
+    LIS_PRECON p,const LIS_INT *inv,int threads,int *ran)
 {
     LIS_INT n=c->n,err,failed_row=n;
     LIS_SCALAR *scratch;
-    if(threads<2||threads>64||(size_t)n>SIZE_MAX/sizeof(*scratch)/(size_t)threads)
-        return LIS_ERR_ILL_ARG;
-    err=reuse_build_levels(c,p->L);if(err)return err;
+    size_t max_threads;
+    /* Bound the total parallel scratch to 64 MiB, independent of the
+     * factor-entry guard. Never require more than the serial scratch
+     * when even two dense rows do not fit. */
+    const size_t scratch_budget=(size_t)64*1024*1024;
+    *ran=0;
+    if(n<=0||threads<2||threads>64)return LIS_ERR_ILL_ARG;
+    max_threads=scratch_budget/sizeof(*scratch)/(size_t)n;
+    if((size_t)threads>max_threads)threads=(int)max_threads;
+    if(threads<2)return LIS_SUCCESS;
+    err=reuse_build_levels(c,p->L);
+    if(err==LIS_OUT_OF_MEMORY)return LIS_SUCCESS;
+    if(err)return err;
+    /* No level would execute via worksharing at this team size. */
+    if(c->level_max_width<2*threads)return LIS_SUCCESS;
     scratch=calloc((size_t)n*(size_t)threads,sizeof(*scratch));
-    if(!scratch)return LIS_OUT_OF_MEMORY;
+    if(!scratch)return LIS_SUCCESS;
+    *ran=1;
 #pragma omp parallel num_threads(threads) shared(err,failed_row)
     {
         LIS_INT l=0,begin,end,q,row,rc,failed,j;
@@ -108,11 +127,14 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
                 }
             } else {
                 l++;
+                failed=0;
 #pragma omp for schedule(dynamic,4)
                 for(q=begin;q<end;q++) {
+                    if(failed)continue;
                     row=c->level_rows[q];
                     rc=lis_ilutp_numeric_row(A,p->L,p->U,p->D,row,w,p->ilut_perm,inv);
                     if(rc) {
+                        failed=1;
 #pragma omp critical(lis_ilutp_level_error)
                         {if(row<failed_row){failed_row=row;err=rc;}}
                     }
@@ -189,10 +211,11 @@ static LIS_INT reuse_refresh_impl(LIS_ILUTP_REUSE c,LIS_SOLVER s,LIS_MATRIX A) {
     for(i=0;i<n;i++)inv[p->ilut_perm[i]]=i;
 #ifdef _OPENMP
     {
-        int threads=omp_get_max_threads();
+        int threads=omp_get_max_threads(),ran=0;
         if(s->ilutp_reuse==2&&threads>1&&threads<=64) {
-            if((err=reuse_level_refresh(c,A,p,inv,threads)))goto done;
-        } else
+            if((err=reuse_level_refresh(c,A,p,inv,threads,&ran)))goto done;
+        }
+        if(!ran)
 #endif
         {
             w=calloc((size_t)n,sizeof(*w));

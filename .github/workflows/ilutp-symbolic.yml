@@ -97,12 +97,15 @@ jobs:
           grep -q '^PASS sequence option snapshot rebuild' sequence-audit.log
           grep -q '^PASS wide levels' sequence-audit.log
           if [[ "${{ matrix.flags }}" == --enable-omp ]]; then
-            for threads in 2 4; do
+            for threads in 2 4 8; do
               OMP_NUM_THREADS=$threads ./sequence-audit 2>&1 | tee "sequence-audit-omp$threads.log"
               grep -q '^PASS wide levels' "sequence-audit-omp$threads.log"
+              grep -q '^PASS mixed levels variant=2' "sequence-audit-omp$threads.log"
             done
             OMP_NUM_THREADS=4 ./level-alloc-audit 2>&1 | tee sequence-audit-level-alloc.log
-            grep -q '^PASS cached scratch failure invalidates factors' sequence-audit-level-alloc.log
+            grep -q '^PASS cached scratch failure uses serial fallback' sequence-audit-level-alloc.log
+            grep -q '^PASS parallel and serial scratch failure invalidates factors' sequence-audit-level-alloc.log
+            grep -q '^PASS narrow graph avoids parallel scratch' sequence-audit-level-alloc.log
           fi
       - name: Isolated process timings and peak RSS
         if: matrix.mode == 'serial'
