@@ -163,13 +163,25 @@ Check all return codes and solver status. Use `-i fgmres -p ilut
 -ilutp_md 1 -ilutp_reuse 1 -scale none`, a finite positive tolerance,
 and a normal iteration budget. The maximum age must be positive;
 updating its setting does not reset the current age in adaptive mode.
+Age counts stale solve attempts, including distinct right-hand sides at the
+same changed value generation; it does not count distinct matrix updates.
+Changing the sequence policy while adaptive ILUTP is selected, or entering
+or leaving the adaptive refresh policy, retires the cached preconditioner.
+The next solve rebuilds it. Reapplying an identical policy is a no-op.
 The same compatible CSR matrix and structure generation are required.
 A different structure or preconditioner configuration follows the
 existing rebuild path.
 
 A retained factor is used for a bounded-age pilot. If residual reduction
-between iterations 4 and 8 is insufficient, the pilot stops; otherwise
-it may continue up to the configured iteration limit. The age and
+between iterations 4 and 8 is insufficient (r8 > 0.25*r4, or the ratio
+is invalid), the pilot stops; otherwise it may continue up to the configured
+iteration limit. These fixed constants are a conservative implementation
+heuristic, not a proven optimal threshold or an unconditional iteration cap.
+The standard regression includes an identity preconditioner followed by a
+24-entry diagonal spectrum spanning three decades. The stale solve without
+the pilot converges within the ordinary iteration budget but has r8/r4 > 0.25;
+the adaptive solve must instead retry with refreshed factors and certify
+its solution. Disabling the callback makes this regression fail. The age and
 iteration limits are not elapsed-time limits. Accept a numerical solve
 only when the independently evaluated original residual satisfies
 `||b-Ax||/||b|| <= tol` (absolute norm for zero RHS).
