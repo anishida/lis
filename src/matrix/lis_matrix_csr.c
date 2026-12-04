@@ -40,6 +40,8 @@
 #include <string.h>
 #include <stdarg.h>
 #include <math.h>
+#include <limits.h>
+#include <stdint.h>
 #ifdef _OPENMP
 	#include <omp.h>
 #endif
@@ -2183,4 +2185,129 @@ mc21_100:
 	}
 	lis_free(pr);
 	return LIS_SUCCESS;
+}
+
+/* Streaming CSR union. Matrix and solver ownership remain separate. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int lis_union_valid_csr(LIS_MATRIX a)
+{
+    LIS_INT i,k;
+    if(lis_matrix_check(a,LIS_MATRIX_CHECK_NULL)||
+       a->status!=LIS_MATRIX_CSR||a->matrix_type!=LIS_MATRIX_CSR||
+       a->precision!=LIS_PRECISION_DEFAULT||
+       a->n<=0||a->n>=INT_MAX||a->n!=a->gn||a->is!=0||a->nprocs!=1||
+       a->is_scaled||a->is_splited||a->L||a->U||a->D||a->WD||
+       a->nnz<=0||!a->ptr||!a->index||!a->value||
+       (size_t)a->n>=SIZE_MAX/sizeof(*a->ptr)||
+       (size_t)a->nnz>SIZE_MAX/sizeof(*a->value)||
+       a->ptr[0]!=0||a->ptr[a->n]!=a->nnz)return 0;
+    for(i=0;i<a->n;i++) {
+        if(a->ptr[i]<0||a->ptr[i]>a->ptr[i+1]||a->ptr[i+1]>a->nnz)return 0;
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)
+            if(a->index[k]<0||a->index[k]>=a->n||
+               (k>a->ptr[i]&&a->index[k-1]>=a->index[k])||
+               !isfinite((double)a->value[k]))return 0;
+    }
+    return 1;
+}
+/* Reject overlapping CSR buffers, including partially aliased external
+ * input. Integer address differences avoid end-pointer overflow. */
+static int lis_union_storage_overlaps(LIS_MATRIX a,LIS_MATRIX b)
+{
+    const void *ap[3]={a->ptr,a->index,a->value};
+    const void *bp[3]={b->ptr,b->index,b->value};
+    size_t al[3]={((size_t)a->n+1)*sizeof(*a->ptr),
+                  (size_t)a->nnz*sizeof(*a->index),
+                  (size_t)a->nnz*sizeof(*a->value)};
+    size_t bl[3]={((size_t)b->n+1)*sizeof(*b->ptr),
+                  (size_t)b->nnz*sizeof(*b->index),
+                  (size_t)b->nnz*sizeof(*b->value)};
+    int i,j;
+    for(i=0;i<3;i++)for(j=0;j<3;j++) {
+        uintptr_t x=(uintptr_t)ap[i],y=(uintptr_t)bp[j];
+        if(x<=y ? y-x<al[i] : x-y<bl[j])return 1;
+    }
+    return 0;
+}
+static LIS_INT lis_union_merge_csr(LIS_MATRIX old,LIS_MATRIX a,LIS_INT limit,
+                                  LIS_INT *ptr,LIS_INT *index,LIS_SCALAR *value)
+{
+    LIS_INT i,j,e,k,r,x,y,c,nz=0,n=a->n;
+    if(ptr)ptr[0]=0;
+    for(i=0;i<n;i++) {
+        j=old?old->ptr[i]:0;e=old?old->ptr[i+1]:0;
+        k=a->ptr[i];r=a->ptr[i+1];
+        while(j<e||k<r) {
+            x=j<e?old->index[j]:n;y=k<r?a->index[k]:n;c=x<y?x:y;
+            if(nz==limit)return -1;
+            if(index){index[nz]=c;value[nz]=y==c?a->value[k]:0.0;}
+            nz++;if(x==c)j++;if(y==c)k++;
+        }
+        if(ptr)ptr[i+1]=nz;
+    }
+    return nz;
+}
+#endif
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_csr_union_step"
+LIS_INT lis_matrix_csr_union_step(LIS_MATRIX old,LIS_MATRIX current,LIS_INT limit,
+                                  LIS_MATRIX *replacement,LIS_INT *added)
+{
+    if(!replacement||!added) {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"CSR union requires both output arguments");
+        return LIS_ERR_ILL_ARG;
+    }
+    *replacement=NULL;*added=0;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)old;(void)current;(void)limit;return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX next=NULL;
+    LIS_INT nz,err,i,j,k;
+    LIS_INT *ptr=NULL,*index=NULL;LIS_SCALAR *value=NULL;
+    if(sizeof(LIS_INT)!=4||sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    if(limit<=0||!lis_union_valid_csr(current)||old==current||
+       (old&&(!lis_union_valid_csr(old)||old->n!=current->n||old->csr_external||
+             !old->is_destroy||old->is_fallocated||
+             lis_union_storage_overlaps(old,current)))) {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"CSR union requires compatible, disjoint, unscaled assembled CSR and an owned retained matrix");
+        return LIS_ERR_ILL_ARG;
+    }
+    nz=lis_union_merge_csr(old,current,limit,NULL,NULL,NULL);
+    if(nz<0) {
+        LIS_SETERR(LIS_OUT_OF_MEMORY,"CSR union exceeds the entry limit");
+        return LIS_OUT_OF_MEMORY;
+    }
+    if(old&&nz==old->nnz) {
+        /* Subset proven by the merge count; mutate only after validation.
+         * Never wrap a generation counter and make stale factors look new. */
+        if(old->value_generation==(LIS_UNSIGNED_INT)-1) {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"CSR union value generation exhausted");
+            return LIS_ERR_ILL_ARG;
+        }
+        err=lis_matrix_mark_values_changed(old);if(err)return err;
+        for(i=0;i<old->n;i++) {
+            k=current->ptr[i];
+            for(j=old->ptr[i];j<old->ptr[i+1];j++) {
+                if(k<current->ptr[i+1]&&current->index[k]==old->index[j])
+                    old->value[j]=current->value[k++];
+                else old->value[j]=0.0;
+            }
+        }
+        return LIS_SUCCESS;
+    }
+    if((size_t)current->n>=SIZE_MAX/sizeof(*ptr)||(size_t)nz>SIZE_MAX/sizeof(*value))return LIS_OUT_OF_MEMORY;
+    err=lis_matrix_create(LIS_COMM_WORLD,&next);if(err)goto done;
+    err=lis_matrix_set_size(next,0,current->n);if(err)goto done;
+    err=lis_matrix_malloc_csr(current->n,nz,&ptr,&index,&value);if(err)goto done;
+    if(lis_union_merge_csr(old,current,nz,ptr,index,value)!=nz){err=LIS_ERR_ILL_ARG;goto done;}
+    err=lis_matrix_set_csr(nz,ptr,index,value,next);if(err)goto done;
+    ptr=NULL;index=NULL;value=NULL;
+    err=lis_matrix_assemble(next);if(err)goto done;
+    next->is_sorted=LIS_TRUE;
+    *added=nz-(old?old->nnz:0);*replacement=next;next=NULL;
+done:
+    if(next)lis_matrix_destroy(next);
+    if(ptr)lis_free(ptr);if(index)lis_free(index);if(value)lis_free(value);
+    return err;
+#endif
 }

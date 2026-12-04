@@ -311,6 +311,123 @@ fail:
 }
 
 
+/* Native union is deliberately restricted to real-double serial int32 CSR. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+#define UNION_CHECK(c) do { if(!(c)) { fprintf(stderr,"CSR union failure at %d: %s\n",__LINE__,#c); goto done; } } while(0)
+#define UNION_OK(c) UNION_CHECK((c)==LIS_SUCCESS)
+static LIS_INT make_union_matrix(LIS_INT mode,LIS_MATRIX *a)
+{
+    const LIS_INT rows[2][5]={{0,2,4,5,6},{0,1,3,5,6}};
+    const LIS_INT cols[2][6]={{0,1,0,1,2,3},{0,1,2,1,2,3}};
+    const LIS_SCALAR vals[2][6]={{4,.3,.2,5,6,7},{4,5,.3,.2,6,7}};
+    LIS_INT *p=NULL,*j=NULL,err,i,pattern=mode==1;
+    LIS_SCALAR *v=NULL;
+    if((err=lis_matrix_create(LIS_COMM_WORLD,a)) ||
+       (err=lis_matrix_set_size(*a,0,4)))return err;
+    if((err=lis_matrix_malloc_csr(4,6,&p,&j,&v)))return err;
+    for(i=0;i<5;i++)p[i]=rows[pattern][i];
+    for(i=0;i<6;i++){j[i]=cols[pattern][i];v[i]=vals[pattern][i]*(mode==2?1.125:1.0);}
+    err=lis_matrix_set_csr(6,p,j,v,*a);
+    if(err){lis_free(p);lis_free(j);lis_free(v);return err;}
+    return lis_matrix_assemble(*a);
+}
+static int check_csr_union(void)
+{
+    LIS_MATRIX a=NULL,b=NULL,c=NULL,u=NULL,next=NULL,ext=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR rhs=NULL,x=NULL,t=NULL,r=NULL;
+    LIS_UNSIGNED_INT sg,vg;
+    LIS_INT added=-1,st,i,step;
+    LIS_PRECON factor=NULL;
+    LIS_SCALAR saved[8];
+    int failed=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8) {
+        UNION_CHECK(lis_matrix_csr_union_step(NULL,NULL,1,&next,&added)==LIS_ERR_NOT_IMPLEMENTED);
+        UNION_CHECK(!next && !added);return 0;
+    }
+    UNION_OK(make_union_matrix(0,&a));UNION_OK(make_union_matrix(1,&b));UNION_OK(make_union_matrix(2,&c));
+    UNION_OK(lis_matrix_csr_union_step(NULL,a,20,&u,&added));
+    UNION_CHECK(u && added==6 && u->nnz==6 && u->is_sorted && u->value!=a->value);
+    UNION_OK(lis_matrix_get_generation(u,&sg,&vg));
+    UNION_CHECK(lis_matrix_csr_union_step(u,b,6,&next,&added)==LIS_OUT_OF_MEMORY && !next && !added);
+    UNION_CHECK(!check_generation(u,sg,vg,"UNION_CAP_UNCHANGED"));
+    for(i=0;i<6;i++)UNION_CHECK(u->value[i]==a->value[i]);
+    UNION_OK(lis_matrix_csr_union_step(u,b,20,&next,&added));
+    UNION_CHECK(next && added==2 && u->nnz==6 && next->nnz==8);
+    UNION_CHECK(!check_generation(u,sg,vg,"UNION_GROWTH_OLD_UNCHANGED"));
+    lis_matrix_destroy(u);u=next;next=NULL;
+    UNION_OK(lis_matrix_get_generation(u,&sg,&vg));
+    for(i=0;i<8;i++)saved[i]=u->value[i];
+    UNION_CHECK(lis_matrix_csr_union_step(u,u,20,&next,&added)==LIS_ERR_ILL_ARG && !next && !added);
+    UNION_CHECK(lis_matrix_csr_union_step(u,c,20,NULL,&added)==LIS_ERR_ILL_ARG);
+    /* Partially overlapping external input, not just identical base pointers. */
+    UNION_OK(lis_matrix_create(LIS_COMM_WORLD,&ext));UNION_OK(lis_matrix_set_size(ext,0,4));
+    UNION_OK(lis_matrix_set_csr_external(6,c->ptr,c->index,u->value+1,ext));UNION_OK(lis_matrix_assemble(ext));
+    UNION_CHECK(lis_matrix_csr_union_step(u,ext,20,&next,&added)==LIS_ERR_ILL_ARG && !next && !added);
+    UNION_CHECK(lis_matrix_csr_union_step(ext,b,20,&next,&added)==LIS_ERR_ILL_ARG && !next && !added);
+    lis_matrix_destroy(ext);ext=NULL;
+    /* The guard must not change any values or generation on invalid input. */
+    c->value[0]=NAN;
+    UNION_CHECK(lis_matrix_csr_union_step(u,c,20,&next,&added)==LIS_ERR_ILL_ARG && !next && !added);
+    c->value[0]=4.5;
+    c->index[1]=0;
+    UNION_CHECK(lis_matrix_csr_union_step(u,c,20,&next,&added)==LIS_ERR_ILL_ARG && !next && !added);
+    c->index[1]=1;
+    u->is_scaled=LIS_TRUE;
+    UNION_CHECK(lis_matrix_csr_union_step(u,c,20,&next,&added)==LIS_ERR_ILL_ARG && !next && !added);
+    u->is_scaled=LIS_FALSE;
+    u->value_generation=(LIS_UNSIGNED_INT)-1;
+    UNION_CHECK(lis_matrix_csr_union_step(u,c,20,&next,&added)==LIS_ERR_ILL_ARG && !next && !added);
+    u->value_generation=vg;
+    UNION_CHECK(!check_generation(u,sg,vg,"UNION_INVALID_UNCHANGED"));
+    for(i=0;i<8;i++)UNION_CHECK(u->value[i]==saved[i]);
+    UNION_OK(lis_solver_create(&s));
+    UNION_OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 10000 -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1 -scale none -tol 1e-12 -maxiter 40 -print none",s));
+    UNION_OK(lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+    UNION_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN));
+    UNION_OK(lis_vector_duplicate(u,&rhs));UNION_OK(lis_vector_duplicate(u,&x));
+    UNION_OK(lis_vector_duplicate(u,&t));UNION_OK(lis_vector_duplicate(u,&r));
+    for(i=0;i<4;i++)t->value[i]=0.5+i;
+    for(step=0;step<2;step++) {
+        LIS_MATRIX current=step?c:b;
+        LIS_REAL bn,rn;
+        if(step) {
+            UNION_OK(lis_matrix_csr_union_step(u,current,20,&next,&added));
+            UNION_CHECK(!next && !added && u->nnz==8);
+            UNION_CHECK(!check_generation(u,sg,vg+1,"UNION_SUBSET"));
+            /* Former contact pair absent from c must be explicitly zero. */
+            UNION_CHECK(u->value[4]==0.0 && u->value[5]==0.0);
+        }
+        UNION_OK(lis_matvec(current,t,rhs));UNION_OK(lis_vector_set_all(0,x));
+        UNION_OK(lis_solve_sequence(u,rhs,x,s));UNION_OK(lis_solver_get_status(s,&st));
+        UNION_CHECK(st==LIS_SUCCESS && s->sequence_precon && s->sequence_precon->ilutp_reuse);
+        if(step)UNION_CHECK(s->sequence_precon==factor);else factor=s->sequence_precon;
+        UNION_CHECK(s->sequence_precon_value_generation==u->value_generation);
+        UNION_OK(lis_matvec(current,x,r));UNION_OK(lis_vector_axpy(-1,rhs,r));
+        UNION_OK(lis_vector_nrm2(rhs,&bn));UNION_OK(lis_vector_nrm2(r,&rn));
+        UNION_CHECK(bn>0 && isfinite((double)rn) && rn/bn<1e-12);
+    }
+    puts("CSR_UNION PASSED");failed=0;
+done:
+    if(s)lis_solver_destroy(s);
+    if(rhs)lis_vector_destroy(rhs);if(x)lis_vector_destroy(x);
+    if(t)lis_vector_destroy(t);if(r)lis_vector_destroy(r);
+    if(ext)lis_matrix_destroy(ext);if(a)lis_matrix_destroy(a);
+    if(b)lis_matrix_destroy(b);if(c)lis_matrix_destroy(c);
+    if(u)lis_matrix_destroy(u);if(next)lis_matrix_destroy(next);
+    return failed;
+}
+#undef UNION_OK
+#undef UNION_CHECK
+#else
+static int check_csr_union(void)
+{
+    LIS_MATRIX replacement=NULL;
+    LIS_INT added=-1;
+    return lis_matrix_csr_union_step(NULL,NULL,1,&replacement,&added)!=LIS_ERR_NOT_IMPLEMENTED || replacement!=NULL || added!=0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	LIS_MATRIX A = NULL;
@@ -445,6 +562,7 @@ cleanup:
 	failed |=
 	    check_incremental_add_assembly();
 
+	failed |= check_csr_union();
 	lis_finalize();
 
 	return failed ? 1 : 0;

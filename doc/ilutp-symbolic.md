@@ -143,3 +143,64 @@ selected existing member offsets. This is a migration screening test, not
 proof of binary compatibility or a substitute for maintainer ABI policy.
 Clients must rebuild. The option remains opt-in; changing public structure
 sizes still requires an explicit release/ABI decision.
+
+
+## Streaming CSR structural union
+
+`lis_matrix_csr_union_step(old,current,limit,&replacement,&added)` maintains an
+accumulated sparsity pattern using only the currently available system. It
+does not manage preconditioners or a solver.
+
+Inputs must be assembled, nonempty, finite, sorted, duplicate-free,
+unscaled and unsplit real-double int32 CSR in a non-MPI build, without
+derived L/U/D/WD state. Both matrices must have the same square dimension
+and the application must guarantee identical equation numbering and
+exclusive access. The retained matrix must own its CSR storage; a
+read-only external current matrix is permitted if its buffers do not
+overlap the retained matrix. Supply separate output variables, not the
+input handle variables. Both output pointers are required. On entry
+with valid output pointers, replacement is cleared and added is set to zero.
+
+- First call: pass NULL for old. A new owned matrix is returned.
+- Pattern growth: return a new owned union and the number of new entries;
+  old and current are unchanged. Reset the solver sequence before destroying
+  old and adopting replacement.
+- Subset: replacement remains NULL and added is zero. Update the old
+  values in place, writing explicit zero at every absent position, and
+  increment the value generation once. The structure generation is unchanged.
+- Limit: the positive limit bounds stored union entries, not bytes or
+  factor fill. Exceeding it returns LIS_OUT_OF_MEMORY before any change.
+- Invalid input or exhausted value generation returns LIS_ERR_ILL_ARG.
+  Unsupported precision, index width or MPI/complex build returns
+  LIS_ERR_NOT_IMPLEMENTED. A failed allocation leaves old and current unchanged.
+  No solver state is modified on any path.
+
+For example, the caller can combine it with AUTO and
+LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN, checking every return code:
+
+```c
+LIS_MATRIX replacement = NULL;
+LIS_INT added = 0;
+LIS_INT rc = lis_matrix_csr_union_step(retained, current, limit,
+                                      &replacement, &added);
+if (rc == LIS_SUCCESS && replacement) {
+    rc = lis_solver_reset_sequence(solver);
+    if (rc == LIS_SUCCESS) {
+        if (retained) lis_matrix_destroy(retained);
+        retained = replacement;
+        replacement = NULL;
+    }
+}
+if (replacement) lis_matrix_destroy(replacement);
+/* On success, solve with retained and the current right-hand side. */
+```
+
+The union grows monotonically, and its values represent the current
+operator, not a sum of previous numerical matrices. Explicit zeros must
+remain stored for symbolic reuse. The helper does not guarantee symmetric
+structure or successful factorization; the existing ILUTP requirements
+still apply. No compaction, physical DOF inference, memory-budget policy,
+or parallel assembly is provided. The standard testmatrixgeneration
+regression checks ownership, generation, cap rejection, invalid input,
+overlapping external storage and the original-operator residual after an
+AUTO numeric refresh. No application datasets are required.
