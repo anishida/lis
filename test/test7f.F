@@ -65,8 +65,269 @@ C   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
       call lis_vector_destroy(v,ierr)
 #endif      
 
+#if !defined(USE_MPI) && !defined(COMPLEX) && !defined(LONG__DOUBLE)
+      call test_native_precon_f(comm)
+#endif
       call lis_finalize(ierr)
 
       stop
       end
+
+#if !defined(USE_MPI) && !defined(COMPLEX) && !defined(LONG__DOUBLE)
+C     Exercise the actual Fortran entry points on manufactured systems.
+      subroutine test_native_precon_f(comm)
+      implicit none
+      LIS_INTEGER comm,ierr,i,n,age,step,mode,ptype
+      LIS_MATRIX a
+      LIS_VECTOR b,x,u,r,z(1)
+      LIS_SOLVER solver
       
+      if (LIS_PRECON_TYPE_KKT.ne.14.or.
+     .    LIS_PRECON_TYPE_USERDEF.ne.15) stop 1
+
+C     KKT with a regularized multiplier block and nonzero coupling.
+      n=6
+      call lis_matrix_create(comm,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_size(a,0,n,ierr)
+      call check_native_precon_f(ierr)
+      do i=1,n
+         if(i.le.4)then
+            call lis_matrix_set_value(LIS_INS_VALUE,i,i,
+     .           4.0d0,a,ierr)
+         else
+            call lis_matrix_set_value(LIS_INS_VALUE,i,i,
+     .           -3.0d0,a,ierr)
+         endif
+         call check_native_precon_f(ierr)
+      enddo
+      call lis_matrix_set_value(LIS_INS_VALUE,1,5,1.0d0,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_value(LIS_INS_VALUE,5,1,1.0d0,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_type(a,LIS_MATRIX_CSR,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_assemble(a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,b,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,x,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,u,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_set_all(1.0d0,u,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matvec(a,u,b,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_create(solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_option(
+     .     '-i fgmres -p kkt -kkt_primal 4 -scale none',
+     .     solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_option('-tol 1e-10 -maxiter 100',
+     .     solver,ierr)
+      call check_native_precon_f(ierr)
+      do mode=0,1
+         if(mode.eq.0)then
+            call lis_solver_set_option('-kkt_triangular 0',
+     .           solver,ierr)
+         else
+            call lis_solver_set_option('-kkt_triangular 1',
+     .           solver,ierr)
+         endif
+         call check_native_precon_f(ierr)
+         call lis_vector_set_all(0.0d0,x,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solve(a,b,x,solver,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solver_get_precon(solver,ptype,ierr)
+         call check_native_precon_f(ierr)
+         if(ptype.ne.LIS_PRECON_TYPE_KKT) stop 1
+         call certify_native_precon_f(a,b,x,r,solver)
+      enddo
+      call lis_solver_destroy(solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(u,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(x,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(b,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_destroy(a,ierr)
+      call check_native_precon_f(ierr)
+      write(*,*) 'FORTRAN KKT PASS'
+
+C     SPD chain for balanced correction and adaptive MFAMG.
+      n=32
+      call lis_matrix_create(comm,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_size(a,0,n,ierr)
+      call check_native_precon_f(ierr)
+      do i=1,n
+         call lis_matrix_set_value(LIS_INS_VALUE,i,i,
+     .        2.0d0,a,ierr)
+         call check_native_precon_f(ierr)
+         if(i.gt.1)then
+            call lis_matrix_set_value(LIS_INS_VALUE,i,i-1,
+     .           -1.0d0,a,ierr)
+            call check_native_precon_f(ierr)
+         endif
+         if(i.lt.n)then
+            call lis_matrix_set_value(LIS_INS_VALUE,i,i+1,
+     .           -1.0d0,a,ierr)
+            call check_native_precon_f(ierr)
+         endif
+      enddo
+      call lis_matrix_set_type(a,LIS_MATRIX_CSR,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_assemble(a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,b,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,x,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,u,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,z(1),ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_set_all(1.0d0,z(1),ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_set_all(1.0d0,u,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matvec(a,u,b,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_create(solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_option('-i cg -p jacobi -scale none',
+     .     solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_option('-tol 1e-10 -maxiter 150',
+     .     solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_near_nullspace(solver,1,z,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_near_nullspace_balanced(
+     .     solver,2,ierr)
+      if(ierr.ne.1) stop 1
+      call lis_solver_set_near_nullspace_balanced(
+     .     solver,LIS_TRUE,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_set_all(0.0d0,x,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solve(a,b,x,solver,ierr)
+      call check_native_precon_f(ierr)
+      call certify_native_precon_f(a,b,x,r,solver)
+      call lis_solver_set_near_nullspace_balanced(
+     .     solver,LIS_FALSE,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_near_nullspace(solver,0,z,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_destroy(solver,ierr)
+      call check_native_precon_f(ierr)
+      write(*,*) 'FORTRAN BALANCED PASS'
+
+      call lis_solver_create(solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_option(
+     .     '-i fgmres -p mfamg -scale none',solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_option(
+     .     '-tol 1e-10 -maxiter 150 -restart 30',solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_amg_coarse_basis(solver,1,z,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_sequence_policy(
+     .     solver,LIS_SEQUENCE_POLICY_AUTO,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_sequence_mfamg_adaptive(
+     .     solver,0,1,ierr)
+      if(ierr.ne.1) stop 1
+      call lis_solver_set_sequence_mfamg_adaptive(
+     .     solver,2,150,ierr)
+      call check_native_precon_f(ierr)
+      do step=0,3
+         if(step.gt.0)then
+            do i=1,n
+               call lis_matrix_psd_set_value(LIS_ADD_VALUE,
+     .              i,i,0.03d0,a,ierr)
+               call check_native_precon_f(ierr)
+            enddo
+            call lis_matrix_mark_values_changed(a,ierr)
+            call check_native_precon_f(ierr)
+         endif
+         do i=1,n
+            call lis_vector_set_value(LIS_INS_VALUE,i,
+     .           1.0d0+sin(0.13d0*i+step),u,ierr)
+            call check_native_precon_f(ierr)
+         enddo
+         call lis_matvec(a,u,b,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_set_all(0.0d0,x,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solve_sequence(a,b,x,solver,ierr)
+         call check_native_precon_f(ierr)
+         call certify_native_precon_f(a,b,x,r,solver)
+         call lis_solver_get_sequence_precon_age(
+     .        solver,age,ierr)
+         call check_native_precon_f(ierr)
+         if(age.ne.mod(step,3)) stop 1
+      enddo
+      call lis_solver_set_sequence_mfamg_adaptive(
+     .     solver,0,0,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_set_amg_coarse_basis(solver,0,z,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_destroy(solver,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(z(1),ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(u,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(x,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(b,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_destroy(a,ierr)
+      call check_native_precon_f(ierr)
+      write(*,*) 'FORTRAN ADAPTIVE MFAMG PASS'
+      end
+
+      subroutine certify_native_precon_f(a,b,x,r,solver)
+      implicit none
+      LIS_MATRIX a
+      LIS_VECTOR b,x,r
+      LIS_SOLVER solver
+      LIS_INTEGER ierr,status
+      LIS_REAL rn,bn
+      call lis_solver_get_status(solver,status,ierr)
+      call check_native_precon_f(ierr)
+      if(status.ne.0) stop 1
+      call lis_matvec(a,x,r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_axpy(-1.0d0,b,r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_nrm2(r,rn,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_nrm2(b,bn,ierr)
+      call check_native_precon_f(ierr)
+      if(.not.(bn.gt.0.0d0.and.rn/bn.le.1.0d-10)) stop 1
+      end
+
+      subroutine check_native_precon_f(ierr)
+      implicit none
+      LIS_INTEGER ierr
+      if(ierr.ne.0)then
+         write(*,*) 'FORTRAN PRECON FAIL ierr=',ierr
+         stop 1
+      endif
+      end
+#endif

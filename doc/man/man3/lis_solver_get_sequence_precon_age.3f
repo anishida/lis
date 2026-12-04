@@ -1,0 +1,14 @@
+.TH lis_solver_get_sequence_precon_age 3f "Lis Library Functions"
+.SH NAME
+lis_solver_get_sequence_precon_age \- get the cached preconditioner reuse age
+.SH SYNOPSIS
+\fBsubroutine lis_solver_get_sequence_precon_age\fR(solver, age, ierr)
+.PP
+LIS_SOLVER solver; LIS_INTEGER age, ierr.
+.SH DESCRIPTION
+Returns the current sequence preconditioner age in age. Fresh construction or a rebuild resets the age to zero.
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)

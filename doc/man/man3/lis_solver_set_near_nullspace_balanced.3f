@@ -1,0 +1,14 @@
+.TH lis_solver_set_near_nullspace_balanced 3f "Lis Library Functions"
+.SH NAME
+lis_solver_set_near_nullspace_balanced \- enable or disable symmetric two-sided near-nullspace correction
+.SH SYNOPSIS
+\fBsubroutine lis_solver_set_near_nullspace_balanced\fR(solver, enabled, ierr)
+.PP
+LIS_SOLVER solver; LIS_INTEGER enabled, ierr.
+.SH DESCRIPTION
+Use LIS_TRUE to enable or LIS_FALSE to restore the existing correction. Supply the basis with lis_solver_set_near_nullspace. Requires real-double non-MPI unscaled CSR, positive Jacobi inverse, CG or FGMRES and an SPD operator supplied by the caller. Invalid flag values return an argument error.
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)

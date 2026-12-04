@@ -65,3 +65,22 @@ The native regression checks a 32-row chain sequence, the ages
 solve, independent physical residuals, unchanged structure generations,
 invalid configuration, poor and nonfinite initial iterates with
 initial-residual kernel normalization, and disabling the policy.
+
+## Fortran
+
+The Fortran interface uses the same solver and vector handles as other
+Lis subroutines, with ierr appended:
+
+```fortran
+call lis_solver_set_amg_coarse_basis(solver, nmodes, modes, ierr)
+call lis_solver_set_sequence_policy(solver, LIS_SEQUENCE_POLICY_AUTO, ierr)
+call lis_solver_set_sequence_mfamg_adaptive(solver, 2, 40, ierr)
+call lis_matrix_mark_values_changed(A, ierr)
+call lis_solve_sequence(A, b, x, solver, ierr)
+call lis_solver_get_sequence_precon_age(solver, age, ierr)
+```
+
+Use the appropriate LIS_INTEGER and LIS_VECTOR types, check every
+return code, and check the final iterative status. The basis setter
+owns copies. The native Fortran test exercises invalid configuration,
+ages 0,1,2,0 and independent physical residuals.

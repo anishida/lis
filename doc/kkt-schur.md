@@ -78,3 +78,11 @@ input, unsupported configurations, empty G and boundary splits.
 The existing condensation integration test also covers these KKT cases.
 MPI and complex builds
 skip these numerical cases.
+
+## Fortran
+
+The same text options are available through the existing Fortran
+solver interface. The generated lisf.h header defines
+LIS_PRECON_TYPE_KKT (14) and LIS_PRECON_TYPE_USERDEF (15).
+The serial real-double test7f regression exercises both KKT modes
+and checks the physical residual and selected preconditioner ID.

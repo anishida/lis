@@ -283,6 +283,14 @@ EXTRA_DIST = doc/ilutp.md \
              doc/man/man3/lis_solver_get_solver.3f \
              doc/man/man3/lis_solver_get_solvername.3f \
              doc/man/man3/lis_solver_get_status.3f \
+             doc/man/man3/lis_solver_set_near_nullspace_balanced.3f \
+             doc/man/man3/lis_solver_set_sequence_mfamg_adaptive.3f \
+             doc/man/man3/lis_solver_set_near_nullspace.3f \
+             doc/man/man3/lis_solver_set_amg_coarse_basis.3f \
+             doc/man/man3/lis_solver_set_sequence_policy.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_age.3f \
+             doc/man/man3/lis_solve_sequence.3f \
+             doc/man/man3/lis_matrix_mark_values_changed.3f \
              doc/man/man3/lis_solver_get_time.3f \
              doc/man/man3/lis_solver_get_timeex.3f \
              doc/man/man3/lis_solver_set_option.3f \
@@ -621,6 +629,14 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_solver_get_solver.3f \
              doc/man/man3/lis_solver_get_solvername.3f \
              doc/man/man3/lis_solver_get_status.3f \
+             doc/man/man3/lis_solver_set_near_nullspace_balanced.3f \
+             doc/man/man3/lis_solver_set_sequence_mfamg_adaptive.3f \
+             doc/man/man3/lis_solver_set_near_nullspace.3f \
+             doc/man/man3/lis_solver_set_amg_coarse_basis.3f \
+             doc/man/man3/lis_solver_set_sequence_policy.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_age.3f \
+             doc/man/man3/lis_solve_sequence.3f \
+             doc/man/man3/lis_matrix_mark_values_changed.3f \
              doc/man/man3/lis_solver_get_time.3f \
              doc/man/man3/lis_solver_get_timeex.3f \
              doc/man/man3/lis_solver_set_option.3f \

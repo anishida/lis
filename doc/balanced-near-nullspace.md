@@ -65,3 +65,16 @@ agreement, stale generation rejection, rank-deficient basis,
 CG and FGMRES physical residuals, disabling the new mode, and a
 weakly coupled two-mode low-energy fixture with a separate coarse skew
 rejection check.
+
+## Fortran
+
+```fortran
+call lis_solver_set_near_nullspace(solver, nmodes, modes, ierr)
+call lis_solver_set_near_nullspace_balanced(solver, LIS_TRUE, ierr)
+call lis_solve(A, b, x, solver, ierr)
+```
+
+Use initialized LIS_VECTOR handles in modes, and check each ierr and
+the final iterative status. The solver copies the basis. LIS_FALSE
+disables balanced correction. The native Fortran test exercises the
+configuration, invalid flag rejection, physical residual and disable.

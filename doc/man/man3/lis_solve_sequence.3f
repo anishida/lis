@@ -1,0 +1,14 @@
+.TH lis_solve_sequence 3f "Lis Library Functions"
+.SH NAME
+lis_solve_sequence \- solve a sequence of related linear systems
+.SH SYNOPSIS
+\fBsubroutine lis_solve_sequence\fR(A, b, x, solver, ierr)
+.PP
+LIS_MATRIX A; LIS_VECTOR b, x; LIS_SOLVER solver; LIS_INTEGER ierr.
+.SH DESCRIPTION
+Uses the solver's persistent sequence state and configured reuse policy. Supply an initialized x and mark numerical matrix edits before solving. Check ierr and the iterative status returned by lis_solver_get_status.
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)
