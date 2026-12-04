@@ -7,6 +7,8 @@ on:
       - 'src/solver/**'
       - 'include/**'
       - 'test/testilutp_symbolic.c'
+      - 'test/test_native_nd*.c'
+      - 'test/test_nd_unsplit.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -16,6 +18,8 @@ on:
       - 'src/solver/**'
       - 'include/**'
       - 'test/testilutp_symbolic.c'
+      - 'test/test_native_nd*.c'
+      - 'test/test_nd_unsplit.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -66,6 +70,22 @@ jobs:
           ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared $CONFIGURE_OPTIONS
           make -j2
           gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_symbolic.c src/.libs/liblis.a -Wl,--wrap=lis_precon_create -Wl,--wrap=lis_precon_update_ilut_frozen -lm -o sequence-audit
+      - name: Native nested dissection regression
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+          CONFIGURE_OPTIONS: ${{ matrix.flags }}
+        run: |
+          set -euxo pipefail
+          for name in test_native_nd test_native_nd_alloc test_nd_unsplit; do
+            gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Isrc/precon test/$name.c -o "$name"
+            ./"$name" | tee "sequence-audit-$name.log"
+          done
+          gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Iinclude -Isrc/precon test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
+          ./nd-solver | tee sequence-audit-nd-solver.log
+          if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
+            OMP_NUM_THREADS=4 ./nd-solver | tee sequence-audit-nd-solver-omp4.log
+          fi
       - name: Check ABI migration with baseline and matching clients
         if: matrix.mode == 'serial'
         shell: bash
@@ -111,7 +131,7 @@ jobs:
           test -n "$archive"
           tar -tzf "$archive" > sequence-audit-dist-files.log
           distdir=$(basename "$archive" .tar.gz)
-          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c; do
+          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilut_nested_dissection.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/test_native_nd.c test/test_native_nd_alloc.c test/test_native_nd_solver.c test/test_nd_unsplit.c; do
             grep -Fx "$distdir/$file" sequence-audit-dist-files.log
           done
           make -j2 distcheck DISTCHECK_CONFIGURE_FLAGS='--enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared' 2>&1 | tee sequence-audit-distcheck.log

@@ -6080,12 +6080,13 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	   strcmp(arg1,"-ilutp_reuse")==0)
 	{
 		LIS_INT enabled;
-		if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1")))
+		if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1") &&
+		   (strcmp(arg1,"-ilutp_md") || strcmp(arg2,"2"))))
 		{
-			LIS_SETERR(LIS_ERR_ILL_ARG,"symbolic ILUTP options expect 0 or 1");
+			LIS_SETERR(LIS_ERR_ILL_ARG,"symbolic ILUTP options expect 0 or 1 (md also accepts 2)");
 			return LIS_ERR_ILL_ARG;
 		}
-		enabled=(arg2[0]=='1');
+		enabled=arg2[0]-'0';
 		if(!strcmp(arg1,"-ilutp_symbolic")) solver->ilutp_symbolic=enabled;
 		else if(!strcmp(arg1,"-ilutp_md")) solver->ilutp_md=enabled;
 		else solver->ilutp_reuse=enabled;
