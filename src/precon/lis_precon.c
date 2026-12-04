@@ -1008,6 +1008,7 @@ LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
 	if( err )
 	{
 		lis_precon_destroy(*precon);
+		*precon = NULL;
 		return err;
 	}
 
@@ -1104,6 +1105,7 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
 	if( err )
 	{
 		lis_precon_destroy(*precon);
+		*precon = NULL;
 		return err;
 	}
 

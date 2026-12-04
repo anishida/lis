@@ -1,7 +1,7 @@
 #ifdef HAVE_CONFIG_H
 #include "lis_config.h"
 #endif
-#include "lis.h"
+#include "lislib.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -396,6 +396,37 @@ int main(int argc, char *argv[])
     {
         fprintf(stderr,"error destroy received invalid user_data\n");
         return 1;
+    }
+
+    /* Direct setup callers (including adaptive fallback drivers) must
+     * receive NULL rather than a dangling handle when setup fails. */
+    {
+        LIS_PRECON pc = NULL;
+        if(lis_solver_create(&solver) ||
+           lis_solver_set_option("-i bicg -p lifefail -print none",solver) ||
+           lis_solver_set_matrix(A,solver)) return 1;
+        err = lis_precon_create(solver,&pc);
+        if(err!=LIS_FAILS || pc!=NULL || fail_create_count!=2 ||
+           fail_destroy_count!=2 || fail_destroy_bad_context)
+        {
+            fprintf(stderr,"direct create failure: rc=%d null=%d create=%d destroy=%d\n",
+                    (int)err,pc==NULL,fail_create_count,fail_destroy_count);
+            lis_solver_destroy(solver);
+            return 1;
+        }
+        if(lis_solver_set_option("-i bicg -p jacobi -print none",solver)) return 1;
+        err=lis_precon_psd_create(solver,&pc);
+        if(err!=LIS_ERR_NOT_IMPLEMENTED || pc!=NULL)
+        {
+            fprintf(stderr,"PSD create failure: rc=%d null=%d\n",(int)err,pc==NULL);
+            lis_solver_destroy(solver);
+            return 1;
+        }
+        if(lis_solver_set_option("-i bicg -p lifeok -print none",solver)) return 1;
+        if(lis_precon_create(solver,&pc) || !pc) return 1;
+        if(lis_precon_destroy(pc) || create_count!=2 || destroy_count!=2 ||
+           destroy_bad_context) return 1;
+        lis_solver_destroy(solver);
     }
 
     lis_vector_destroy(exact);
