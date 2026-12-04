@@ -59,7 +59,7 @@ jobs:
           grep -Eq '^#define LIS_PRECON_TYPE_KKT 14$' include/lisf.h
           grep -Eq '^#define LIS_PRECON_TYPE_LEN 15$' include/lisf.h
           grep -Eq '^#define LIS_PRECON_TYPE_USERDEF LIS_PRECON_TYPE_LEN$' include/lisf.h
-      - name: Exercise all four native preconditioner extensions
+      - name: Exercise native preconditioners and block solvers
         run: |
           set -euo pipefail
           ./test/test7f | tee fortran-preconditioners.log
@@ -67,6 +67,9 @@ jobs:
           grep -F 'FORTRAN KKT PASS' fortran-preconditioners.log
           grep -F 'FORTRAN BALANCED PASS' fortran-preconditioners.log
           grep -F 'FORTRAN ADAPTIVE MFAMG PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN BLOCK CG PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN BLOCK FGMRES PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN BLOCK FGMRES CALLBACK PASS' fortran-preconditioners.log
       - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4

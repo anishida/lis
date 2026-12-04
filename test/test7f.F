@@ -67,6 +67,7 @@ C   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #if !defined(USE_MPI) && !defined(COMPLEX) && !defined(LONG__DOUBLE)
       call test_native_precon_f(comm)
+      call test_native_block_f(comm)
 #endif
       call lis_finalize(ierr)
 
@@ -348,5 +349,218 @@ C     SPD chain for balanced correction and adaptive MFAMG.
          write(*,*) 'FORTRAN PRECON FAIL ierr=',ierr
          stop 1
       endif
+      end
+#endif
+
+#if !defined(USE_MPI) && !defined(COMPLEX) && !defined(LONG__DOUBLE)
+C     Use two independent manufactured RHS, then test dependent RHS,
+C     alias and width guards, zero budget and flexible callback errors.
+      subroutine test_native_block_f(comm)
+      implicit none
+      LIS_INTEGER comm,ierr,i,j,n,steps,scalar(2),dirs,batches
+      LIS_INTEGER data(2)
+      LIS_MATRIX a
+      LIS_VECTOR b(2),x(2),u,r,alias(2)
+      LIS_REAL rel(2),value
+      external block_precon_f
+
+      n=24
+      if(LIS_BLOCK_CG_MAX_RHS.ne.16) stop 1
+      if(LIS_BLOCK_FGMRES_MAX_RHS.ne.8) stop 1
+      if(LIS_BLOCK_FGMRES_MAX_RESTART.ne.64) stop 1
+      call lis_matrix_create(comm,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_size(a,0,n,ierr)
+      call check_native_precon_f(ierr)
+      do i=1,n
+         call lis_matrix_set_value(LIS_INS_VALUE,i,i,
+     .        4.0d0,a,ierr)
+         call check_native_precon_f(ierr)
+         if(i.gt.1)then
+            call lis_matrix_set_value(LIS_INS_VALUE,i,i-1,
+     .           -1.0d0,a,ierr)
+            call check_native_precon_f(ierr)
+         endif
+         if(i.lt.n)then
+            call lis_matrix_set_value(LIS_INS_VALUE,i,i+1,
+     .           -1.0d0,a,ierr)
+            call check_native_precon_f(ierr)
+         endif
+      enddo
+      call lis_matrix_set_type(a,LIS_MATRIX_CSR,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_assemble(a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,u,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,r,ierr)
+      call check_native_precon_f(ierr)
+      do j=1,2
+         call lis_vector_duplicate(a,b(j),ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_duplicate(a,x(j),ierr)
+         call check_native_precon_f(ierr)
+         do i=1,n
+            value=sin(0.13d0*i*j)+cos(0.21d0*i+j)
+            call lis_vector_set_value(LIS_INS_VALUE,i,value,u,ierr)
+            call check_native_precon_f(ierr)
+         enddo
+         call lis_matvec(a,u,b(j),ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      call zero_native_block_f(x)
+      call lis_solve_block_cg(a,2,b,x,100,1.0d-10,
+     .     steps,scalar,rel,ierr)
+      call check_native_precon_f(ierr)
+      if(steps.lt.1) stop 1
+      do j=1,2
+         if(scalar(j).lt.0.or.steps+scalar(j).gt.100) stop 1
+      enddo
+      call certify_native_block_f(a,b,x,r,rel)
+      call zero_native_block_f(x)
+      call lis_solve_block_cg(a,2,b,x,0,1.0d-10,
+     .     steps,scalar,rel,ierr)
+      if(ierr.ne.4.or.steps.ne.0) stop 1
+      if(any(scalar.ne.0)) stop 1
+      if(any(abs(rel-1.0d0).gt.1.0d-13)) stop 1
+C     Invalid width must be rejected before the handle array is read.
+      call lis_solve_block_cg(a,17,b,x,100,1.0d-10,
+     .     steps,scalar,rel,ierr)
+      if(ierr.ne.1) stop 1
+      alias(1)=b(1)
+      alias(2)=x(2)
+      call lis_solve_block_cg(a,2,b,alias,100,1.0d-10,
+     .     steps,scalar,rel,ierr)
+      if(ierr.ne.1) stop 1
+      call lis_vector_copy(b(1),b(2),ierr)
+      call check_native_precon_f(ierr)
+      call lis_solve_block_cg(a,2,b,x,100,1.0d-10,
+     .     steps,scalar,rel,ierr)
+      call check_native_precon_f(ierr)
+      if(steps.ne.0.or.any(scalar.le.0)) stop 1
+      call certify_native_block_f(a,b,x,r,rel)
+      write(*,*) 'FORTRAN BLOCK CG PASS'
+
+C     Change upper diagonal to exercise a nonsymmetric system.
+      do i=1,n-1
+         call lis_matrix_psd_set_value(LIS_INS_VALUE,i,i+1,
+     .        -0.5d0,a,ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      call lis_matrix_mark_values_changed(a,ierr)
+      call check_native_precon_f(ierr)
+      do j=1,2
+         do i=1,n
+            value=sin(0.13d0*i*j)+cos(0.21d0*i+j)
+            call lis_vector_set_value(LIS_INS_VALUE,i,value,u,ierr)
+            call check_native_precon_f(ierr)
+         enddo
+         call lis_matvec(a,u,b(j),ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      call zero_native_block_f(x)
+      call lis_solve_block_fgmres(a,2,b,x,160,12,1.0d-10,
+     .     dirs,batches,rel,ierr)
+      call check_native_precon_f(ierr)
+      if(dirs.lt.1.or.dirs.gt.160) stop 1
+      if(batches.lt.1.or.batches.ge.dirs) stop 1
+      call certify_native_block_f(a,b,x,r,rel)
+      call zero_native_block_f(x)
+      call lis_solve_block_fgmres(a,2,b,x,0,12,1.0d-10,
+     .     dirs,batches,rel,ierr)
+      if(ierr.ne.4.or.dirs.ne.0.or.batches.ne.0) stop 1
+      if(any(abs(rel-1.0d0).gt.1.0d-13)) stop 1
+      call lis_solve_block_fgmres(a,9,b,x,160,12,1.0d-10,
+     .     dirs,batches,rel,ierr)
+      if(ierr.ne.1) stop 1
+      call lis_solve_block_fgmres(a,2,b,x,160,1,1.0d-10,
+     .     dirs,batches,rel,ierr)
+      if(ierr.ne.1) stop 1
+      call lis_solve_block_fgmres(a,2,b,alias,160,12,1.0d-10,
+     .     dirs,batches,rel,ierr)
+      if(ierr.ne.1) stop 1
+      write(*,*) 'FORTRAN BLOCK FGMRES PASS'
+
+      data(1)=0
+      data(2)=-1
+      call lis_solve_block_fgmres_with_precon(
+     .     a,2,b,x,160,12,1.0d-10,block_precon_f,data,
+     .     dirs,batches,rel,ierr)
+      call check_native_precon_f(ierr)
+      if(data(1).ne.dirs.or.dirs.lt.1.or.dirs.gt.160) stop 1
+      call certify_native_block_f(a,b,x,r,rel)
+      call zero_native_block_f(x)
+      data(1)=0
+      data(2)=1
+      call lis_solve_block_fgmres_with_precon(
+     .     a,2,b,x,160,12,1.0d-10,block_precon_f,data,
+     .     dirs,batches,rel,ierr)
+      if(ierr.ne.6.or.data(1).ne.2) stop 1
+      if(dirs.ne.0.or.batches.ne.0) stop 1
+      write(*,*) 'FORTRAN BLOCK FGMRES CALLBACK PASS'
+
+      do j=1,2
+         call lis_vector_destroy(x(j),ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_destroy(b(j),ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      call lis_vector_destroy(u,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_destroy(a,ierr)
+      call check_native_precon_f(ierr)
+      end
+
+      subroutine zero_native_block_f(x)
+      implicit none
+      LIS_VECTOR x(2)
+      LIS_INTEGER j,ierr
+      do j=1,2
+         call lis_vector_set_all(0.0d0,x(j),ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      end
+
+      subroutine certify_native_block_f(a,b,x,r,rel)
+      implicit none
+      LIS_MATRIX a
+      LIS_VECTOR b(2),x(2),r
+      LIS_REAL rel(2),rn,bn
+      LIS_INTEGER j,ierr
+      do j=1,2
+         call lis_matvec(a,x(j),r,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_axpy(-1.0d0,b(j),r,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_nrm2(r,rn,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_nrm2(b(j),bn,ierr)
+         call check_native_precon_f(ierr)
+         if(.not.(bn.gt.0.0d0)) stop 1
+         if(.not.(rn/bn.le.1.0d-10)) stop 1
+         if(.not.(abs(rel(j)-rn/bn).le.1.0d-13)) stop 1
+      enddo
+      end
+
+      subroutine block_precon_f(direction,v,z,data,ierr)
+      implicit none
+      LIS_INTEGER direction,data(2),ierr
+      LIS_VECTOR v,z
+      LIS_REAL scale
+      if(direction.ne.data(1))then
+         ierr=1
+         return
+      endif
+      data(1)=data(1)+1
+      if(direction.eq.data(2))then
+         ierr=6
+         return
+      endif
+      call lis_vector_copy(v,z,ierr)
+      if(ierr.ne.0) return
+      scale=1.0d0/(2.0d0+0.25d0*mod(direction,3))
+      call lis_vector_scale(scale,z,ierr)
       end
 #endif
