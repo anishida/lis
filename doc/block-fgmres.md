@@ -1,0 +1,82 @@
+# Native restarted flexible block GMRES
+
+The typed lis_solve_block_fgmres API solves multiple real systems with
+a common nonsymmetric operator. It does not change scalar GMRES,
+FGMRES, solver structures or preconditioner IDs.
+
+```c
+LIS_INT directions, batches;
+LIS_REAL residuals[3];
+LIS_INT rc = lis_solve_block_fgmres(A, 3, b, x, 200, 30, 1e-10,
+                                    NULL, NULL, &directions, &batches,
+                                    residuals);
+```
+
+The optional LIS_BLOCK_FGMRES_PRECON callback receives a global
+zero-based direction index, a borrowed input vector v, a borrowed
+output vector z and application data. It writes z=M_j^-1 v without
+changing v, the matrix, vector metadata or storage ownership.
+The borrowed v is a live Arnoldi basis vector and must be treated
+as read-only; the API does not make a defensive copy.
+NULL selects identity preconditioning. A callback may vary between
+directions; its error code is propagated unchanged. Native scalar
+preconditioner profiles are not automatically used by this API.
+
+## Method
+
+The residual block is orthogonalized by two-pass modified
+Gram-Schmidt. Dependent columns are represented in the existing
+basis, not discarded as right-hand sides. Arnoldi processes the
+current frontier with lis_matvec_block and appends independent
+directions; the frontier can shrink. Flexible search vectors Z are
+stored separately from the orthonormal basis V. The projected
+relation is A Z = V H up to orthogonalization error.
+
+A column-pivoted Givens QR solves the common rectangular least-squares
+problem for all active right-hand sides. A numerical rank-deficient
+projected problem uses a basic solution with free components zero,
+not a minimum-norm pseudoinverse. Relative rank thresholds are
+64 times binary64 machine epsilon (times projected width for QR).
+QR rank detection is relative to the largest projected column norm,
+not individually column-equilibrated; extreme scaling differences
+can cause early rank truncation. This may limit convergence, but
+physical certification still governs success.
+After each restart cycle, residuals are independently recomputed
+from the physical operator; already-converged columns are skipped in
+the next cycle. No recursive or projected residual is used to
+certify success.
+
+## Status, bounds and memory
+
+1–8 RHS, restart from nrhs to 64 directions, and a nonnegative total
+direction budget. The budget counts completed Arnoldi directions,
+not block batches or residual verification matvecs.
+block_matvecs counts successful Arnoldi batch matvec calls only.
+Each direction generates at most one new basis vector.
+The workspace contains up to 2*restart+3*nrhs vectors plus bounded
+dense projected arrays. Setup allocates all vectors before iteration.
+CSR block matvec currently uses scalar fallback; no fused kernel or
+performance improvement is claimed.
+
+LIS_SUCCESS requires every physical relative residual <= tol.
+Zero RHS uses absolute residual. LIS_MAXITER means the direction
+budget was exhausted without certification. LIS_BREAKDOWN covers
+nonfinite arithmetic or a rank-zero projected problem.
+Error codes from callbacks or vector/matrix operations are propagated.
+On failure solutions may contain the most recently completed update;
+diagnostics describe completed work and the most recent certification.
+
+Initial x must be initialized. RHS data are read-only and may be
+dependent; solution vectors must not overlap RHS or each other.
+Diagnostic output arguments are required and residuals has nrhs entries.
+A zero budget only certifies the initial iterate.
+
+Initial support is assembled unscaled unsplit real-double CSR in
+non-MPI builds. No requirement of symmetry or SPD; the caller
+provides a suitable linear system and fixed operator for the solve.
+No external dependency and no existing struct ABI change.
+
+The native regression covers nonsymmetric systems, actual multi-column
+Arnoldi batches, direction-dependent preconditioning, dependent and
+zero RHS, exact warm starts, width one, callback errors, rank-zero
+breakdown, budget and alias guards, and allocation failure cleanup.
