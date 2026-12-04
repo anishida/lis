@@ -271,7 +271,7 @@ be included in any benchmark.
 ## Optional native nested dissection
 
 Set `-ilutp_md 2` instead of `-ilutp_md 1` to select the native
-separator ordering. Mode 0 remains natural, mode 1 retains the
+guarded separator ordering. Mode 0 remains natural, mode 1 retains the
 existing minimum-degree ordering. The feature is opt-in. The existing
 configuration snapshot includes the ordering value; changing it
 invalidates a retained sequence cache. No new public fields, external
@@ -297,16 +297,32 @@ an additional fill graph. The original matrix values, pattern and numbering are
 not changed by the ordering; the existing symmetric permutation and
 symbolic full LU implementation handle the numerical factorization.
 
-Before allocating the permuted matrix and factor rows, an O(n)
-workspace reach traversal counts both factor off-diagonals and
-rejects orders beyond the existing full-fill entry limit. The limit
-does not bound total process memory or ordering workspace. The
-quotient graph requires O(n + nnz) temporary storage and is freed
-before numerical setup. This is a deterministic heuristic, not
-an optimal separator algorithm; it may yield more fill than MD,
-and the cost of ordering and symbolic preflight must be included
-in timing. There is no numerical pivoting guarantee or automatic
-fallback to a different ordering. The supported scope remains
+Before allocating the permuted matrix and factor rows, validate the
+original CSR, reject an entry cap smaller than the original off-diagonal
+count, and try exact fill-free shortcuts. Sparse forests are ordered by
+leaf removal; a nonempty cyclic core discards that candidate. A bounded
+reach traversal also tests whether natural order introduces no fill.
+Either successful shortcut attains the structural lower bound.
+
+Otherwise, compute the ND candidate and preflight its off-diagonal
+factor count using O(n) auxiliary reach workspace. If ND exceeds the
+existing full-fill entry limit or its workspace cannot be allocated,
+try the existing MD implementation with the user's original cap. If ND
+fits, try MD with a cap two entries below the ND count, choosing MD only
+if it succeeds. This retains ND on ties. An optional MD allocation or
+cap failure leaves a valid ND candidate available; hard errors are
+propagated. Structurally nonsymmetric CSR returns LIS_ERR_NOT_IMPLEMENTED,
+as in MD; malformed CSR returns LIS_ERR_ILL_ARG.
+
+The raw ND heuristic can produce orders much worse than MD, notably on
+trees, nearly tree-like graphs, bands and graphs with partial hubs.
+The guarded mode selects no more fill than either successfully evaluated
+candidate, but a true workspace allocation failure can prevent comparison.
+The guard does not guarantee global optimality, numerical stability or
+lower setup time. Evaluating both candidates may add significant setup
+cost. The fill cap does not bound total process memory or ordering
+workspace; the quotient graph uses O(n + nnz) temporary storage and
+is freed before numerical setup. There is no numerical pivoting guarantee. The supported scope remains
 real-double int32 non-MPI, structurally symmetric sorted CSR and
 the existing complete-fill symbolic ILUTP requirements.
 
@@ -324,4 +340,14 @@ replaces only the private ordering
 allocation calls, checks every allocation failure in compressed and
 uncompressed paths, and verifies cleanup and subsequent recovery.
 The symbolic LU CI exercises these C tests without new dependencies.
+The guarded-ordering regression adds paths, bands, trees (including
+shuffled numbering), near-trees, cycles with isolated vertices, 40%
+hubs, and 7- and 27-point 3D grids, comparing the original MD and raw ND
+counts with the guarded choice under the default and exact entry limits.
+A separate portable allocation regression injects every first-use
+selector allocation, including optional MD comparison, and checks
+successful recovery and zero live temporary buffers. The numerical
+integration test now also runs through standard make check (testsequence),
+including tree and partial-hub solves and consistent asymmetric-input
+errors. No new external dependency is required.
 The ordering is not an eigensolver or parallel initial factorization.

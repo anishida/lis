@@ -81,6 +81,15 @@ jobs:
             gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Isrc/precon test/$name.c -o "$name"
             ./"$name" | tee "sequence-audit-$name.log"
           done
+          # These tests include the existing MD implementation, which has
+          # legacy formatting warnings; use the normal library flags.
+          for name in test_native_nd_quality test_native_nd_guard_alloc; do
+            gcc $CFLAGS $LDFLAGS -Iinclude test/$name.c src/.libs/liblis.a -lm -o "$name"
+            ./"$name" | tee "sequence-audit-$name.log"
+          done
+          if [[ "${{ matrix.mode }}" == serial ]]; then
+            ./test_native_nd_quality --large | tee sequence-audit-nd-quality-large.log
+          fi
           gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Iinclude -Isrc/precon test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
           ./nd-solver | tee sequence-audit-nd-solver.log
           if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
@@ -131,7 +140,7 @@ jobs:
           test -n "$archive"
           tar -tzf "$archive" > sequence-audit-dist-files.log
           distdir=$(basename "$archive" .tar.gz)
-          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilut_nested_dissection.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/test_native_nd.c test/test_native_nd_alloc.c test/test_native_nd_solver.c test/test_nd_unsplit.c; do
+          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilut_nested_dissection.inc src/precon/lis_ilut_order_select.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/test_native_nd.c test/test_native_nd_alloc.c test/test_native_nd_solver.c test/test_nd_unsplit.c test/test_native_nd_quality.c test/test_native_nd_guard_alloc.c; do
             grep -Fx "$distdir/$file" sequence-audit-dist-files.log
           done
           make -j2 distcheck DISTCHECK_CONFIGURE_FLAGS='--enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared' 2>&1 | tee sequence-audit-distcheck.log

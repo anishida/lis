@@ -1,20 +1,34 @@
 /* Native ND integration regression for real-double int32 symbolic ILUTP. */
+#ifdef HAVE_CONFIG_H
+#include "lis_config.h"
+#endif
 #include "lis.h"
 #include "lis_precon.h"
-#include "lis_ilut_nested_dissection.inc"
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__LONG)
+#include "../src/precon/lis_ilut_nested_dissection.inc"
 #include <stdio.h>
 #include <math.h>
 #include <inttypes.h>
 #define CK(q) do {if(!(q)){fprintf(stderr,"FAIL %d %s\n",__LINE__,#q);goto done;}}while(0)
 #define OK(q) CK((q)==LIS_SUCCESS)
-static int test_grid(int w)
+static int check_nd_case(int w,int mode)
 {
     LIS_MATRIX A=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;LIS_VECTOR b=NULL,x=NULL,t=NULL,r=NULL;
-    LIS_INT n=w*w,i,j,k,step,status,rc;int ret=1,*perm=NULL,groups;
-    uint64_t predicted=0,actual=0;LIS_REAL bn,rn,en,tn;
+    LIS_INT n=w*w+(mode==2),i,j,k,step,status,rc;int ret=1,*perm=NULL,groups;
+    uint64_t predicted=0,actual=0,md_fill=0;LIS_REAL bn,rn,en,tn;
     OK(lis_matrix_create(LIS_COMM_WORLD,&A));OK(lis_matrix_set_size(A,0,n));
-    for(i=0;i<n;i++)for(j=0;j<n;j++)if(i==j||i-j==w||j-i==w||(i/w==j/w&&(i-j==1||j-i==1)))
-        OK(lis_matrix_set_value(LIS_INS_VALUE,i,j,i==j?9.0:0.1*(1+(i+2*j)%7),A));
+    for(i=0;i<n;i++)for(j=0;j<n;j++) {
+        int edge=i==j;
+        if(mode==1 && i!=j) {
+            uint32_t child=(uint32_t)(i>j?i:j), parent=(uint32_t)(i<j?i:j);
+            edge=((child*UINT32_C(2654435761))>>8)%child==parent;
+        } else if(i!=j && mode==2 && (i==n-1||j==n-1)) {
+            edge=(i==n-1?j:i)%5<2;
+        } else if(i!=j) {
+            edge=i-j==w||j-i==w||(i/w==j/w&&(i-j==1||j-i==1));
+        }
+        if(edge) OK(lis_matrix_set_value(LIS_INS_VALUE,i,j,i==j?9.0:0.002*(1+(i+2*j)%7),A));
+    }
     OK(lis_matrix_set_type(A,LIS_MATRIX_CSR));OK(lis_matrix_assemble(A));
     perm=malloc((size_t)n*sizeof(int));CK(perm);
     CK(!native_nd_compressed((int)n,(int)A->nnz,(const int*)A->ptr,(const int*)A->index,perm,NULL,&groups));
@@ -24,9 +38,18 @@ static int test_grid(int w)
     CK(lis_solver_set_option("-ilutp_md 3",s)==LIS_ERR_ILL_ARG&&s->ilutp_md==2);
     OK(lis_solver_set_matrix(A,s));OK(lis_vector_duplicate(A,&b));OK(lis_vector_duplicate(A,&x));OK(lis_vector_duplicate(A,&t));OK(lis_vector_duplicate(A,&r));
     for(i=0;i<n;i++)t->value[i]=0.5+0.1*(i%13);
+    /* Independent numerical MD setup provides the comparison baseline. */
+    OK(lis_solver_set_option("-ilutp_md 1",s));
+    OK(lis_precon_create(s,&pc));CK(pc&&pc->ilutp_symbolic_valid);
+    for(i=0;i<n;i++)md_fill+=(uint64_t)pc->L->nnz[i]+pc->U->nnz[i];
+    s->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+    OK(lis_solver_set_option("-ilutp_md 2",s));
     OK(lis_precon_create(s,&pc));CK(pc&&pc->ilutp_symbolic_valid&&pc->ilutp_reuse);
-    CK(!memcmp(perm,pc->ilut_perm,(size_t)n*sizeof(int)));
     for(i=0;i<n;i++)actual+=(uint64_t)pc->L->nnz[i]+pc->U->nnz[i];
+    CK(actual<=predicted&&actual<=md_fill);
+    if(mode==1)CK(actual==(uint64_t)(A->nnz-n));
+    memcpy(perm,pc->ilut_perm,(size_t)n*sizeof(int));
+    CK(!native_nd_count((int)n,(const int*)A->ptr,(const int*)A->index,perm,UINT64_MAX,&predicted));
     CK(predicted==actual);
     for(step=0;step<4;step++){
         if(step){for(k=0;k<A->nnz;k++)A->value[k]*=1.0+0.001*((k+step)%5);OK(lis_matrix_mark_values_changed(A));OK(lis_precon_update_ilut_frozen(s,pc));CK(!memcmp(perm,pc->ilut_perm,(size_t)n*sizeof(int)));}
@@ -45,7 +68,7 @@ static int test_grid(int w)
     OK(lis_vector_set_all(0,x));OK(lis_solve_sequence(A,b,x,s));OK(lis_solver_get_status(s,&status));CK(status==LIS_SUCCESS&&s->sequence_precon&&s->sequence_precon_ilutp_md==1);
     OK(lis_solver_set_option("-ilutp_md 2",s));
     OK(lis_vector_set_all(0,x));OK(lis_solve_sequence(A,b,x,s));OK(lis_solver_get_status(s,&status));CK(status==LIS_SUCCESS&&s->sequence_precon&&s->sequence_precon_ilutp_md==2);
-    printf("PASS ND integration n=%d predicted=%" PRIu64 " refresh=3 cap/rebuild\n",(int)n,predicted);ret=0;
+    printf("PASS ND integration mode=%d n=%d selected=%" PRIu64 " md=%" PRIu64 " refresh=3 cap/rebuild\n",mode,(int)n,predicted,md_fill);ret=0;
 done:
     if(pc){if(s)s->precon=NULL;lis_precon_destroy(pc);}
     if(s)lis_solver_destroy(s);
@@ -56,14 +79,45 @@ done:
     if(A)lis_matrix_destroy(A);
     free(perm);return ret;
 }
+static int check_nd_asymmetric(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON pc=NULL;
+    int ret=1;
+    OK(lis_matrix_create(LIS_COMM_WORLD,&A));OK(lis_matrix_set_size(A,0,2));
+    OK(lis_matrix_set_value(LIS_INS_VALUE,0,0,4,A));
+    OK(lis_matrix_set_value(LIS_INS_VALUE,1,1,4,A));
+    OK(lis_matrix_set_value(LIS_INS_VALUE,0,1,1,A));
+    OK(lis_matrix_set_type(A,LIS_MATRIX_CSR));OK(lis_matrix_assemble(A));
+    OK(lis_solver_create(&s));OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 1 -scale none -print none",s));
+    OK(lis_solver_set_matrix(A,s));
+    CK(lis_precon_create(s,&pc)==LIS_ERR_NOT_IMPLEMENTED&&pc==NULL);
+    OK(lis_solver_set_option("-ilutp_md 2",s));
+    CK(lis_precon_create(s,&pc)==LIS_ERR_NOT_IMPLEMENTED&&pc==NULL);
+    puts("PASS ND structurally asymmetric input matches MD error");ret=0;
+done:
+    if(pc){if(s)s->precon=NULL;lis_precon_destroy(pc);}
+    if(s)lis_solver_destroy(s);
+    if(A)lis_matrix_destroy(A);
+    return ret;
+}
+#undef OK
+#undef CK
+static int check_native_nd_solver(void)
+{
+    if(sizeof(LIS_INT)!=sizeof(int)||sizeof(LIS_SCALAR)!=8)return 0;
+    return check_nd_case(9,0)||check_nd_case(16,0)||check_nd_case(24,0)||
+           check_nd_case(16,1)||check_nd_case(24,2)||check_nd_asymmetric();
+}
+#else
+static int check_native_nd_solver(void) { return 0; }
+#endif
+#ifndef LIS_ND_EMBEDDED_TEST
 int main(int argc,char **argv)
 {
-    int rc=0;
-#if defined(USE_MPI)||defined(_COMPLEX)||defined(USE_COMPLEX)
-    (void)argc;(void)argv;return 0;
-#else
-    if(sizeof(LIS_INT)!=4||sizeof(LIS_SCALAR)!=8)return 0;
+    int rc;
     if(lis_initialize(&argc,&argv))return 1;
-    rc=test_grid(9)||test_grid(16)||test_grid(24);lis_finalize();return rc;
-#endif
+    rc=check_native_nd_solver();lis_finalize();return rc;
 }
+#endif

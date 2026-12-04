@@ -284,6 +284,11 @@ static int check_adaptive_ilutp(void)
 }
 #endif
 
+/* Reuse the standalone integration regression in the standard suite. */
+#define LIS_ND_EMBEDDED_TEST
+#include "test_native_nd_solver.c"
+#undef LIS_ND_EMBEDDED_TEST
+
 int main(int argc, char **argv)
 {
 	LIS_MATRIX A0 = NULL;
@@ -1929,6 +1934,7 @@ cleanup:
 
 	failed |= check_adaptive_ilutp();
 	failed |= check_adaptive_ilutp_pilot();
+	failed |= check_native_nd_solver();
 	lis_finalize();
 
 	return failed ? 1 : 0;

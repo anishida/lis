@@ -58,7 +58,7 @@ int main(void)
         CK(!check_case(ns[k],m,&splits,&compress));tests++;
     }
     CK(splits>0&&compress>0);
-    CK(native_nd_compressed(2,1,p,j,perm,NULL,&groups)==2&&perm[0]==-7); /* asymmetric */
+    CK(native_nd_compressed(2,1,p,j,perm,NULL,&groups)==3&&perm[0]==-7); /* asymmetric */
     j[0]=2;CK(native_nd_compressed(2,1,p,j,perm,NULL,&groups)==2); /* range */
     p[1]=2;CK(native_nd_compressed(2,1,p,j,perm,NULL,&groups)==2); /* offsets */
     CK(native_nd_compressed(0,0,p,j,perm,NULL,&groups)==2);

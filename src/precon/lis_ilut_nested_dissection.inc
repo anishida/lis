@@ -1,8 +1,34 @@
+/* Copyright (C) 2005 The Scalable Software Infrastructure Project. All rights reserved.
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions are met:
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+   3. Neither the name of the project nor the names of its contributors 
+      may be used to endorse or promote products derived from this software 
+      without specific prior written permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE SCALABLE SOFTWARE INFRASTRUCTURE PROJECT
+   ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+   TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+   PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE SCALABLE SOFTWARE INFRASTRUCTURE
+   PROJECT BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY,
+   OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+   POSSIBILITY OF SUCH DAMAGE.
+*/
+
 /* Dependency-free experimental nested dissection on canonical symmetric CSR.
  * Permutation is new -> old. All workspace is private to the call.
  * No factor values or fill edges are constructed. */
-#ifndef LIS_NATIVE_ND_REFERENCE_H
-#define LIS_NATIVE_ND_REFERENCE_H
+#ifndef LIS_ILUT_NESTED_DISSECTION_INC
+#define LIS_ILUT_NESTED_DISSECTION_INC
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,27 +62,52 @@ static int nd_bfs(nd_ctx *c,int lo,int hi,int root)
  * ancestor-boundary penalty. This is a heuristic, not global exact MD. */
 static void nd_leaf(nd_ctx *c,int lo,int hi)
 {
-    uint64_t edges[64]={0},alive=hi-lo==64?UINT64_MAX:(UINT64_C(1)<<(hi-lo))-1;
-    int out[64],boundary[64]={0},i,k,v,b,d,bd,q,n=hi-lo;
-    for(i=0;i<n;i++)for(k=c->p[c->v[lo+i]];k<c->p[c->v[lo+i]+1];k++){
-        v=c->pos[c->j[k]]-lo;
-        if(v>=0&&v<n&&v!=i)edges[i]|=UINT64_C(1)<<v;
-        else if(v<0||v>=n)boundary[i]+=c->weight?c->weight[c->j[k]]:1;
-    }
-    for(q=0;q<n;q++){
-        b=-1;bd=INT_MAX;
-        for(i=0;i<n;i++)if(alive&(UINT64_C(1)<<i)){
-            uint64_t m=edges[i]&alive;d=0;
-            while(m){int z=0;uint64_t bit=m&(~m+1);while((UINT64_C(1)<<z)!=bit)z++;d+=c->weight?c->weight[c->v[lo+z]]:1;m&=m-1;}
-            if(c->weight)d+=c->weight[c->v[lo+i]]-1;
-            d+=boundary[i];
-            if(d<bd){bd=d;b=i;}
+    const int n=hi-lo;
+    uint64_t edges[64]={0};
+    uint64_t alive=n==64?UINT64_MAX:(UINT64_C(1)<<n)-1;
+    int order[64],boundary[64]={0};
+    int i,k,v,best,degree,best_degree,q,z;
+
+    for(i=0;i<n;i++) {
+        for(k=c->p[c->v[lo+i]];k<c->p[c->v[lo+i]+1];k++) {
+            v=c->pos[c->j[k]]-lo;
+            if(v>=0&&v<n&&v!=i)
+                edges[i]|=UINT64_C(1)<<v;
+            else if(v<0||v>=n)
+                boundary[i]+=c->weight?c->weight[c->j[k]]:1;
         }
-        out[q]=c->v[lo+b];alive&=~(UINT64_C(1)<<b);
-        for(i=0;i<n;i++)if(edges[b]&alive&(UINT64_C(1)<<i))
-            edges[i]|=(edges[b]&alive)&~(UINT64_C(1)<<i);
     }
-    for(i=0;i<n;i++){c->v[lo+i]=out[i];c->pos[out[i]]=lo+i;}
+    for(q=0;q<n;q++) {
+        best=-1;
+        best_degree=INT_MAX;
+        for(i=0;i<n;i++) {
+            uint64_t neighbors;
+            if(!(alive&(UINT64_C(1)<<i))) continue;
+            neighbors=edges[i]&alive;
+            degree=0;
+            /* Scan the mask once, rather than searching from bit zero
+             * separately for each set bit. The leaf has at most 64 groups. */
+            for(z=0;neighbors;z++,neighbors>>=1)
+                if(neighbors&1)
+                    degree+=c->weight?c->weight[c->v[lo+z]]:1;
+            if(c->weight) degree+=c->weight[c->v[lo+i]]-1;
+            degree+=boundary[i];
+            if(degree<best_degree) {
+                best_degree=degree;
+                best=i;
+            }
+        }
+        order[q]=c->v[lo+best];
+        alive&=~(UINT64_C(1)<<best);
+        for(i=0;i<n;i++) {
+            if(edges[best]&alive&(UINT64_C(1)<<i))
+                edges[i]|=(edges[best]&alive)&~(UINT64_C(1)<<i);
+        }
+    }
+    for(i=0;i<n;i++) {
+        c->v[lo+i]=order[i];
+        c->pos[order[i]]=lo+i;
+    }
     c->leaves++;
 }
 
@@ -216,7 +267,8 @@ static void nd_rec(nd_ctx *c,int lo,int hi,int depth)
     /* Separator vertices are already at the end of the range. */
 }
 
-/* Return 0 success, 1 allocation error, 2 malformed graph. */
+/* Return 0 success, 1 allocation error, 2 malformed graph,
+ * 3 structurally nonsymmetric graph (unsupported). */
 static int nd_validate(int n,int nz,const int *p,const int *j)
 {
     int i,k,v,l,r,m;
@@ -227,14 +279,17 @@ static int nd_validate(int n,int nz,const int *p,const int *j)
     }
     for(i=0;i<n;i++)for(k=p[i];k<p[i+1];k++){
         v=j[k];l=p[v];r=p[v+1];while(l<r){m=l+(r-l)/2;if(j[m]<i)l=m+1;else r=m;}
-        if(l==p[v+1]||j[l]!=i)return 2;
+        if(l==p[v+1]||j[l]!=i)return 3;
     }
     return 0;
 }
 static int native_nd_weighted(int n,int nz,const int *p,const int *j,const int *weights,int *perm,nd_ctx *stats)
 {
     nd_ctx c={0};int i,rc=1;int *work=NULL;uint64_t sum=0;
-    if(!perm||nd_validate(n,nz,p,j))return 2;
+    if(!perm)return 2;
+    rc=nd_validate(n,nz,p,j);
+    if(rc)return rc;
+    rc=1;
     if(weights)for(i=0;i<n;i++){if(weights[i]<=0)return 2;sum+=(uint64_t)weights[i];if(sum>=INT_MAX)return 2;}
     if((size_t)n>SIZE_MAX/sizeof(int)/7)return 1;
     work=malloc((size_t)n*7*sizeof(int));if(!work)return 1;
@@ -270,11 +325,16 @@ static int nd_twins(int a,int b,const int *p,const int *j){
 }
 /* Validate before using the graph. The quotient is
  * sorted and duplicate-free, and each true twin class is a clique. */
-static int native_nd_compressed(int n,int nz,const int *p,const int *j,int *perm,nd_ctx *stats,int *groups){
+static int native_nd_compressed_impl(int n,int nz,const int *p,const int *j,int *perm,nd_ctx *stats,int *groups,int validated){
     nd_sig *sig=NULL;int *rep=NULL,*map=NULL,*weight=NULL,*qp=NULL,*qj=NULL,*qperm=NULL,*mark=NULL,*heads=NULL,*next=NULL;
     int i,k,v,r,g=0,nq=0,rc=1,last=-1,found,lo,hi,mid,z,out=0;
     size_t qcap=0;
-    if(!perm||!groups||nd_validate(n,nz,p,j))return 2;
+    if(!perm||!groups)return 2;
+    if(!validated) {
+        rc=nd_validate(n,nz,p,j);
+        if(rc)return rc;
+        rc=1;
+    }
     if((size_t)n>SIZE_MAX/sizeof(*sig)||(size_t)nz>SIZE_MAX/sizeof(int))return 1;
     sig=malloc((size_t)n*sizeof(*sig));rep=malloc((size_t)n*sizeof(int));map=malloc((size_t)n*sizeof(int));weight=calloc((size_t)n,sizeof(int));
     if(!sig||!rep||!map||!weight)goto done;
@@ -313,6 +373,12 @@ static int native_nd_compressed(int n,int nz,const int *p,const int *j,int *perm
 done:
     free(sig);free(rep);free(map);free(weight);free(qp);free(qj);free(qperm);free(mark);free(heads);free(next);return rc;
 }
+static inline int native_nd_compressed(int n,int nz,const int *p,const int *j,
+        int *perm,nd_ctx *stats,int *groups)
+{
+    return native_nd_compressed_impl(n,nz,p,j,perm,stats,groups,0);
+}
+
 /* Count both factor off-diagonals for a valid symmetric graph and
  * new-to-old permutation, stopping before the caller's entry cap.
  * No factor row storage is allocated. Return 1 on cap/OOM, 2 on invalid
