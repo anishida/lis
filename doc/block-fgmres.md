@@ -80,3 +80,28 @@ The native regression covers nonsymmetric systems, actual multi-column
 Arnoldi batches, direction-dependent preconditioning, dependent and
 zero RHS, exact warm starts, width one, callback errors, rank-zero
 breakdown, budget and alias guards, and allocation failure cleanup.
+
+## Fortran
+
+For identity preconditioning, use the generated lisf.h interface:
+
+```fortran
+call lis_solve_block_fgmres(A, nrhs, b, x, max_directions, restart, tol, &
+                            directions, block_matvecs, relative_residual, ierr)
+```
+
+For a flexible preconditioner, declare an external subroutine and use:
+
+```fortran
+call lis_solve_block_fgmres_with_precon(A, nrhs, b, x, &
+     max_directions, restart, tol, precon, user_data, directions, &
+     block_matvecs, relative_residual, ierr)
+```
+
+The callback signature is subroutine precon(direction,v,z,user_data,ierr).
+Use LIS_INTEGER direction, user_data(*) and ierr, and LIS_VECTOR v,z.
+Direction is zero-based. The callback may update its caller-owned integer
+context array, which must contain at least one element. It must set ierr
+and write z without modifying v or retaining/destroying either borrowed
+handle. The adapter preserves native errors and uses per-call state, not
+global callback state. See the corresponding .3f manual pages.

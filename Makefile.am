@@ -271,6 +271,11 @@ EXTRA_DIST = doc/ilutp.md \
              doc/man/man3/lis_output_matrix.3f \
              doc/man/man3/lis_output_vector.3f \
              doc/man/man3/lis_solve.3f \
+             doc/man/man3/lis_solve_block_cg.3 \
+             doc/man/man3/lis_solve_block_cg.3f \
+             doc/man/man3/lis_solve_block_fgmres.3 \
+             doc/man/man3/lis_solve_block_fgmres.3f \
+             doc/man/man3/lis_solve_block_fgmres_with_precon.3f \
              doc/man/man3/lis_solve_kernel.3f \
              doc/man/man3/lis_solver_create.3f \
              doc/man/man3/lis_solver_destroy.3f \
@@ -617,6 +622,11 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_output_matrix.3f \
              doc/man/man3/lis_output_vector.3f \
              doc/man/man3/lis_solve.3f \
+             doc/man/man3/lis_solve_block_cg.3 \
+             doc/man/man3/lis_solve_block_cg.3f \
+             doc/man/man3/lis_solve_block_fgmres.3 \
+             doc/man/man3/lis_solve_block_fgmres.3f \
+             doc/man/man3/lis_solve_block_fgmres_with_precon.3f \
              doc/man/man3/lis_solve_kernel.3f \
              doc/man/man3/lis_solver_create.3f \
              doc/man/man3/lis_solver_destroy.3f \

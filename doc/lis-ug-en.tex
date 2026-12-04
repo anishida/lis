@@ -3018,6 +3018,46 @@ in \verb|doc/ilutp-fp32.md|, \verb|doc/kkt-schur.md|,
 \verb|doc/mfamg-adaptive-sequence.md| and
 \verb|doc/balanced-near-nullspace.md| for complete restrictions.
 
+\subsubsection{Native block Krylov solvers}
+The typed block CG and restarted flexible block GMRES interfaces solve
+multiple right-hand sides with a common assembled real-double,
+unscaled, unsplit CSR operator in non-MPI builds. Block CG requires
+an SPD operator and supports up to 16 right-hand sides. Flexible block
+GMRES supports nonsymmetric operators and up to 8 right-hand sides,
+with restart between the block width and 64. All input solution
+vectors must be initialized, and solution storage must not overlap
+any right-hand side or other solution vector.
+Each native API independently certifies the physical residual,
+relative to the right-hand side norm (absolute for zero RHS).
+The final iterative status is returned directly, without a solver
+object. A zero iteration budget checks the initial solution.
+
+Fortran uses arrays of vector handles, \verb|LIS_INTEGER| counts
+and \verb|LIS_REAL| tolerances and residuals. With the generated
+header \verb|lisf.h|, fixed-form Fortran calls include:
+\begin{verbatim}
+      call lis_solve_block_cg(A,nrhs,b,x,maxiter,tol,
+     &     block_steps,scalar_steps,residuals,ierr)
+      call lis_solve_block_fgmres(A,nrhs,b,x,maxdirs,
+     &     restart,tol,directions,batches,residuals,ierr)
+\end{verbatim}
+These are alternative solvers; check the return code after each call.
+The scalar-step and residual arrays have one entry per RHS.
+The ordinary Fortran FGMRES entry point uses identity preconditioning.
+For a flexible callback, declare an external subroutine and call
+\begin{verbatim}
+      call lis_solve_block_fgmres_with_precon(
+     &     A,nrhs,b,x,maxdirs,restart,tol,precon,user_data,
+     &     directions,batches,residuals,ierr)
+\end{verbatim}
+The callback receives a zero-based direction index, borrowed vector
+handles \verb|v| and \verb|z|, caller-owned integer array
+\verb|user_data|, and an error output \verb|ierr|. It must write the
+correction into \verb|z| and set the error code without modifying
+\verb|v| or destroying or retaining the borrowed handles.
+See the block solver C and Fortran manual pages for complete
+signatures, budgets and compatibility restrictions.
+
 \subsubsection{Native FEAST eigensolver}
 The native FEAST eigensolver computes eigenpairs inside the real interval
 specified by \verb|-feast_emin| and \verb|-feast_emax|.  Both interval

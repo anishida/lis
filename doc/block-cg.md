@@ -86,3 +86,17 @@ argument rejection, zero and one-step budgets, negative curvature,
 physical residual certification with a tiny RHS, and fail-closed
 Gram underflow at a positive iteration budget. OOM-enabled builds inject
 failures into every observed workspace allocation.
+
+## Fortran
+
+Using the generated lisf.h header and initialized LIS_VECTOR handle arrays:
+
+```fortran
+call lis_solve_block_cg(A, nrhs, b, x, maxiter, tol, &
+                        block_steps, scalar_steps, relative_residual, ierr)
+```
+
+Use LIS_INTEGER for counts, ierr and scalar_steps, and LIS_REAL for tol
+and residuals. The wrapper converts handles using bounded stack arrays;
+no extra dynamic allocation is needed. The return status and diagnostic
+contract are identical to the native C API. See lis_solve_block_cg(3f).
