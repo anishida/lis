@@ -7,6 +7,7 @@ on:
       - 'src/solver/**'
       - 'include/**'
       - 'test/testilutp_symbolic.c'
+      - 'test/testilutp_level_alloc.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -16,6 +17,7 @@ on:
       - 'src/solver/**'
       - 'include/**'
       - 'test/testilutp_symbolic.c'
+      - 'test/testilutp_level_alloc.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -42,6 +44,10 @@ jobs:
             flags: ''
             cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
             ldflags: '-fsanitize=address,undefined'
+          - mode: sanitizer-openmp
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fopenmp -fsanitize=address,undefined -no-pie'
     env:
       OMP_NUM_THREADS: '1'
       OMP_DYNAMIC: 'FALSE'
@@ -66,6 +72,9 @@ jobs:
           ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared $CONFIGURE_OPTIONS
           make -j2
           gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_symbolic.c src/.libs/liblis.a -Wl,--wrap=lis_precon_create -Wl,--wrap=lis_precon_update_ilut_frozen -lm -o sequence-audit
+          if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
+            gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_level_alloc.c src/.libs/liblis.a -Wl,--wrap=malloc -Wl,--wrap=calloc -lm -o level-alloc-audit
+          fi
       - name: Check ABI migration with baseline and matching clients
         if: matrix.mode == 'serial'
         shell: bash
@@ -86,9 +95,14 @@ jobs:
           set -euo pipefail
           ./sequence-audit 2>&1 | tee sequence-audit.log
           grep -q '^PASS sequence option snapshot rebuild' sequence-audit.log
-          if [[ "${{ matrix.mode }}" == openmp ]]; then
-            OMP_NUM_THREADS=4 ./sequence-audit 2>&1 | tee sequence-audit-omp4.log
-            grep -q '^PASS sequence option snapshot rebuild' sequence-audit-omp4.log
+          grep -q '^PASS wide levels' sequence-audit.log
+          if [[ "${{ matrix.flags }}" == --enable-omp ]]; then
+            for threads in 2 4; do
+              OMP_NUM_THREADS=$threads ./sequence-audit 2>&1 | tee "sequence-audit-omp$threads.log"
+              grep -q '^PASS wide levels' "sequence-audit-omp$threads.log"
+            done
+            OMP_NUM_THREADS=4 ./level-alloc-audit 2>&1 | tee sequence-audit-level-alloc.log
+            grep -q '^PASS cached scratch failure invalidates factors' sequence-audit-level-alloc.log
           fi
       - name: Isolated process timings and peak RSS
         if: matrix.mode == 'serial'
@@ -111,7 +125,7 @@ jobs:
           test -n "$archive"
           tar -tzf "$archive" > sequence-audit-dist-files.log
           distdir=$(basename "$archive" .tar.gz)
-          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c; do
+          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/testilutp_level_alloc.c; do
             grep -Fx "$distdir/$file" sequence-audit-dist-files.log
           done
           make -j2 distcheck DISTCHECK_CONFIGURE_FLAGS='--enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared' 2>&1 | tee sequence-audit-distcheck.log

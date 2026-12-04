@@ -103,7 +103,7 @@ static int solve_compare(LIS_MATRIX A,LIS_SOLVER s,LIS_VECTOR b,LIS_VECTOR x,LIS
  * symmetric matrix when symmetric_values is true; the other case uses
  * nonsymmetric values on the same symmetric sparsity graph. Strict
  * diagonal dominance keeps the no-pivot reference well conditioned. */
-static int test_grid(int symmetric_values)
+static int test_grid(int symmetric_values,int reuse_mode)
 {
     const LIS_INT n=48, width=8;
     LIS_MATRIX A=NULL;
@@ -127,6 +127,7 @@ static int test_grid(int symmetric_values)
     OK(lis_matrix_set_type(A,LIS_MATRIX_CSR));
     OK(lis_matrix_assemble(A));
     OK(setup(&s));
+    if(reuse_mode==2)OK(lis_solver_set_option("-ilutp_reuse 2",s));
     OK(lis_vector_duplicate(A,&b)); OK(lis_vector_duplicate(A,&x));
     OK(lis_vector_duplicate(A,&t)); OK(lis_vector_duplicate(A,&r));
     for(i=0;i<n;i++)t->value[i]=0.5+0.1*(i%13);
@@ -142,8 +143,8 @@ static int test_grid(int symmetric_values)
     OK(lis_matrix_mark_values_changed(A));
     CHECK(!solve_compare(A,s,b,x,t,r));
     CHECK(creates-before_create==1 && refreshes-before_refresh==1);
-    printf("PASS grid %s n=%d factor_offdiag=%d input_offdiag=%d\n",
-           symmetric_values?"indefinite":"nonsymmetric",
+    printf("PASS grid %s reuse=%d n=%d factor_offdiag=%d input_offdiag=%d\n",
+           symmetric_values?"indefinite":"nonsymmetric",reuse_mode,
            (int)n,(int)fill,(int)(A->nnz-n));
     failed=0;
 done:
@@ -212,6 +213,90 @@ done:
     if(A)lis_matrix_destroy(A);
     return failed;
 }
+/* Thirty-two disconnected 2x2 blocks give wide dependency levels.
+ * Force failure on one later pivot, then verify recreation and reuse. */
+static int test_wide_levels(void)
+{
+    const LIS_INT n=64;
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR b=NULL,x=NULL,t=NULL,r=NULL;
+    LIS_INT i,k,rc,status;
+    int before_create,before_refresh,before_errors,failed=1;
+#ifdef _OPENMP
+    int saved_threads=omp_get_max_threads();
+#endif
+    OK(lis_matrix_create(LIS_COMM_WORLD,&A));
+    OK(lis_matrix_set_size(A,0,n));
+    for(i=0;i<n;i++)for(k=i&~1;k<=(i|1);k++)
+        OK(lis_matrix_set_value(LIS_INS_VALUE,i,k,i==k?4.0:1.0,A));
+    OK(lis_matrix_set_type(A,LIS_MATRIX_CSR));
+    OK(lis_matrix_assemble(A));
+    OK(setup(&s));
+    OK(lis_solver_set_option("-ilutp_reuse 2",s));
+    CHECK(s->ilutp_reuse==2);
+    CHECK(lis_solver_set_option("-ilutp_reuse 3",s)==LIS_ERR_ILL_ARG);
+    CHECK(s->ilutp_reuse==2);
+    OK(lis_vector_duplicate(A,&b)); OK(lis_vector_duplicate(A,&x));
+    OK(lis_vector_duplicate(A,&t)); OK(lis_vector_duplicate(A,&r));
+    for(i=0;i<n;i++)t->value[i]=0.5+0.1*(i%13);
+    CHECK(!solve_compare(A,s,b,x,t,r));
+    for(i=0;i<3;i++) {
+#ifdef _OPENMP
+        omp_set_num_threads(i==0?saved_threads:i==1?1:(saved_threads>1?2:1));
+#endif
+        before_create=creates; before_refresh=refreshes;
+        for(k=0;k<A->nnz;k++)A->value[k]*=1.125;
+        OK(lis_matrix_mark_values_changed(A));
+        CHECK(!solve_compare(A,s,b,x,t,r));
+        CHECK(creates-before_create==1 && refreshes-before_refresh==1);
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(saved_threads);
+#endif
+    before_errors=refresh_errors; before_create=creates;
+    /* Set a single independent block to rank one, keeping its pattern. */
+    for(i=30;i<32;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++)A->value[k]=1;
+    OK(lis_matrix_mark_values_changed(A));
+    OK(lis_vector_set_all(1,b)); OK(lis_vector_set_all(0,x));
+    rc=lis_solve_sequence(A,b,x,s);
+    OK(lis_solver_get_status(s,&status));
+    CHECK(rc!=LIS_SUCCESS || status!=LIS_SUCCESS);
+    CHECK(refresh_errors>before_errors && creates>before_create);
+    CHECK(s->sequence_precon==NULL && s->precon==NULL);
+    for(i=30;i<32;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        A->value[k]=A->index[k]==i?4.0:1.0;
+    OK(lis_matrix_mark_values_changed(A));
+    CHECK(!solve_compare(A,s,b,x,t,r));
+    before_create=creates; before_refresh=refreshes;
+    for(k=0;k<A->nnz;k++)A->value[k]*=1.125;
+    OK(lis_matrix_mark_values_changed(A));
+    CHECK(!solve_compare(A,s,b,x,t,r));
+    CHECK(creates-before_create==1 && refreshes-before_refresh==1);
+    /* Changing mode participates in the existing configuration snapshot. */
+    OK(lis_solver_set_option("-ilutp_reuse 1",s));
+    before_create=creates;before_refresh=refreshes;
+    CHECK(!solve_compare(A,s,b,x,t,r));
+    CHECK(creates-before_create==2 && refreshes==before_refresh);
+    OK(lis_solver_set_option("-ilutp_reuse 2",s));
+    before_create=creates;before_refresh=refreshes;
+    CHECK(!solve_compare(A,s,b,x,t,r));
+    CHECK(creates-before_create==2 && refreshes==before_refresh);
+    puts("PASS wide levels repeated refresh, thread/mode changes and zero pivot recovery");
+    failed=0;
+done:
+#ifdef _OPENMP
+    omp_set_num_threads(saved_threads);
+#endif
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(t)lis_vector_destroy(t);
+    if(r)lis_vector_destroy(r);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+
 /* Informational timing only. Identical generated CSR, values, RHS,
  * zero initial guess, solver tolerance and fill cap in all modes.
  * SAFE rebuilds after a value-generation change; FROZEN_PATTERN
@@ -396,9 +481,12 @@ int main(int argc,char **argv)
     CHECK(creates>before_create && refreshes==before_refresh && s->sequence_precon->ilutp_reuse==NULL);
     CHECK(s->sequence_precon->ilutp_symbolic_factor && s->sequence_precon->ilutp_symbolic_valid);
     puts("PASS sequence option snapshot rebuild");
-    CHECK(!test_grid(0));
-    CHECK(!test_grid(1));
+    CHECK(!test_grid(0,1));
+    CHECK(!test_grid(1,1));
+    CHECK(!test_grid(0,2));
+    CHECK(!test_grid(1,2));
     CHECK(!test_near_singular());
+    CHECK(!test_wide_levels());
 #ifndef _OPENMP
     /* Both serial builds exercise the benchmark; compare timings only
      * from the optimized build, not the instrumented ASan build. */

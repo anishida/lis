@@ -680,4 +680,5 @@ ACLOCAL_AMFLAGS = -I m4
 AUTOMAKE_OPTIONS = dist-zip
 
 EXTRA_DIST += tools/differential_schur_stdlib.py \
-              doc/ilutp-symbolic.md test/testilutp_symbolic.c
+              doc/ilutp-symbolic.md test/testilutp_symbolic.c \
+              test/testilutp_level_alloc.c
