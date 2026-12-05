@@ -35,10 +35,23 @@ int main(int argc,char **argv)
     LIS_REAL bn,rn,en,tn;
     int ret=1,init=0;
     char option[128];
-    if(argc!=5){fprintf(stderr,"usage: %s {1|2} {0|1} {12|20|30|2} {0|1|2|3|4|5}\n",argv[0]);return 2;}
+    if(argc!=5){fprintf(stderr,"usage: %s {1|2} {0|1} {12|20|30|2} {0|1|2|3|4|5|6|7}\n",argv[0]);return 2;}
     mode=atoi(argv[1]);md=atoi(argv[2]);w=atoi(argv[3]);sign=atoi(argv[4]);
-    if((mode!=1&&mode!=2)||(md!=0&&md!=1)||(w!=12&&w!=20&&w!=30&&w!=2)||sign<0||sign>5)return 2;
+    if((mode!=1&&mode!=2)||(md!=0&&md!=1)||(w!=12&&w!=20&&w!=30&&w!=2)||sign<0||sign>7)return 2;
     {int ac=1;char *av[]={argv[0],NULL};char **args=av;OK(lis_initialize(&ac,&args));init=1;}
+    {
+        const char *expected=getenv("DIRECT_EXPECT_THREADS");
+        int actual=1;
+#ifdef _OPENMP
+#pragma omp parallel
+        {
+#pragma omp single
+            actual=omp_get_num_threads();
+        }
+#endif
+        if(expected)CK(actual==atoi(expected));
+        printf("DIRECT_THREADS actual=%d\n",actual);
+    }
     n=w==2?2:w*w*w;
     OK(lis_matrix_create(LIS_COMM_WORLD,&A));OK(lis_matrix_set_size(A,0,n));
     for(i=0;i<n;i++) {
@@ -60,6 +73,8 @@ int main(int argc,char **argv)
             if(w==2&&sign==2&&i!=j)v=1e40;
             if(w==2&&sign==3)v=i==j?0.0:1.0; /* zero pivot, nonsingular */
             if(w==2&&sign==4&&i!=j)v=1e-46; /* allowed FP32 underflow */
+            if(w==2&&sign==6)v=i==j?4.0:2.0; /* exact packed layout */
+            if(w!=2&&sign==7)v=i==j?6.01:-1.0; /* shifted diffusion */
             OK(lis_matrix_set_value(LIS_INS_VALUE,i,j,v,A));
         }
     }
@@ -81,6 +96,15 @@ int main(int argc,char **argv)
     for(i=0;i<n;i++){
         fill+=(uint64_t)pc->L->nnz[i]+pc->U->nnz[i];
         if(mode==2)CK(!pc->L->value[i]&&!pc->U->value[i]);
+    }
+    if(mode==2&&w==2&&sign==6){
+        /* Exact values for [4 2; 2 4], independent of the symmetric
+         * permutation. U is stored unscaled; D holds reciprocal pivots. */
+        CK(fill==2&&pc->L->nnz[1]==1&&pc->L->index[1][0]==0&&
+           pc->U->nnz[0]==1&&pc->U->index[0][0]==1);
+        CK(pc->ilutp_fp32_l[0]==0.5f&&pc->ilutp_fp32_u[0]==2.0f);
+        CK(pc->D->value[0]==0.25&&pc->D->value[1]==1.0/3.0);
+        puts("PASS exact packed layout and unscaled upper coefficient");
     }
     if(mode==2&&w==2&&sign==5){
         CK(fill==0&&pc->ilutp_fp32_l&&pc->ilutp_fp32_u);

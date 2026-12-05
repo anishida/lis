@@ -352,8 +352,9 @@ This is an opt-in cold-start path for real-double int32 non-MPI CSR
 with structurally symmetric sorted unique entries. Existing FP64 and
 non-symbolic FP32 behavior is unchanged. Numeric reuse (both modes),
 nonzero pivot threshold, scaling and other unsupported symbolic
-combinations are rejected. The existing ordinary and adjoint packed
-apply paths are reused; numeric setup and substitution remain serial,
+combinations are rejected. The layout is the same row-major L/U layout as `lis_ilutp_pack_fp32`,
+with unscaled U coefficients and FP64 reciprocal pivots. The existing
+ordinary and adjoint packed apply paths are reused; numeric setup and substitution remain serial,
 including with an OpenMP outer solver. No public fields or new
 dependencies. There is no guarantee of lower setup time or improved
 convergence. The mixed-precision preconditioner approximates the
@@ -362,8 +363,11 @@ original operator; certify the original FP64 residual.
 Focused tests cover original residual, known solution, ordinary and
 adjoint applies, signed diagonals and nonsymmetric coefficients,
 underflow, overflow, zero pivot, exact entry-limit rejection and
-unsupported option combinations, empty triangular factors and injected
+unsupported option combinations, an exact packed-layout reference,
+shifted diffusion, empty triangular factors and injected
 failures of all three new allocations followed by successful recovery.
 Independent processes compare setup,
-solve time and peak RSS for natural and MD orderings. No private FEA
+solve time, FGMRES iterations and peak RSS for natural and MD orderings
+on 12^3 and 20^3 grids and MD on a 30^3 grid. The same structural
+entry cap is intentionally retained for both precisions. No private FEA
 data are included.
