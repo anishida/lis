@@ -66,7 +66,7 @@ jobs:
           python3 - <<'PY'
           import pathlib,re
           def constants(path):
-              return dict(re.findall(r'^#define\s+(\w+)\s+(0x[0-9a-fA-F]+|[0-9]+)\s*$',pathlib.Path(path).read_text(),re.M))
+              return dict(re.findall(r'^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(0x[0-9a-fA-F]+|[0-9]+)[ \t]*$',pathlib.Path(path).read_text(),re.M))
           c=constants('include/lis_matrix_graph.h')
           c.update(constants('include/lis.h'))
           f=constants('include/lisf.h')
