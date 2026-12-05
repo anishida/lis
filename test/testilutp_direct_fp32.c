@@ -14,6 +14,18 @@
 #endif
 #define CK(q) do {if(!(q)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#q);goto done;}}while(0)
 #define OK(q) CK((q)==LIS_SUCCESS)
+/* Fail only the three new packed allocations; preserve all upstream
+ * allocation behavior and test cleanup with ASan/LSan. */
+static const char *fail_tag;
+static int failed_alloc;
+void *__real_lis_malloc(size_t size,char *tag);
+void *__wrap_lis_malloc(size_t size,char *tag)
+{
+    if(fail_tag && tag && !strcmp(tag,fail_tag)){
+        failed_alloc++;return NULL;
+    }
+    return __real_lis_malloc(size,tag);
+}
 int main(int argc,char **argv)
 {
     LIS_MATRIX A=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;
@@ -23,9 +35,9 @@ int main(int argc,char **argv)
     LIS_REAL bn,rn,en,tn;
     int ret=1,init=0;
     char option[128];
-    if(argc!=5){fprintf(stderr,"usage: %s {1|2} {0|1} {12|20|30|2} {0|1|2|3|4}\n",argv[0]);return 2;}
+    if(argc!=5){fprintf(stderr,"usage: %s {1|2} {0|1} {12|20|30|2} {0|1|2|3|4|5}\n",argv[0]);return 2;}
     mode=atoi(argv[1]);md=atoi(argv[2]);w=atoi(argv[3]);sign=atoi(argv[4]);
-    if((mode!=1&&mode!=2)||(md!=0&&md!=1)||(w!=12&&w!=20&&w!=30&&w!=2)||sign<0||sign>4)return 2;
+    if((mode!=1&&mode!=2)||(md!=0&&md!=1)||(w!=12&&w!=20&&w!=30&&w!=2)||sign<0||sign>5)return 2;
     {int ac=1;char *av[]={argv[0],NULL};char **args=av;OK(lis_initialize(&ac,&args));init=1;}
     n=w==2?2:w*w*w;
     OK(lis_matrix_create(LIS_COMM_WORLD,&A));OK(lis_matrix_set_size(A,0,n));
@@ -43,6 +55,7 @@ int main(int argc,char **argv)
         }
         for(k=0;k<c;k++){
             double v;j=cols[k];
+            if(w==2&&sign==5&&i!=j)continue;
             v=i==j?(sign==1&&i%2?-8.0:8.0):0.01*(1+(i+2*j)%7);
             if(w==2&&sign==2&&i!=j)v=1e40;
             if(w==2&&sign==3)v=i==j?0.0:1.0; /* zero pivot, nonsingular */
@@ -68,6 +81,10 @@ int main(int argc,char **argv)
     for(i=0;i<n;i++){
         fill+=(uint64_t)pc->L->nnz[i]+pc->U->nnz[i];
         if(mode==2)CK(!pc->L->value[i]&&!pc->U->value[i]);
+    }
+    if(mode==2&&w==2&&sign==5){
+        CK(fill==0&&pc->ilutp_fp32_l&&pc->ilutp_fp32_u);
+        puts("PASS empty packed factor sentinels");
     }
     if(mode==2&&w==2&&sign==4){
         CK(pc->L->nnz[1]==1&&pc->U->nnz[0]==1);
@@ -98,10 +115,24 @@ int main(int argc,char **argv)
     /* Explicitly check that the packed refresh path refuses mutation. */
     if(mode==2)CK(lis_precon_update_ilut_frozen(s,pc)==LIS_ERR_NOT_IMPLEMENTED);
     s->precon=NULL;lis_precon_destroy(pc);pc=NULL;
-    snprintf(option,sizeof(option),"-ilutp_full_limit %" PRIu64,fill-1);
-    OK(lis_solver_set_option(option,s));
-    CK(lis_precon_create(s,&pc)==LIS_OUT_OF_MEMORY&&pc==NULL);
-    puts("PASS one-entry-below-fill cap rejected");
+    if(fill){
+        snprintf(option,sizeof(option),"-ilutp_full_limit %" PRIu64,fill-1);
+        OK(lis_solver_set_option(option,s));
+        CK(lis_precon_create(s,&pc)==LIS_OUT_OF_MEMORY&&pc==NULL);
+        puts("PASS one-entry-below-fill cap rejected");
+    }
+    if(mode==2&&w==2&&(sign==4||sign==5)){
+        const char *tags[]={"symbolic FP32 L values","symbolic FP32 U values","symbolic FP32 U offsets"};
+        OK(lis_solver_set_option("-ilutp_full_limit 20000000",s));
+        for(k=0;k<3;k++){
+            failed_alloc=0;fail_tag=tags[k];
+            rc=lis_precon_create(s,&pc);fail_tag=NULL;
+            CK(failed_alloc==1&&rc==LIS_OUT_OF_MEMORY&&pc==NULL);
+            OK(lis_precon_create(s,&pc));CK(pc->ilutp_symbolic_valid);
+            lis_precon_destroy(pc);pc=NULL;
+        }
+        puts("PASS three packed allocation failures and recovery");
+    }
     if(mode==2){
         OK(lis_solver_set_option("-ilutp_reuse 1 -ilutp_full_limit 20000000",s));
         CK(lis_precon_create(s,&pc)==LIS_ERR_NOT_IMPLEMENTED&&pc==NULL);
@@ -116,6 +147,7 @@ int main(int argc,char **argv)
     }
     ret=0;
 done:
+    fail_tag=NULL;
     if(s)s->precon=NULL;
     if(pc)lis_precon_destroy(pc);
     if(s)lis_solver_destroy(s);

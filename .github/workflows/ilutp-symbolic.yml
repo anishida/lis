@@ -83,14 +83,14 @@ jobs:
           LDFLAGS: ${{ matrix.ldflags }}
         run: |
           set -euxo pipefail
-          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_direct_fp32.c src/.libs/liblis.a -lm -o direct-audit
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_direct_fp32.c src/.libs/liblis.a -Wl,--wrap=lis_malloc -lm -o direct-audit
           for md in 0 1; do
             for sign in 0 1; do
               for mode in 1 2; do
                 ./direct-audit "$mode" "$md" 12 "$sign" | tee -a sequence-audit-direct.log
               done
             done
-            for sign in 2 3 4; do
+            for sign in 2 3 4 5; do
               ./direct-audit 2 "$md" 2 "$sign" | tee -a sequence-audit-direct.log
             done
           done

@@ -362,6 +362,8 @@ original operator; certify the original FP64 residual.
 Focused tests cover original residual, known solution, ordinary and
 adjoint applies, signed diagonals and nonsymmetric coefficients,
 underflow, overflow, zero pivot, exact entry-limit rejection and
-unsupported option combinations. Independent processes compare setup,
+unsupported option combinations, empty triangular factors and injected
+failures of all three new allocations followed by successful recovery.
+Independent processes compare setup,
 solve time and peak RSS for natural and MD orderings. No private FEA
 data are included.
