@@ -731,6 +731,83 @@ done:
     if(A)lis_matrix_destroy(A);
     return failed;
 }
+/* Exact dyadic dense fixture: all pivots are 8 and all intermediate
+ * operations are exactly representable. Compare the direct symbolic
+ * buffers to the actual existing non-symbolic FP64-then-pack path.
+ * This is a layout test, not a general numerical equivalence claim. */
+static int check_direct_symbolic_layout(void)
+{
+    enum { NR=5 };
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON legacy=NULL,direct=NULL;
+    LIS_INT i,j,k,f;
+    size_t pos;
+    LIS_SCALAR l[NR][NR]={{0}},u[NR][NR]={{0}};
+    int failed=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8 ||
+       sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24 ||
+       FLT_MAX_EXP!=128)return 0;
+    for(i=0;i<NR;i++){
+        l[i][i]=1.0;u[i][i]=8.0;
+        for(j=0;j<i;j++)l[i][j]=(i*NR+j+1)/32.0;
+        for(j=i+1;j<NR;j++)u[i][j]=(i*NR+j+1)/16.0;
+    }
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,NR))goto done;
+    for(i=0;i<NR;i++)for(j=0;j<NR;j++){
+        LIS_SCALAR v=0;
+        for(k=0;k<NR;k++)v+=l[i][k]*u[k][j];
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,v,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) ||
+       lis_matrix_assemble(A) || lis_solver_create(&s) ||
+       lis_solver_set_option("-i fgmres -p ilut -ilutp 2 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 100 -ilutp_symbolic 0 -ilutp_md 0 -ilutp_reuse 0 -scale none -omp_num_threads 1",s) ||
+       lis_solver_set_matrix(A,s))goto done;
+    if(lis_precon_create(s,&legacy))goto done;
+    if(lis_solver_set_option("-ilutp_symbolic 1",s) ||
+       lis_precon_create(s,&direct))goto done;
+    if(!legacy || !direct || legacy->ilutp_symbolic_factor ||
+       !direct->ilutp_symbolic_factor || !direct->ilutp_symbolic_valid ||
+       !legacy->ilutp_fp32_l || !legacy->ilutp_fp32_u ||
+       !direct->ilutp_fp32_l || !direct->ilutp_fp32_u)goto done;
+    for(i=0;i<NR;i++){
+        if(legacy->ilut_perm[i]!=i || direct->ilut_perm[i]!=i ||
+           legacy->ilutp_colperm[i]!=i || direct->ilutp_colperm[i]!=i ||
+           legacy->D->value[i]!=0.125 || direct->D->value[i]!=0.125)
+            goto done;
+    }
+    for(f=0;f<2;f++){
+        LIS_MATRIX_ILU a=f?legacy->U:legacy->L,b=f?direct->U:direct->L;
+        const float *av=f?legacy->ilutp_fp32_u:legacy->ilutp_fp32_l;
+        const float *bv=f?direct->ilutp_fp32_u:direct->ilutp_fp32_l;
+        pos=0;
+        for(i=0;i<NR;i++){
+            LIS_INT len=f?NR-i-1:i;
+            if(a->nnz[i]!=len || b->nnz[i]!=len ||
+               a->value[i] || b->value[i])goto done;
+            for(k=0;k<len;k++){
+                float expect;
+                j=f?i+1+k:k;
+                expect=(float)(f?u[i][j]:l[i][j]);
+                if(a->index[i][k]!=j || b->index[i][k]!=j ||
+                   memcmp(av+pos,bv+pos,sizeof(float)) ||
+                   memcmp(bv+pos,&expect,sizeof(float)))goto done;
+                pos++;
+            }
+        }
+        if(pos!=NR*(NR-1)/2)goto done;
+    }
+    puts("DIRECT_SYMBOLIC_FP32 multirow legacy pack byte equivalence PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"DIRECT_SYMBOLIC_FP32 multirow layout FAIL\n");
+    if(legacy)lis_precon_destroy(legacy);
+    if(direct)lis_precon_destroy(direct);
+    if(s)lis_solver_destroy(s);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
 #endif
 
 static int check_fgmres_sequence(void)
@@ -1379,6 +1456,7 @@ int main(int argc,char **argv)
 #if !defined(USE_MPI)
     failed|=check_native_fp32();
     failed|=check_fp32_range_and_guards();
+    failed|=check_direct_symbolic_layout();
 #endif
     failed|=check_no_swap_kernel();
     failed|=check_option_replace();
