@@ -322,3 +322,13 @@ initialized capacity, and exercise failures in narrow and wide groups.
 CI exercises the OpenMP path with 1, 2, 4 and 8 threads
 and runs the allocation test with 4 threads, including an OpenMP
 ASan/UBSan build. ThreadSanitizer qualification is not claimed.
+
+## Fortran sequence refresh interface
+
+The generated `lisf.h` defines all four C refresh-policy constants,
+including `LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP` (3).
+Use the Fortran subroutines `lis_solver_set_sequence_precon_refresh_policy`,
+`lis_solver_get_sequence_precon_refresh_policy`,
+`lis_solver_set_sequence_precon_max_age` and
+`lis_solver_get_sequence_precon_max_age` with integer arguments and a
+final `ierr`. The C implementation and its restrictions are unchanged.

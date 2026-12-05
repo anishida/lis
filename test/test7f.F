@@ -67,6 +67,7 @@ C   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #if !defined(USE_MPI) && !defined(COMPLEX) && !defined(LONG__DOUBLE)
       call test_native_precon_f(comm)
+      call test_sequence_refresh_f(comm)
       call test_native_block_f(comm)
 #endif
       call lis_finalize(ierr)
@@ -319,6 +320,131 @@ C     SPD chain for balanced correction and adaptive MFAMG.
       call lis_matrix_destroy(a,ierr)
       call check_native_precon_f(ierr)
       write(*,*) 'FORTRAN ADAPTIVE MFAMG PASS'
+      end
+
+C     Check the generated constants and real Fortran calls in both
+C     integer widths. Adaptive ILUTP solves are int32-only in C.
+      subroutine test_sequence_refresh_f(comm)
+      implicit none
+      LIS_INTEGER comm,ierr,n,i,policy,got,age,step
+      LIS_MATRIX a
+      LIS_VECTOR b,x,u,r
+      LIS_SOLVER s
+      call lis_solver_create(s,ierr)
+      call check_native_precon_f(ierr)
+      if(LIS_SEQUENCE_PRECON_REFRESH_SAFE.ne.0.or.
+     .   LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN.ne.1.or.
+     .   LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC.ne.2.or.
+     .   LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP.ne.3) stop 1
+      do policy=0,3
+         call lis_solver_set_sequence_precon_refresh_policy(
+     .        s,policy,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solver_get_sequence_precon_refresh_policy(
+     .        s,got,ierr)
+         call check_native_precon_f(ierr)
+         if(got.ne.policy) stop 1
+      enddo
+      policy=4
+      call lis_solver_set_sequence_precon_refresh_policy(
+     .     s,policy,ierr)
+      if(ierr.ne.1) stop 1
+      call lis_solver_get_sequence_precon_refresh_policy(
+     .     s,got,ierr)
+      call check_native_precon_f(ierr)
+      if(got.ne.LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP)
+     .   stop 1
+      age=1
+      call lis_solver_set_sequence_precon_max_age(s,age,ierr)
+      call check_native_precon_f(ierr)
+      call lis_solver_get_sequence_precon_max_age(s,got,ierr)
+      call check_native_precon_f(ierr)
+      if(got.ne.age) stop 1
+      age=-1
+      call lis_solver_set_sequence_precon_max_age(s,age,ierr)
+      if(ierr.ne.1) stop 1
+      call lis_solver_get_sequence_precon_max_age(s,got,ierr)
+      call check_native_precon_f(ierr)
+      if(got.ne.1) stop 1
+      if(bit_size(got).eq.32)then
+         n=4
+         call lis_matrix_create(comm,a,ierr)
+         call check_native_precon_f(ierr)
+         call lis_matrix_set_size(a,0,n,ierr)
+         call check_native_precon_f(ierr)
+         do i=1,n
+            call lis_matrix_set_value(LIS_INS_VALUE,i,i,
+     .           4.0d0+i,a,ierr)
+            call check_native_precon_f(ierr)
+         enddo
+         call lis_matrix_set_type(a,LIS_MATRIX_CSR,ierr)
+         call check_native_precon_f(ierr)
+         call lis_matrix_assemble(a,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_duplicate(a,b,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_duplicate(a,x,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_duplicate(a,u,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_duplicate(a,r,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_set_all(1.0d0,u,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solver_set_option(
+     .        '-i fgmres -p ilut -scale none',s,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solver_set_option(
+     .        '-ilutp 1 -ilutp_full 1 -ilutp_threshold 0',s,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solver_set_option(
+     .        '-ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1',
+     .        s,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solver_set_option(
+     .        '-tol 1e-12 -maxiter 40 -restart 10',s,ierr)
+         call check_native_precon_f(ierr)
+         call lis_solver_set_sequence_policy(
+     .        s,LIS_SEQUENCE_POLICY_AUTO,ierr)
+         call check_native_precon_f(ierr)
+         do step=0,2
+            if(step.gt.0)then
+               do i=1,n
+                  call lis_matrix_psd_set_value(LIS_ADD_VALUE,
+     .                 i,i,0.125d0,a,ierr)
+                  call check_native_precon_f(ierr)
+               enddo
+               call lis_matrix_mark_values_changed(a,ierr)
+               call check_native_precon_f(ierr)
+            endif
+            call lis_matvec(a,u,b,ierr)
+            call check_native_precon_f(ierr)
+            call lis_vector_set_all(0.0d0,x,ierr)
+            call check_native_precon_f(ierr)
+            call lis_solve_sequence(a,b,x,s,ierr)
+            call check_native_precon_f(ierr)
+            call certify_native_precon_f(a,b,x,r,s)
+            call lis_solver_get_sequence_precon_age(s,age,ierr)
+            call check_native_precon_f(ierr)
+            if(age.ne.mod(step,2)) stop 1
+         enddo
+         call lis_solver_destroy(s,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_destroy(r,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_destroy(u,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_destroy(x,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_destroy(b,ierr)
+         call check_native_precon_f(ierr)
+         call lis_matrix_destroy(a,ierr)
+         call check_native_precon_f(ierr)
+      else
+         call lis_solver_destroy(s,ierr)
+         call check_native_precon_f(ierr)
+      endif
+      write(*,*) 'FORTRAN SEQUENCE REFRESH PASS'
       end
 
       subroutine certify_native_precon_f(a,b,x,r,solver)

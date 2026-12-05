@@ -1,0 +1,17 @@
+.TH lis_solver_set_sequence_precon_refresh_policy 3 "Lis Library Functions"
+.SH NAME
+lis_solver_set_sequence_precon_refresh_policy \- set sequence preconditioner refresh policy
+.SH SYNOPSIS
+#include <lis.h>
+.PP
+\fBLIS_INT lis_solver_set_sequence_precon_refresh_policy\fR(LIS_SOLVER solver, LIS_INT policy);
+.SH DESCRIPTION
+Sets the refresh policy. Changing to or from ADAPTIVE_ILUTP retires cached factors.
+.PP
+Policies: LIS_SEQUENCE_PRECON_REFRESH_SAFE (0), FROZEN_PATTERN (1), JACOBI_NUMERIC (2), and ADAPTIVE_ILUTP (3), all with the LIS_SEQUENCE_PRECON_REFRESH_ prefix. ADAPTIVE_ILUTP is opt-in and requires AUTO, FGMRES, unscaled real-double int32 non-MPI CSR, full symbolic MD ILUTP with FP64 factors and numeric reuse, positive maximum age and finite positive tolerance. Other restrictions are enforced by the sequence solver.
+.SH RETURN VALUE
+Returns a Lis error code. Zero indicates success.
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solve_sequence (3f),
+.BR lis_solver_get_sequence_precon_age (3f)

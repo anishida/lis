@@ -1,0 +1,15 @@
+.TH lis_solver_get_sequence_precon_max_age 3 "Lis Library Functions"
+.SH NAME
+lis_solver_get_sequence_precon_max_age \- get sequence preconditioner maximum age
+.SH SYNOPSIS
+#include <lis.h>
+.PP
+\fBLIS_INT lis_solver_get_sequence_precon_max_age\fR(LIS_SOLVER solver, LIS_INT *max_age);
+.SH DESCRIPTION
+Returns the configured maximum reuse age.
+.SH RETURN VALUE
+Returns a Lis error code. Zero indicates success.
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solve_sequence (3f),
+.BR lis_solver_get_sequence_precon_age (3f)

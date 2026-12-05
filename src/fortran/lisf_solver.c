@@ -151,6 +151,30 @@ void lis_solver_set_sequence_policy_f(LIS_SOLVER_F *solver,LIS_INT *policy,
     *ierr=lis_solver_set_sequence_policy((LIS_SOLVER)LIS_V2P(solver),*policy);
 }
 
+void lis_solver_set_sequence_precon_refresh_policy_f(LIS_SOLVER_F *solver,
+    LIS_INT *policy, LIS_INT *ierr)
+{
+    *ierr=lis_solver_set_sequence_precon_refresh_policy((LIS_SOLVER)LIS_V2P(solver),*policy);
+}
+
+void lis_solver_get_sequence_precon_refresh_policy_f(LIS_SOLVER_F *solver,
+    LIS_INT *policy, LIS_INT *ierr)
+{
+    *ierr=lis_solver_get_sequence_precon_refresh_policy((LIS_SOLVER)LIS_V2P(solver),policy);
+}
+
+void lis_solver_set_sequence_precon_max_age_f(LIS_SOLVER_F *solver,
+    LIS_INT *max_age, LIS_INT *ierr)
+{
+    *ierr=lis_solver_set_sequence_precon_max_age((LIS_SOLVER)LIS_V2P(solver),*max_age);
+}
+
+void lis_solver_get_sequence_precon_max_age_f(LIS_SOLVER_F *solver,
+    LIS_INT *max_age, LIS_INT *ierr)
+{
+    *ierr=lis_solver_get_sequence_precon_max_age((LIS_SOLVER)LIS_V2P(solver),max_age);
+}
+
 void lis_solver_set_sequence_mfamg_adaptive_f(LIS_SOLVER_F *solver,
                     LIS_INT *max_age,LIS_INT *iteration_budget,LIS_INT *ierr)
 {
