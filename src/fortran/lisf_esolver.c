@@ -368,6 +368,8 @@ static LIS_INT lisf_lobpcg_apply(LIS_INT iteration,LIS_INT mode,
 {
     LISF_LOBPCG_CONTEXT *ctx=(LISF_LOBPCG_CONTEXT*)user_data;
     LIS_VECTOR_F fr=LIS_P2V(r),fw=LIS_P2V(w);
+    /* Require the callback to report success explicitly. A subroutine
+     * that forgets to set ierr must not silently certify a correction. */
     LIS_INT ierr=LIS_ERR_ILL_ARG;
     ctx->apply(&iteration,&mode,&fr,&fw,ctx->data,&ierr);
     return ierr;
@@ -417,8 +419,9 @@ void lis_gesolve_lobpcg_with_precon_f(LIS_MATRIX_F *A,LIS_MATRIX_F *B,
     LIS_REAL residuals[],LIS_INT *iterations,LIS_INT *ierr)
 {
     LISF_LOBPCG_CONTEXT ctx;
-    if(!precon || !user_data){*ierr=LIS_ERR_ILL_ARG;return;}
-    ctx.apply=precon;ctx.data=user_data;
+    LIS_INT dummy=0;
+    if(!precon){*ierr=LIS_ERR_ILL_ARG;return;}
+    ctx.apply=precon;ctx.data=user_data?user_data:&dummy;
     *ierr=lisf_lobpcg((LIS_MATRIX)LIS_V2P(A),(LIS_MATRIX)LIS_V2P(B),
         *nmodes,x,*maxiter,*tol,NULL,lisf_lobpcg_apply,&ctx,
         eigenvalues,residuals,NULL,iterations);
@@ -431,8 +434,9 @@ void lis_gesolve_lobpcg_ex_with_precon_f(LIS_MATRIX_F *A,LIS_MATRIX_F *B,
     LIS_REAL residuals[],LIS_REAL physical[],LIS_INT *iterations,LIS_INT *ierr)
 {
     LISF_LOBPCG_CONTEXT ctx;
-    if(!precon || !user_data){*ierr=LIS_ERR_ILL_ARG;return;}
-    ctx.apply=precon;ctx.data=user_data;
+    LIS_INT dummy=0;
+    if(!precon){*ierr=LIS_ERR_ILL_ARG;return;}
+    ctx.apply=precon;ctx.data=user_data?user_data:&dummy;
     *ierr=lisf_lobpcg((LIS_MATRIX)LIS_V2P(A),(LIS_MATRIX)LIS_V2P(B),
         *nmodes,x,*maxiter,*tol,physical_tol,lisf_lobpcg_apply,&ctx,
         eigenvalues,residuals,physical,iterations);

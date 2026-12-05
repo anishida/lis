@@ -89,3 +89,8 @@ order. Labels remain zero-based; add one for Fortran array indexing.
 Only the first counts(2) component entries are written. Use the
 LIS_SINGULAR_* constants in lisf.h. Outputs are disjoint and committed
 only on success. See the .3f manual for the complete signature.
+
+Both INT32 and INT64 index builds are supported. The adapter uses the
+LIS allocator for its temporary component records. Output array capacity
+must be provided by the caller; the legacy Fortran interface cannot
+infer actual array extents. All four scalar tolerances are required.

@@ -574,7 +574,7 @@ C     Change upper diagonal to exercise a nonsymmetric system.
       LIS_MATRIX a,b
       LIS_VECTOR x(2),r,y
       LIS_REAL lam(2),res(2),phys(2),rn
-      external lobpcg_precon_f
+      external lobpcg_precon_f,lobpcg_unset_f,lobpcg_zero_f
       n=4
       k=2
       limit=100
@@ -649,7 +649,8 @@ C     Nontrivial start: test synchronous callback and error propagation.
       call lis_gesolve_lobpcg_ex_with_precon(a,b,k,x,limit,
      .     1.0d-10,1.0d-9,lobpcg_precon_f,data,lam,res,phys,it,ierr)
       call check_native_precon_f(ierr)
-      if(data(1).lt.1.or.abs(lam(1)-1.0d0).gt.1.0d-8.or.
+      if(it.lt.1.or.data(1).ne.it.or.
+     .   abs(lam(1)-1.0d0).gt.1.0d-8.or.
      .   phys(1).gt.1.0d-9) stop 1
       data(1)=0
       data(2)=6
@@ -658,6 +659,21 @@ C     Nontrivial start: test synchronous callback and error propagation.
       call lis_gesolve_lobpcg_with_precon(a,b,k,x,limit,
      .     1.0d-10,lobpcg_precon_f,data,lam,res,it,ierr)
       if(ierr.ne.6.or.data(1).ne.1) stop 1
+C     Missing ierr is an error, even when the correction is valid.
+      call lis_vector_set_all(1.0d0,x(1),ierr)
+      call check_native_precon_f(ierr)
+      call lis_gesolve_lobpcg_with_precon(a,b,k,x,limit,
+     .     1.0d-10,lobpcg_unset_f,data,lam,res,it,ierr)
+      if(ierr.ne.1.or.it.ne.0) stop 1
+C     A zero correction must fail to expand the initial trial space.
+C     This proves the callback output is used, not merely invoked.
+      call lis_vector_set_all(1.0d0,x(1),ierr)
+      call check_native_precon_f(ierr)
+      call lis_gesolve_lobpcg_with_precon(a,b,k,x,limit,
+     .     1.0d-10,lobpcg_zero_f,data,lam,res,it,ierr)
+      if(ierr.ne.2.or.it.ne.0) stop 1
+      write(*,'(a,i0)') 'FORTRAN LOBPCG CALLBACK INT',
+     .     bit_size(it)
       do j=1,2
          call lis_vector_destroy(x(j),ierr)
          call check_native_precon_f(ierr)
@@ -677,7 +693,7 @@ C     Nontrivial start: test synchronous callback and error propagation.
       implicit none
       LIS_INTEGER iter,mode,data(2),ierr
       LIS_VECTOR r,w
-      if(iter.lt.0.or.mode.ne.0)then
+      if(iter.ne.data(1).or.mode.ne.0)then
          ierr=1
          return
       endif
@@ -689,10 +705,27 @@ C     Nontrivial start: test synchronous callback and error propagation.
       call lis_vector_copy(r,w,ierr)
       end
 
+      subroutine lobpcg_unset_f(iter,mode,r,w,data,ierr)
+      implicit none
+      LIS_INTEGER iter,mode,data(*),ierr,rc
+      LIS_VECTOR r,w
+      call lis_vector_copy(r,w,rc)
+      call check_native_precon_f(rc)
+C     Deliberately do not assign ierr.
+      end
+
+      subroutine lobpcg_zero_f(iter,mode,r,w,data,ierr)
+      implicit none
+      LIS_INTEGER iter,mode,data(*),ierr
+      LIS_VECTOR r,w
+      call lis_vector_set_all(0.0d0,w,ierr)
+      end
+
       subroutine test_singularity_f(comm)
       implicit none
       LIS_INTEGER comm,ierr,n,capacity,labels(3),flags(3)
-      LIS_INTEGER sizes(3),classes(3),counts(10)
+      LIS_INTEGER sizes(3),classes(3)
+      LIS_INTEGER counts(LIS_SINGULAR_REPORT_COUNTS_V1)
       LIS_MATRIX a
       LIS_REAL defects(3),scale
       n=3
@@ -725,7 +758,9 @@ C     Nontrivial start: test synchronous callback and error propagation.
      .     1.0d-12,1.0d-7,1.0d-10,capacity,labels,flags,
      .     sizes,defects,classes,counts,scale,ierr)
       if(ierr.ne.1.or.any(labels.ne.-9).or.any(flags.ne.-9)
-     .   .or.any(counts.ne.-9).or.scale.ne.-9.0d0) stop 1
+     .   .or.any(counts.ne.-9).or.scale.ne.-9.0d0
+     .   .or.any(sizes.ne.-9).or.any(classes.ne.-9)
+     .   .or.any(defects.ne.-9.0d0)) stop 1
       capacity=3
       call lis_matrix_diagnose_singularity_v1(a,0.0d0,
      .     1.0d-12,1.0d-7,1.0d-10,capacity,labels,flags,
@@ -749,6 +784,12 @@ C     Invalid tolerance must leave the preceding successful report intact.
      .     -1.0d0,1.0d-7,1.0d-10,capacity,labels,flags,
      .     sizes,defects,classes,counts,scale,ierr)
       if(ierr.ne.1.or.counts(2).ne.2.or.scale.ne.2.0d0) stop 1
+      if(any(labels.ne.(/0,0,1/)).or.sizes(1).ne.2.or.
+     .   sizes(2).ne.1.or.sizes(3).ne.-9.or.
+     .   any(classes(1:2).ne.LIS_SINGULAR_INDICATOR_EXACT)
+     .   .or.any(defects(1:2).ne.0.0d0)) stop 1
+      write(*,'(a,i0)') 'FORTRAN SINGULARITY INT',
+     .     bit_size(capacity)
       call lis_matrix_destroy(a,ierr)
       call check_native_precon_f(ierr)
       write(*,*) 'FORTRAN SINGULARITY PASS'

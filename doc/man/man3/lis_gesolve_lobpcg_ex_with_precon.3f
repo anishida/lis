@@ -8,8 +8,12 @@ LIS_MATRIX A, B; LIS_VECTOR x(nmodes); LIS_INTEGER nmodes, maxiter, iterations, 
 .PP
 external precon; LIS_INTEGER user_data(*).
 .SH DESCRIPTION
-Computes approximations to the lowest algebraic modes of the symmetric pencil A*x=lambda*B*x, with SPD B. Real-double non-MPI assembled, unscaled, unsplit CSR only. Supply 1 to 8 distinct, initialized vectors with full-rank initial span; adequate overlap with the wanted eigenspace is the caller's responsibility. maxiter counts improvement steps (zero permits the initial Ritz solve). tol must be finite and positive. physical_tol must be finite and nonnegative; zero disables the additional action-relative residual gate.
-The callback is a synchronous Fortran subroutine precon(iteration, mode, r, w, user_data, ierr); indices are zero-based, r and w are borrowed LIS_VECTOR handles, all integer arguments use LIS_INTEGER. Write w without changing r or handle ownership. Nonzero callback ierr is propagated. No global callback context.
+See
+.BR lis_gesolve_lobpcg (3)
+for matrix restrictions, initialization, convergence and iteration semantics.
+nmodes must be between 1 and LIS_LOBPCG_MAX_MODES (8).
+physical_tol must be finite and nonnegative; zero disables the additional action-relative residual gate.
+The callback is a synchronous Fortran subroutine precon(iteration, mode, r, w, user_data, ierr); indices are zero-based, r and w are borrowed LIS_VECTOR handles, all integer arguments use LIS_INTEGER. Write w without changing r or handle ownership. The callback must explicitly assign ierr (zero for success); an unset ierr returns LIS_ERR_ILL_ARG. Nonzero callback ierr is propagated. Pass a one-element dummy integer context array if unused. No global callback context.
 .PP
 The normwise residual is ||Ax-lambda Bx||/( (||A||_inf+|lambda| ||B||_inf)||x||_2 ); zero scale uses absolute residual. physical returns ||Ax-lambda Bx||/(||Ax||+|lambda| ||Bx||), using absolute residual when the denominator is zero. Residual certification is not a proof of global eigenvalue order or a bound on eigenvalue error.
 .SH OUTPUT

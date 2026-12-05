@@ -835,6 +835,7 @@ void lis_matrix_unset_f(LIS_MATRIX_F *A, LIS_INT *ierr)
 /* Flatten the C v1 reports into homogeneous Fortran arrays, avoiding
  * dependence on C struct padding or a particular Fortran derived-type ABI.
  * Component labels remain zero-based, exactly as in the C interface. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
 static int lisf_singular_outputs_ok(void *p[],size_t bytes[],int count)
 {
     int i,j;
@@ -849,6 +850,7 @@ static int lisf_singular_outputs_ok(void *p[],size_t bytes[],int count)
     }
     return 1;
 }
+#endif
 
 void lis_matrix_diagnose_singularity_v1_f(LIS_MATRIX_F *A,
     LIS_REAL *graph_drop,LIS_REAL *exact_tol,LIS_REAL *near_tol,
@@ -857,7 +859,14 @@ void lis_matrix_diagnose_singularity_v1_f(LIS_MATRIX_F *A,
     LIS_INT component_class[],LIS_INT counts[],LIS_REAL *operator_scale,
     LIS_INT *ierr)
 {
-    LIS_MATRIX a=(LIS_MATRIX)LIS_V2P(A);
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)A;(void)graph_drop;(void)exact_tol;(void)near_tol;
+    (void)small_tol;(void)capacity;(void)labels;(void)flags;
+    (void)component_size;(void)component_defect;(void)component_class;
+    (void)counts;(void)operator_scale;
+    *ierr=LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX a=A?(LIS_MATRIX)LIS_V2P(A):NULL;
     LIS_MATRIX_SINGULARITY_REPORT_V1 report;
     LIS_MATRIX_COMPONENT_DIAGNOSTIC_V1 *components=NULL;
     LIS_INT n,i;
@@ -865,7 +874,8 @@ void lis_matrix_diagnose_singularity_v1_f(LIS_MATRIX_F *A,
     void *outputs[7]={labels,flags,component_size,component_defect,
                      component_class,counts,operator_scale};
     size_t bytes[7];
-    if(!a || !capacity || *capacity<0 || a->n<0 || *capacity<a->n)
+    if(!a || !graph_drop || !exact_tol || !near_tol || !small_tol ||
+       !capacity || *capacity<0 || a->n<0 || *capacity<a->n)
         {*ierr=LIS_ERR_ILL_ARG;return;}
     n=a->n;
     if((uintmax_t)n>SIZE_MAX/sizeof(*components) ||
@@ -877,15 +887,10 @@ void lis_matrix_diagnose_singularity_v1_f(LIS_MATRIX_F *A,
     bytes[3]=nr;bytes[5]=10*sizeof(LIS_INT);bytes[6]=sizeof(LIS_REAL);
     if(!lisf_singular_outputs_ok(outputs,bytes,7))
         {*ierr=LIS_ERR_ILL_ARG;return;}
-#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
-    *ierr=LIS_ERR_NOT_IMPLEMENTED;
-    (void)graph_drop;(void)exact_tol;(void)near_tol;(void)small_tol;
-    (void)report;(void)components;(void)i;
-#else
     if(sizeof(LIS_SCALAR)!=8){*ierr=LIS_ERR_NOT_IMPLEMENTED;return;}
     if(n){
         components=(LIS_MATRIX_COMPONENT_DIAGNOSTIC_V1*)
-            malloc((size_t)n*sizeof(*components));
+            lis_malloc((size_t)n*sizeof(*components),"Fortran singularity components");
         if(!components){*ierr=LIS_OUT_OF_MEMORY;return;}
     }
     *ierr=lis_matrix_diagnose_singularity_v1(a,*graph_drop,*exact_tol,
@@ -903,7 +908,7 @@ void lis_matrix_diagnose_singularity_v1_f(LIS_MATRIX_F *A,
             component_class[i]=components[i].indicator_class;
         }
     }
-    free(components);
+    lis_free(components);
 #endif
 }
 
