@@ -4,8 +4,8 @@ This proposal extracts the recovered RC32 scalar symbolic factorization,
 exact minimum-degree ordering, direct permuted CSR assembly and numerical
 refresh. It does not import the historical benchmark archive or GLI patches.
 
-Configuration (all new options default to 0; `-ilutp_symbolic` and
-`-ilutp_reuse` accept 0/1, `-ilutp_md` accepts 0/1/2):
+Configuration (all options shown below default to 0; `-ilutp_symbolic`
+accepts 0/1, `-ilutp_md` and `-ilutp_reuse` accept 0/1/2):
 
     -i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0
     -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1
@@ -32,8 +32,8 @@ The new fields are appended to the public solver/preconditioner structs:
 existing field offsets are preserved but sizeof changes. This requires
 ABI review and rebuilding clients, not a claim of binary compatibility.
 
-The grouped 2/3/4/8 kernels, DOT4, RUNS and parallel numerical variants
-remain in the historical RC32 branch and are not included here.
+The grouped 2/3/4/8 kernels, DOT4, RUNS and other historical parallel
+numerical variants remain in the RC32 branch and are not included here.
 No performance claim for the private CCX fixture is made.
 The focused CI compares known solutions, fresh factors and sequence
 solutions, checks state and user-data isolation, and exercises failure
@@ -267,6 +267,62 @@ policy changes, singular refresh cleanup and zero RHS certification.
 This is not a universal performance guarantee; rejected pilot work must
 be included in any benchmark.
 
+
+## Optional cached OpenMP numeric refresh
+
+Use `-ilutp_reuse 2` in place of `-ilutp_reuse 1` to opt in to a
+cached dependency-level schedule during fixed-pattern numeric refresh.
+Mode 0 still disables reuse, and mode 1 retains the original serial
+numeric refresh. The existing configuration snapshot includes the reuse
+mode, so changing it invalidates a sequence factor cache. This change
+adds no public structure fields or new external dependencies.
+
+The strict lower factor pattern defines the dependency graph. Levels are
+constructed lazily on the first parallel refresh and cached in the
+owning preconditioner session. Each worker writes only its own factor
+row and uses a private dense scratch row. Wider levels execute with
+OpenMP worksharing; consecutive narrow levels are processed by one
+worker. Barriers separate dependency groups and synchronize errors.
+An optional schedule or parallel scratch allocation failure before numeric
+work falls back to the serial kernel. Mandatory allocation failures and
+numerical failures still invalidate the factors and use the existing
+recovery path. After a failed row, that worker skips further rows in the
+current group because its scratch may contain partial results. The reported
+error is an observed error from the first failed group, not necessarily
+the first error in serial index order. The schedule is freed with its session.
+
+Supported scope is unchanged: real-double int32 non-MPI CSR, full
+symbolic ILUTP with minimum-degree or guarded native nested dissection
+ordering, with no scaling or compressed factors.
+Without OpenMP, with one configured thread, or with more than 64
+configured threads, mode 2 uses the serial refresh kernel. Initial
+symbolic ordering, initial numeric setup and triangular application
+are unchanged. LIS's initialized thread capacity still applies;
+changes in thread count within that capacity are supported. The parallel scratch payload is bounded by an internal 64 MiB limit:
+reduce the requested team size to fit the budget, or use the serial kernel
+when fewer than two dense scratch rows fit. If no cached level is wide
+enough for worksharing at the selected team size, use the serial kernel
+without allocating a multi-row scratch buffer. The schedule remains cached;
+scratch is released after each refresh. The limit covers parallel scratch
+only, not the serial scratch row, schedule, factors or process RSS. The
+fill cap is not a process memory cap. No universal speedup or scaling
+guarantee is made. The width threshold and dynamic chunk size remain
+implementation heuristics.
+
+The focused symbolic regression compares mode 2 against fresh serial
+reference factors on nonsymmetric and indefinite grids and disconnected
+blocks, verifies repeated refresh, mode changes, thread-count changes
+within the initialized capacity, and recovery after a failed pivot.
+The separate GNU linker fault-injection test
+`test/testilutp_level_alloc.c` discovers the allocation count and injects each failure, checks serial
+fallback and mandatory scratch failure, verifies no repeated schedule
+allocations and no parallel scratch for a narrow path graph. Additional
+mixed block/grid cases compare serial and scheduled refresh L/U/D
+bit for bit over repeated updates, varying thread counts within the
+initialized capacity, and exercise failures in narrow and wide groups.
+CI exercises the OpenMP path with 1, 2, 4 and 8 threads
+and runs the allocation test with 4 threads, including an OpenMP
+ASan/UBSan build. ThreadSanitizer qualification is not claimed.
 
 ## Optional native nested dissection
 
