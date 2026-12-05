@@ -412,7 +412,8 @@ void lis_gesolve_lobpcg_ex_f(LIS_MATRIX_F *A,LIS_MATRIX_F *B,
 
 void lis_gesolve_lobpcg_with_precon_f(LIS_MATRIX_F *A,LIS_MATRIX_F *B,
     LIS_INT *nmodes,LIS_VECTOR_F x[],LIS_INT *maxiter,LIS_REAL *tol,
-    LISF_LOBPCG_PRECON precon,\n    LIS_INT user_data[],LIS_SCALAR eigenvalues[],
+    LISF_LOBPCG_PRECON precon,
+    LIS_INT user_data[],LIS_SCALAR eigenvalues[],
     LIS_REAL residuals[],LIS_INT *iterations,LIS_INT *ierr)
 {
     LISF_LOBPCG_CONTEXT ctx;
@@ -425,7 +426,8 @@ void lis_gesolve_lobpcg_with_precon_f(LIS_MATRIX_F *A,LIS_MATRIX_F *B,
 
 void lis_gesolve_lobpcg_ex_with_precon_f(LIS_MATRIX_F *A,LIS_MATRIX_F *B,
     LIS_INT *nmodes,LIS_VECTOR_F x[],LIS_INT *maxiter,LIS_REAL *tol,
-    LIS_REAL *physical_tol,LISF_LOBPCG_PRECON precon,\n    LIS_INT user_data[],LIS_SCALAR eigenvalues[],
+    LIS_REAL *physical_tol,LISF_LOBPCG_PRECON precon,
+    LIS_INT user_data[],LIS_SCALAR eigenvalues[],
     LIS_REAL residuals[],LIS_REAL physical[],LIS_INT *iterations,LIS_INT *ierr)
 {
     LISF_LOBPCG_CONTEXT ctx;
