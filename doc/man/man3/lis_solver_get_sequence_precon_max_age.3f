@@ -6,7 +6,7 @@ lis_solver_get_sequence_precon_max_age \- get sequence preconditioner maximum ag
 .PP
 LIS_SOLVER solver; LIS_INTEGER max_age, ierr.
 .SH DESCRIPTION
-Returns the configured maximum reuse age.
+Returns the configured maximum reuse age (default 0), not the current factor age. The getter accepts a configured value of zero; ADAPTIVE_ILUTP requires a positive limit at solve time.
 .SH OUTPUT
 ierr is the Lis return code. Zero indicates success.
 .SH SEE ALSO

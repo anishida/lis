@@ -327,6 +327,9 @@ C     integer widths. Adaptive ILUTP solves are int32-only in C.
       subroutine test_sequence_refresh_f(comm)
       implicit none
       LIS_INTEGER comm,ierr,n,i,policy,got,age,step
+C     lisf.h does not currently export the C error-code constants.
+      LIS_INTEGER ERR_ILL_ARG
+      parameter (ERR_ILL_ARG=1)
       LIS_MATRIX a
       LIS_VECTOR b,x,u,r
       LIS_SOLVER s
@@ -336,6 +339,13 @@ C     integer widths. Adaptive ILUTP solves are int32-only in C.
      .   LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN.ne.1.or.
      .   LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC.ne.2.or.
      .   LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP.ne.3) stop 1
+      call lis_solver_get_sequence_precon_refresh_policy(
+     .     s,got,ierr)
+      call check_native_precon_f(ierr)
+      if(got.ne.LIS_SEQUENCE_PRECON_REFRESH_SAFE) stop 1
+      call lis_solver_get_sequence_precon_max_age(s,got,ierr)
+      call check_native_precon_f(ierr)
+      if(got.ne.0) stop 1
       do policy=0,3
          call lis_solver_set_sequence_precon_refresh_policy(
      .        s,policy,ierr)
@@ -348,7 +358,7 @@ C     integer widths. Adaptive ILUTP solves are int32-only in C.
       policy=4
       call lis_solver_set_sequence_precon_refresh_policy(
      .     s,policy,ierr)
-      if(ierr.ne.1) stop 1
+      if(ierr.ne.ERR_ILL_ARG) stop 1
       call lis_solver_get_sequence_precon_refresh_policy(
      .     s,got,ierr)
       call check_native_precon_f(ierr)
@@ -362,7 +372,7 @@ C     integer widths. Adaptive ILUTP solves are int32-only in C.
       if(got.ne.age) stop 1
       age=-1
       call lis_solver_set_sequence_precon_max_age(s,age,ierr)
-      if(ierr.ne.1) stop 1
+      if(ierr.ne.ERR_ILL_ARG) stop 1
       call lis_solver_get_sequence_precon_max_age(s,got,ierr)
       call check_native_precon_f(ierr)
       if(got.ne.1) stop 1
@@ -427,6 +437,12 @@ C     integer widths. Adaptive ILUTP solves are int32-only in C.
             call lis_solver_get_sequence_precon_age(s,age,ierr)
             call check_native_precon_f(ierr)
             if(age.ne.mod(step,2)) stop 1
+C           Reapplying the same limit must preserve the current age.
+            call lis_solver_set_sequence_precon_max_age(s,1,ierr)
+            call check_native_precon_f(ierr)
+            call lis_solver_get_sequence_precon_age(s,got,ierr)
+            call check_native_precon_f(ierr)
+            if(got.ne.age) stop 1
          enddo
          call lis_solver_destroy(s,ierr)
          call check_native_precon_f(ierr)

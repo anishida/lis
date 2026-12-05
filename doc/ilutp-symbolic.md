@@ -332,3 +332,10 @@ Use the Fortran subroutines `lis_solver_set_sequence_precon_refresh_policy`,
 `lis_solver_set_sequence_precon_max_age` and
 `lis_solver_get_sequence_precon_max_age` with integer arguments and a
 final `ierr`. The C implementation and its restrictions are unchanged.
+
+A newly created solver uses SAFE (0) and maximum age 0. The setter
+accepts a nonnegative maximum age, but ADAPTIVE_ILUTP requires a
+strictly positive limit when solving. Reapplying the maximum age
+while ADAPTIVE_ILUTP is selected preserves the current factor age;
+it does not grant stale factors a new reuse budget. The maximum-age
+getter returns the configured limit, not the current factor age.

@@ -8,7 +8,9 @@ LIS_SOLVER solver; LIS_INTEGER policy, ierr.
 .SH DESCRIPTION
 Returns the configured refresh policy.
 .PP
-Policies: LIS_SEQUENCE_PRECON_REFRESH_SAFE (0), FROZEN_PATTERN (1), JACOBI_NUMERIC (2), and ADAPTIVE_ILUTP (3), all with the LIS_SEQUENCE_PRECON_REFRESH_ prefix. ADAPTIVE_ILUTP is opt-in and requires AUTO, FGMRES, unscaled real-double int32 non-MPI CSR, full symbolic MD ILUTP with FP64 factors and numeric reuse, positive maximum age and finite positive tolerance. Other restrictions are enforced by the sequence solver.
+The default policy is SAFE (0). See
+.BR lis_solver_set_sequence_precon_refresh_policy (3)
+for policy values and solve-time restrictions.
 .SH OUTPUT
 ierr is the Lis return code. Zero indicates success.
 .SH SEE ALSO

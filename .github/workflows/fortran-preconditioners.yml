@@ -1,8 +1,6 @@
 name: Native Fortran preconditioner interfaces
 
 on:
-  push:
-    branches: [fea/fortran-sequence-refresh-policies]
   pull_request:
     branches:
       - develop

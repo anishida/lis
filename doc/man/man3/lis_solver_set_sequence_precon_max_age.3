@@ -6,7 +6,7 @@ lis_solver_set_sequence_precon_max_age \- set sequence preconditioner maximum ag
 .PP
 \fBLIS_INT lis_solver_set_sequence_precon_max_age\fR(LIS_SOLVER solver, LIS_INT max_age);
 .SH DESCRIPTION
-Sets a nonnegative maximum reuse age. ADAPTIVE_ILUTP requires a positive value at solve time. Reapplying the limit does not reset the age under ADAPTIVE_ILUTP.
+Sets a nonnegative maximum reuse age (default 0). ADAPTIVE_ILUTP requires a positive value at solve time. Reapplying the limit does not reset the age under ADAPTIVE_ILUTP.
 .SH RETURN VALUE
 Returns a Lis error code. Zero indicates success.
 .SH SEE ALSO
