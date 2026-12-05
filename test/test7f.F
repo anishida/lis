@@ -68,6 +68,8 @@ C   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #if !defined(USE_MPI) && !defined(COMPLEX) && !defined(LONG__DOUBLE)
       call test_native_precon_f(comm)
       call test_native_block_f(comm)
+      call test_lobpcg_f(comm)
+      call test_singularity_f(comm)
 #endif
       call lis_finalize(ierr)
 
@@ -562,5 +564,193 @@ C     Change upper diagonal to exercise a nonsymmetric system.
       if(ierr.ne.0) return
       scale=1.0d0/(2.0d0+0.25d0*mod(direction,3))
       call lis_vector_scale(scale,z,ierr)
+      end
+#endif
+
+#if !defined(USE_MPI) && !defined(COMPLEX) && !defined(LONG__DOUBLE)
+      subroutine test_lobpcg_f(comm)
+      implicit none
+      LIS_INTEGER comm,ierr,n,i,j,k,it,data(2),limit
+      LIS_MATRIX a,b
+      LIS_VECTOR x(2),r,y
+      LIS_REAL lam(2),res(2),phys(2),rn
+      external lobpcg_precon_f
+      n=4
+      k=2
+      limit=100
+      call lis_matrix_create(comm,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_create(comm,b,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_size(a,0,n,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_size(b,0,n,ierr)
+      call check_native_precon_f(ierr)
+      do i=1,n
+         call lis_matrix_set_value(LIS_INS_VALUE,i,i,
+     .        2.0d0*i,a,ierr)
+         call check_native_precon_f(ierr)
+         call lis_matrix_set_value(LIS_INS_VALUE,i,i,
+     .        2.0d0,b,ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      call lis_matrix_set_type(a,LIS_MATRIX_CSR,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_type(b,LIS_MATRIX_CSR,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_assemble(a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_assemble(b,ierr)
+      call check_native_precon_f(ierr)
+      do j=1,2
+         call lis_vector_duplicate(a,x(j),ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      call lis_vector_duplicate(a,r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_duplicate(a,y,ierr)
+      call check_native_precon_f(ierr)
+C     Exact independent starting modes, zero improvement budget.
+      do j=1,2
+         call lis_vector_set_all(0.0d0,x(j),ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_set_value(LIS_INS_VALUE,j,1.0d0,x(j),ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      call lis_gesolve_lobpcg(a,b,k,x,0,1.0d-10,lam,res,it,ierr)
+      call check_native_precon_f(ierr)
+      if(it.ne.0.or.abs(lam(1)-1.0d0).gt.1.0d-10.or.
+     .   abs(lam(2)-2.0d0).gt.1.0d-10) stop 1
+      call lis_gesolve_lobpcg_ex(a,b,k,x,0,1.0d-10,1.0d-10,
+     .     lam,res,phys,it,ierr)
+      call check_native_precon_f(ierr)
+      do j=1,2
+         call lis_matvec(a,x(j),r,ierr)
+         call check_native_precon_f(ierr)
+         call lis_matvec(b,x(j),y,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_axpy(-lam(j),y,r,ierr)
+         call check_native_precon_f(ierr)
+         call lis_vector_nrm2(r,rn,ierr)
+         call check_native_precon_f(ierr)
+         if(.not.(rn.le.1.0d-10.and.res(j).le.1.0d-10.and.
+     .      phys(j).le.1.0d-10)) stop 1
+      enddo
+      k=LIS_LOBPCG_MAX_MODES+1
+      call lis_gesolve_lobpcg(a,b,k,x,limit,1.0d-10,
+     .     lam,res,it,ierr)
+      if(ierr.ne.1) stop 1
+C     Nontrivial start: test synchronous callback and error propagation.
+      k=1
+      data(1)=0
+      data(2)=0
+      call lis_vector_set_all(1.0d0,x(1),ierr)
+      call check_native_precon_f(ierr)
+      call lis_gesolve_lobpcg_ex_with_precon(a,b,k,x,limit,
+     .     1.0d-10,1.0d-9,lobpcg_precon_f,data,lam,res,phys,it,ierr)
+      call check_native_precon_f(ierr)
+      if(data(1).lt.1.or.abs(lam(1)-1.0d0).gt.1.0d-8.or.
+     .   phys(1).gt.1.0d-9) stop 1
+      data(1)=0
+      data(2)=6
+      call lis_vector_set_all(1.0d0,x(1),ierr)
+      call check_native_precon_f(ierr)
+      call lis_gesolve_lobpcg_with_precon(a,b,k,x,limit,
+     .     1.0d-10,lobpcg_precon_f,data,lam,res,it,ierr)
+      if(ierr.ne.6.or.data(1).ne.1) stop 1
+      do j=1,2
+         call lis_vector_destroy(x(j),ierr)
+         call check_native_precon_f(ierr)
+      enddo
+      call lis_vector_destroy(r,ierr)
+      call check_native_precon_f(ierr)
+      call lis_vector_destroy(y,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_destroy(a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_destroy(b,ierr)
+      call check_native_precon_f(ierr)
+      write(*,*) 'FORTRAN LOBPCG PASS'
+      end
+
+      subroutine lobpcg_precon_f(iter,mode,r,w,data,ierr)
+      implicit none
+      LIS_INTEGER iter,mode,data(2),ierr
+      LIS_VECTOR r,w
+      if(iter.lt.0.or.mode.ne.0)then
+         ierr=1
+         return
+      endif
+      data(1)=data(1)+1
+      if(data(2).ne.0)then
+         ierr=data(2)
+         return
+      endif
+      call lis_vector_copy(r,w,ierr)
+      end
+
+      subroutine test_singularity_f(comm)
+      implicit none
+      LIS_INTEGER comm,ierr,n,capacity,labels(3),flags(3)
+      LIS_INTEGER sizes(3),classes(3),counts(10)
+      LIS_MATRIX a
+      LIS_REAL defects(3),scale
+      n=3
+      capacity=3
+      call lis_matrix_create(comm,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_size(a,0,n,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_value(LIS_INS_VALUE,1,1,1.0d0,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_value(LIS_INS_VALUE,1,2,-1.0d0,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_value(LIS_INS_VALUE,2,1,-1.0d0,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_value(LIS_INS_VALUE,2,2,1.0d0,a,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_set_type(a,LIS_MATRIX_CSR,ierr)
+      call check_native_precon_f(ierr)
+      call lis_matrix_assemble(a,ierr)
+      call check_native_precon_f(ierr)
+      labels=-9
+      flags=-9
+      sizes=-9
+      classes=-9
+      counts=-9
+      defects=-9.0d0
+      scale=-9.0d0
+      capacity=2
+      call lis_matrix_diagnose_singularity_v1(a,0.0d0,
+     .     1.0d-12,1.0d-7,1.0d-10,capacity,labels,flags,
+     .     sizes,defects,classes,counts,scale,ierr)
+      if(ierr.ne.1.or.any(labels.ne.-9).or.any(flags.ne.-9)
+     .   .or.any(counts.ne.-9).or.scale.ne.-9.0d0) stop 1
+      capacity=3
+      call lis_matrix_diagnose_singularity_v1(a,0.0d0,
+     .     1.0d-12,1.0d-7,1.0d-10,capacity,labels,flags,
+     .     sizes,defects,classes,counts,scale,ierr)
+      call check_native_precon_f(ierr)
+      if(counts(1).ne.3.or.counts(2).ne.2.or.
+     .   any(counts(3:6).ne.1).or.any(counts(7:8).ne.0).or.
+     .   counts(9).ne.2.or.counts(10).ne.0) stop 1
+      if(labels(1).ne.0.or.labels(2).ne.0.or.labels(3).ne.1)
+     .   stop 1
+      if(flags(1).ne.0.or.flags(2).ne.0.or.flags(3).ne.
+     .   LIS_SINGULAR_ZERO_ROW+LIS_SINGULAR_ZERO_COLUMN+
+     .   LIS_SINGULAR_MISSING_DIAG+LIS_SINGULAR_ZERO_DIAG) stop 1
+      if(sizes(1).ne.2.or.sizes(2).ne.1.or.sizes(3).ne.-9)
+     .   stop 1
+      if(any(classes(1:2).ne.LIS_SINGULAR_INDICATOR_EXACT).or.
+     .   classes(3).ne.-9.or.any(defects(1:2).ne.0.0d0).or.
+     .   defects(3).ne.-9.0d0.or.scale.ne.2.0d0) stop 1
+C     Invalid tolerance must leave the preceding successful report intact.
+      call lis_matrix_diagnose_singularity_v1(a,0.0d0,
+     .     -1.0d0,1.0d-7,1.0d-10,capacity,labels,flags,
+     .     sizes,defects,classes,counts,scale,ierr)
+      if(ierr.ne.1.or.counts(2).ne.2.or.scale.ne.2.0d0) stop 1
+      call lis_matrix_destroy(a,ierr)
+      call check_native_precon_f(ierr)
+      write(*,*) 'FORTRAN SINGULARITY PASS'
       end
 #endif

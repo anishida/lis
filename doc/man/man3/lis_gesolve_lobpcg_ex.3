@@ -1,0 +1,17 @@
+.TH lis_gesolve_lobpcg_ex 3 "Lis Library Functions"
+.SH NAME
+lis_gesolve_lobpcg_ex \- generalized locally optimal block preconditioned conjugate gradient
+.SH SYNOPSIS
+#include <lis.h>
+.PP
+\fBLIS_INT lis_gesolve_lobpcg_ex\fR(LIS_MATRIX A, LIS_MATRIX B, LIS_INT nmodes, LIS_VECTOR x[], LIS_INT maxiter, LIS_REAL tol, LIS_REAL physical_tol, LIS_LOBPCG_PRECON precon, void *user_data, LIS_SCALAR eigenvalues[], LIS_REAL residuals[], LIS_REAL physical[], LIS_INT *iterations);
+.SH DESCRIPTION
+Computes approximations to the lowest algebraic modes of the symmetric pencil A*x=lambda*B*x, with SPD B. Real-double non-MPI assembled, unscaled, unsplit CSR only. Supply 1 to 8 distinct, initialized vectors with full-rank initial span; adequate overlap with the wanted eigenspace is the caller's responsibility. maxiter counts improvement steps (zero permits the initial Ritz solve). tol must be finite and positive. physical_tol must be finite and nonnegative; zero disables the additional action-relative residual gate.
+NULL precon selects identity. The callback receives iteration and mode indices (zero-based), borrowed residual and correction vectors, and caller data; callback errors propagate unchanged.
+.PP
+The normwise residual is ||Ax-lambda Bx||/( (||A||_inf+|lambda| ||B||_inf)||x||_2 ); zero scale uses absolute residual. physical returns ||Ax-lambda Bx||/(||Ax||+|lambda| ||Bx||), using absolute residual when the denominator is zero. Residual certification is not a proof of global eigenvalue order or a bound on eigenvalue error.
+.SH RETURN VALUE
+LIS_SUCCESS on certified convergence, LIS_MAXITER when the improvement budget is exhausted, or a Lis error code. Results may be partial on failure. Arrays must be disjoint.
+.SH SEE ALSO
+.BR lis_gesolve (3),
+.BR lis_gesolve_lobpcg_ex (3f)

@@ -1,0 +1,15 @@
+.TH lis_matrix_diagnose_singularity_v1 3f "Lis Library Functions"
+.SH NAME
+lis_matrix_diagnose_singularity_v1 \- read-only sparse matrix singularity diagnostics
+.SH SYNOPSIS
+\fBsubroutine lis_matrix_diagnose_singularity_v1\fR(A, graph_drop, exact_tol, near_tol, small_tol, capacity, labels, flags, component_size, component_defect, component_class, counts, operator_scale, ierr)
+.PP
+LIS_MATRIX A; LIS_INTEGER capacity, labels(capacity), flags(capacity), component_size(capacity), component_class(capacity), counts(10), ierr; LIS_REAL graph_drop, exact_tol, near_tol, small_tol, component_defect(capacity), operator_scale.
+.SH DESCRIPTION
+Reports algebraically zero rows/columns, missing, zero and small diagonals, small rows and weak-component constant indicator defects. Duplicate entries are summed. graph_drop is an absolute graph threshold; exact_tol, near_tol and small_tol are finite nonnegative relative tolerances, near_tol >= exact_tol, small_tol < 1. The defect is ||A 1_C||/(sqrt(|C|)||A||_inf), with the full operator including dropped couplings; a zero operator has zero defects. EXACT means within tolerance, not a rank certificate. Zero rows or columns imply singularity for a nonempty square operator, but a zero diagonal alone does not. This does not certify rank, nullity or conditioning. Real-double non-MPI assembled, unscaled, unsplit CSR only. The operator is unchanged.
+.SH OUTPUT
+capacity must be at least the local matrix dimension (equal to the global dimension for supported inputs). All outputs must be disjoint. Labels are zero-based as in C (use labels(i)+1 to index component arrays). Only the first counts(2) entries of each component array are written. Flags and indicator classes use LIS_SINGULAR_* constants from lisf.h.
+.PP
+counts contains, in Fortran order: n, component_count, zero_rows, zero_columns, missing_diagonals, zero_diagonals, small_rows, small_diagonals, exact_indicators, near_indicators. operator_scale is the algebraic infinity norm. Outputs are committed only on success; ierr is zero on success or a Lis error code.
+.SH SEE ALSO
+.BR lis_matrix_diagnose_singularity_v1 (3)

@@ -1,0 +1,20 @@
+.TH lis_gesolve_lobpcg_with_precon 3f "Lis Library Functions"
+.SH NAME
+lis_gesolve_lobpcg_with_precon \- generalized locally optimal block preconditioned conjugate gradient
+.SH SYNOPSIS
+\fBsubroutine lis_gesolve_lobpcg_with_precon\fR(A, B, nmodes, x, maxiter, tol, precon, user_data, eigenvalues, residuals, iterations, ierr)
+.PP
+LIS_MATRIX A, B; LIS_VECTOR x(nmodes); LIS_INTEGER nmodes, maxiter, iterations, ierr; LIS_REAL tol, residuals(nmodes); LIS_SCALAR eigenvalues(nmodes).
+.PP
+external precon; LIS_INTEGER user_data(*).
+.SH DESCRIPTION
+Computes approximations to the lowest algebraic modes of the symmetric pencil A*x=lambda*B*x, with SPD B. Real-double non-MPI assembled, unscaled, unsplit CSR only. Supply 1 to 8 distinct, initialized vectors with full-rank initial span; adequate overlap with the wanted eigenspace is the caller's responsibility. maxiter counts improvement steps (zero permits the initial Ritz solve). tol must be finite and positive. The normwise residual is the convergence criterion.
+The callback is a synchronous Fortran subroutine precon(iteration, mode, r, w, user_data, ierr); indices are zero-based, r and w are borrowed LIS_VECTOR handles, all integer arguments use LIS_INTEGER. Write w without changing r or handle ownership. Nonzero callback ierr is propagated. No global callback context.
+.PP
+The normwise residual is ||Ax-lambda Bx||/( (||A||_inf+|lambda| ||B||_inf)||x||_2 ); zero scale uses absolute residual.  Residual certification is not a proof of global eigenvalue order or a bound on eigenvalue error.
+.SH OUTPUT
+Caller owns all vectors and disjoint result arrays. Outputs can be partial on failure. ierr is zero on certified success; otherwise check the Lis return code.
+.SH SEE ALSO
+.BR lis_gesolve_lobpcg (3),
+.BR lis_gesolve_lobpcg_ex (3),
+.BR lis_gesolve (3f)

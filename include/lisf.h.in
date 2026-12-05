@@ -174,6 +174,18 @@
 
 #define lis_matrix_get_nnz lis_matrix_get_nnz_f
 #define LIS_MATRIX_GET_NNZ lis_matrix_get_nnz_f
+#define LIS_SINGULAR_ZERO_ROW 1
+#define LIS_SINGULAR_ZERO_COLUMN 2
+#define LIS_SINGULAR_MISSING_DIAG 4
+#define LIS_SINGULAR_ZERO_DIAG 8
+#define LIS_SINGULAR_SMALL_ROW 16
+#define LIS_SINGULAR_SMALL_DIAG 32
+#define LIS_SINGULAR_INDICATOR_OTHER 0
+#define LIS_SINGULAR_INDICATOR_EXACT 1
+#define LIS_SINGULAR_INDICATOR_NEAR 2
+#define LIS_SINGULAR_REPORT_COUNTS_V1 10
+#define lis_matrix_diagnose_singularity_v1 lis_matrix_diagnose_singularity_v1_f
+#define LIS_MATRIX_DIAGNOSE_SINGULARITY_V1 lis_matrix_diagnose_singularity_v1_f
 
 #define lis_matrix_set_value lis_matrix_set_value_f
 #define LIS_MATRIX_SET_VALUE lis_matrix_set_value_f
@@ -526,6 +538,15 @@
 
 #define lis_gesolve lis_gesolve_f
 #define LIS_GESOLVE lis_gesolve_f
+#define LIS_LOBPCG_MAX_MODES 8
+#define lis_gesolve_lobpcg lis_gesolve_lobpcg_f
+#define LIS_GESOLVE_LOBPCG lis_gesolve_lobpcg_f
+#define lis_gesolve_lobpcg_ex lis_gesolve_lobpcg_ex_f
+#define LIS_GESOLVE_LOBPCG_EX lis_gesolve_lobpcg_ex_f
+#define lis_gesolve_lobpcg_with_precon lis_gesolve_lobpcg_with_precon_f
+#define LIS_GESOLVE_LOBPCG_WITH_PRECON lis_gesolve_lobpcg_with_precon_f
+#define lis_gesolve_lobpcg_ex_with_precon lis_gesolve_lobpcg_ex_with_precon_f
+#define LIS_GESOLVE_LOBPCG_EX_WITH_PRECON lis_gesolve_lobpcg_ex_with_precon_f
 
 #define lis_esolver_set_option lis_esolver_set_option_f
 #define LIS_ESOLVER_SET_OPTION lis_esolver_set_option_f
