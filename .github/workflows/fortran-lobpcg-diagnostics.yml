@@ -1,0 +1,107 @@
+name: Fortran LOBPCG and singularity diagnostics
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - 'fea/upstream-develop-*'
+    paths:
+      - 'include/lis.h'
+      - 'include/lis_matrix_graph.h'
+      - 'src/esolver/**'
+      - 'include/lisf.h.in'
+      - 'include/lis_fortran.h'
+      - 'src/fortran/**'
+      - 'src/solver/**'
+      - 'src/precon/**'
+      - 'src/matrix/**'
+      - 'test/test7f.F'
+      - 'test/test.sh'
+      - '.github/workflows/fortran-lobpcg-diagnostics.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-fortran:
+    name: Fortran preconditioners (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: int32
+            options: ''
+          - mode: int64
+            options: '--enable-longlong'
+    env:
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gfortran libtool libtool-bin
+      - name: Configure Fortran interface from tracked build files
+        env:
+          CONFIGURE_OPTIONS: ${{ matrix.options }}
+        run: |
+          ./configure --enable-test --enable-fortran --disable-f90 \
+            --disable-saamg --disable-mpi --disable-omp $CONFIGURE_OPTIONS
+      - name: Build
+        run: make -j2
+      - name: Check generated Fortran preconditioner constants
+        run: |
+          grep -Eq '^#define LIS_PRECON_TYPE_KKT 14$' include/lisf.h
+          grep -Eq '^#define LIS_PRECON_TYPE_LEN 15$' include/lisf.h
+          grep -Eq '^#define LIS_PRECON_TYPE_USERDEF LIS_PRECON_TYPE_LEN$' include/lisf.h
+      - name: Check C and Fortran constant parity
+        run: |
+          python3 - <<'PY'
+          import pathlib,re
+          def constants(path):
+              return dict(re.findall(r'^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(0x[0-9a-fA-F]+|[0-9]+)[ \t]*$',pathlib.Path(path).read_text(),re.M))
+          c=constants('include/lis_matrix_graph.h')
+          c.update(constants('include/lis.h'))
+          f=constants('include/lisf.h')
+          names=[n for n in c if n.startswith('LIS_SINGULAR_') or n=='LIS_LOBPCG_MAX_MODES']
+          assert len(names)==10,names
+          for n in names:
+              assert int(c[n],0)==int(f[n],0),(n,c[n],f.get(n))
+          assert int(f['LIS_SINGULAR_REPORT_COUNTS_V1'],0)==10
+          PY
+      - name: Exercise native preconditioners and block solvers
+        run: |
+          set -euo pipefail
+          ./test/test7f | tee fortran-preconditioners.log
+          grep -F 'FORTRAN ILUTP FP32 PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN KKT PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN BALANCED PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN ADAPTIVE MFAMG PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN BLOCK CG PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN BLOCK FGMRES PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN BLOCK FGMRES CALLBACK PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN LOBPCG PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN SINGULARITY PASS' fortran-preconditioners.log
+          if [[ "${{ matrix.mode }}" == int64 ]]; then width=64; else width=32; fi
+          grep -Fx "FORTRAN LOBPCG CALLBACK INT$width" fortran-preconditioners.log
+          grep -Fx "FORTRAN SINGULARITY INT$width" fortran-preconditioners.log
+      - name: Native C regressions
+        run: |
+          ./test/testprojectedeigen
+          ./test/testmatrixgraph
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fortran-preconditioners-${{ matrix.mode }}
+          path: |
+            config.log
+            fortran-preconditioners.log
+          if-no-files-found: ignore

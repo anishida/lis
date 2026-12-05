@@ -77,3 +77,20 @@ physical matvecs, including duplicate cancellation, graph-dropped
 couplings, nonzero tiny diagonals, nonsymmetric zero rows/columns,
 a numeric update to the zero operator, nonfinite input and
 allocation failure cleanup.
+
+## Fortran interface
+
+The `lis_matrix_diagnose_singularity_v1` Fortran binding uses
+homogeneous arrays rather than C structures. Pass explicit capacity
+at least n, then labels, flags, component_size, component_defect,
+component_class, counts(10), operator_scale and ierr after the four
+tolerances. Counts follow the C report integer fields in declaration
+order. Labels remain zero-based; add one for Fortran array indexing.
+Only the first counts(2) component entries are written. Use the
+LIS_SINGULAR_* constants in lisf.h. Outputs are disjoint and committed
+only on success. See the .3f manual for the complete signature.
+
+Both INT32 and INT64 index builds are supported. The adapter uses the
+LIS allocator for its temporary component records. Output array capacity
+must be provided by the caller; the legacy Fortran interface cannot
+infer actual array extents. All four scalar tolerances are required.

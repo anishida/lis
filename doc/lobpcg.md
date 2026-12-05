@@ -105,3 +105,21 @@ including a shifted zero mode. It checks three lowest modes,
 independent residuals, B-orthogonality, correction callback and
 error propagation, zero iteration budget, duplicate vectors,
 negative mass, rank deficiency and allocation failure cleanup.
+
+## Fortran interface
+
+The generated `lisf.h` provides `LIS_LOBPCG_MAX_MODES` and
+`lis_gesolve_lobpcg` / `lis_gesolve_lobpcg_ex` subroutines.
+The ordinary bindings use identity correction. The optional
+`lis_gesolve_lobpcg_with_precon` and `lis_gesolve_lobpcg_ex_with_precon`
+accept a Fortran subroutine (iteration, mode, residual, correction,
+user_data, ierr). Both indices remain zero-based, integer context
+is caller-owned and all arguments are by reference. The adapter is
+local to the synchronous solve. See the .3f manual pages for signatures.
+
+Both INT32 and INT64 index builds are supported by the native real-double
+non-MPI APIs. Vector handles use LIS_VECTOR, not LIS_INTEGER. The callback
+must assign ierr explicitly (zero for success); an unset ierr is treated
+as LIS_ERR_ILL_ARG. If context is unused, pass a one-element dummy
+LIS_INTEGER array. A null context passed by a compatible C caller uses
+a local dummy element. Never retain the borrowed handles after return.
