@@ -6081,9 +6081,9 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	{
 		LIS_INT enabled;
 		if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1") &&
-		   (strcmp(arg1,"-ilutp_reuse") || strcmp(arg2,"2"))))
+		   ((strcmp(arg1,"-ilutp_reuse") && strcmp(arg1,"-ilutp_md")) || strcmp(arg2,"2"))))
 		{
-			LIS_SETERR(LIS_ERR_ILL_ARG,"symbolic ILUTP options expect 0 or 1 (reuse also accepts 2)");
+			LIS_SETERR(LIS_ERR_ILL_ARG,"symbolic ILUTP options expect 0 or 1 (md and reuse also accept 2)");
 			return LIS_ERR_ILL_ARG;
 		}
 		enabled=arg2[0]-'0';

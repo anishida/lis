@@ -463,6 +463,8 @@ LIS_INT lis_precon_update_ilut_frozen(
  */
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX)
 #include "lis_ilut_min_degree.inc"
+#include "lis_ilut_nested_dissection.inc"
+#include "lis_ilut_order_select.inc"
 #include "lis_ilutp_refactor.inc"
 #else
 LIS_INT lis_ilutp_refresh_attached(LIS_SOLVER s,LIS_PRECON p) { (void)s;(void)p;return LIS_ERR_NOT_IMPLEMENTED; }
@@ -533,7 +535,8 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
         if(limit<(uint64_t)n*4)limit=(uint64_t)n*4;
         if(!solver->ilutp_enabled || !solver->ilutp_full || solver->ilutp_threshold!=0.0 || solver->ilut_rcm || solver->ilutp_full_limit<0 || !solver->ilutp_symbolic) {err=LIS_ERR_NOT_IMPLEMENTED;goto cleanup;}
         if(solver->ilutp_full_limit)limit=(uint64_t)solver->ilutp_full_limit;
-        err=lis_ilut_min_degree(A,perm,limit);if(err)goto cleanup;
+        err=md==2?lis_ilut_nd_select(A,perm,limit):lis_ilut_min_degree(A,perm,limit);
+        if(err)goto cleanup;
     } else if(solver->ilut_rcm)
     {
         degree=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"ILUT RCM degrees");

@@ -1,0 +1,15 @@
+.TH lis_solver_set_sequence_precon_max_age 3f "Lis Library Functions"
+.SH NAME
+lis_solver_set_sequence_precon_max_age \- set sequence preconditioner maximum age
+.SH SYNOPSIS
+\fBsubroutine lis_solver_set_sequence_precon_max_age\fR(solver, max_age, ierr)
+.PP
+LIS_SOLVER solver; LIS_INTEGER max_age, ierr.
+.SH DESCRIPTION
+Sets a nonnegative maximum reuse age (default 0). ADAPTIVE_ILUTP requires a positive value at solve time. Reapplying the limit does not reset the age under ADAPTIVE_ILUTP.
+.SH OUTPUT
+ierr is the Lis return code. Zero indicates success.
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solve_sequence (3f),
+.BR lis_solver_get_sequence_precon_age (3f)

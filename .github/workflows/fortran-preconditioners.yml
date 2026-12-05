@@ -67,6 +67,7 @@ jobs:
           grep -F 'FORTRAN KKT PASS' fortran-preconditioners.log
           grep -F 'FORTRAN BALANCED PASS' fortran-preconditioners.log
           grep -F 'FORTRAN ADAPTIVE MFAMG PASS' fortran-preconditioners.log
+          grep -F 'FORTRAN SEQUENCE REFRESH PASS' fortran-preconditioners.log
           grep -F 'FORTRAN BLOCK CG PASS' fortran-preconditioners.log
           grep -F 'FORTRAN BLOCK FGMRES PASS' fortran-preconditioners.log
           grep -F 'FORTRAN BLOCK FGMRES CALLBACK PASS' fortran-preconditioners.log

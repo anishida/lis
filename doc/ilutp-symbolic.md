@@ -5,7 +5,7 @@ exact minimum-degree ordering, direct permuted CSR assembly and numerical
 refresh. It does not import the historical benchmark archive or GLI patches.
 
 Configuration (all options shown below default to 0; `-ilutp_symbolic`
-and `-ilutp_md` accept 0/1, `-ilutp_reuse` accepts 0/1/2):
+accepts 0/1, `-ilutp_md` and `-ilutp_reuse` accept 0/1/2):
 
     -i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0
     -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1
@@ -292,7 +292,8 @@ error is an observed error from the first failed group, not necessarily
 the first error in serial index order. The schedule is freed with its session.
 
 Supported scope is unchanged: real-double int32 non-MPI CSR, full
-symbolic minimum-degree ILUTP with no scaling or compressed factors.
+symbolic ILUTP with minimum-degree or guarded native nested dissection
+ordering, with no scaling or compressed factors.
 Without OpenMP, with one configured thread, or with more than 64
 configured threads, mode 2 uses the serial refresh kernel. Initial
 symbolic ordering, initial numeric setup and triangular application
@@ -323,6 +324,120 @@ CI exercises the OpenMP path with 1, 2, 4 and 8 threads
 and runs the allocation test with 4 threads, including an OpenMP
 ASan/UBSan build. ThreadSanitizer qualification is not claimed.
 
+## Optional native nested dissection
+
+Set `-ilutp_md 2` instead of `-ilutp_md 1` to select the native
+guarded separator ordering. Mode 0 remains natural, mode 1 retains the
+existing minimum-degree ordering. The feature is opt-in. The existing
+configuration snapshot includes the ordering value; changing it
+invalidates a retained sequence cache. No new public fields, external
+libraries or build dependencies are introduced.
+
+The implementation verifies sorted, duplicate-free symmetric CSR
+structure, compresses adjacent vertices with exactly equal closed
+neighborhoods into weighted groups (a hash only filters candidates),
+and orders the quotient by recursive connected-component separation
+and twelve deterministic BFS separator trials. Separators are placed
+after their children. Unnecessary separator vertices can be reassigned
+without a cross edge. Small leaves use a weighted local degree
+heuristic with explicit induced fill and a static boundary penalty.
+If no suitable balanced BFS cut exists, try deferring a small set of
+high-degree hubs to the end of the component and recurse on the remainder.
+The hub heuristic considers vertices adjacent to at least half the quotient
+component and accepts at most one eighth of its vertices; this additional
+recursion is allowed only below depth 32. Otherwise order the component
+by static weighted degree with a deterministic vertex-ID tie break.
+These paths avoid eliminating high-degree hubs first on star, highly
+unbalanced bipartite, and hub-dominated grid graphs, without allocating
+an additional fill graph. The original matrix values, pattern and numbering are
+not changed by the ordering; the existing symmetric permutation and
+symbolic full LU implementation handle the numerical factorization.
+
+Before allocating the permuted matrix and factor rows, validate the
+original CSR, reject an entry cap smaller than the original off-diagonal
+count, and try exact fill-free shortcuts. Sparse forests are ordered by
+leaf removal; a nonempty cyclic core discards that candidate. A bounded
+reach traversal also tests whether natural order introduces no fill.
+Either successful shortcut attains the structural lower bound.
+
+Otherwise, compute the ND candidate and preflight its off-diagonal
+factor count using O(n) auxiliary reach workspace. If ND exceeds the
+existing full-fill entry limit or its workspace cannot be allocated,
+try the existing MD implementation with the user's original cap. If ND
+fits, try MD with a cap two entries below the ND count, choosing MD only
+if it succeeds. This retains ND on ties. An optional MD allocation or
+cap failure leaves a valid ND candidate available; hard errors are
+propagated. Structurally nonsymmetric CSR returns LIS_ERR_NOT_IMPLEMENTED,
+as in MD; malformed CSR returns LIS_ERR_ILL_ARG.
+
+The raw ND heuristic can produce orders much worse than MD, notably on
+trees, nearly tree-like graphs, bands and graphs with partial hubs.
+The guarded mode selects no more fill than either successfully evaluated
+candidate, but a true workspace allocation failure can prevent comparison.
+The guard does not guarantee global optimality, numerical stability or
+lower setup time. Evaluating both candidates may add significant setup
+cost. The fill cap does not bound total process memory or ordering
+workspace; the quotient graph uses O(n + nnz) temporary storage and
+is freed before numerical setup.
+
+With `-ilutp_full_limit 0`, the default entry cap is 20 times the input
+CSR nnz, clamped to INT32_MAX and then raised to at least 4*n. Larger
+3D grids can exceed this cap even with ND: reduced fill relative to MD
+does not imply that either ordering fits. Set a positive explicit
+`-ilutp_full_limit` (in combined L/U off-diagonal entries) when the
+default is insufficient, subject to index limits and available memory.
+For example, a 7-point 24^3 grid has 93,312 input entries and a default
+cap of 1,866,240; the fill may exceed this even with ND. Estimate the
+required entries and memory before increasing the cap. There is no numerical pivoting guarantee. The supported scope remains
+real-double int32 non-MPI, structurally symmetric sorted CSR and
+the existing complete-fill symbolic ILUTP requirements.
+
+Standalone C graph tests cover separator invariants, true-twin
+compression, deterministic permutations, malformed CSR and exact
+fill counts against independent explicit clique elimination. Six additional
+star and unbalanced bipartite graph cases verify the exact fill count and
+prevent a regression to input-order elimination of high-degree hubs.
+Two shuffled grids with a universal hub verify that the hub is deferred
+and that the fill stays within a feasible reference ordering bound.
+Integration tests compare predicted counts with actual factors,
+certify original residual and known solution error, exercise numeric
+refresh, cap rejection and mode changes. A portable fault-injection test
+replaces only the private ordering
+allocation calls, checks every allocation failure in compressed and
+uncompressed paths, and verifies cleanup and subsequent recovery.
+The symbolic LU CI exercises these C tests without new dependencies.
+The guarded-ordering regression adds paths, bands, trees (including
+shuffled numbering), near-trees, cycles with isolated vertices, 40%
+hubs, and 7- and 27-point 3D grids, comparing the original MD and raw ND
+counts with the guarded choice under the default and exact entry limits.
+A separate portable allocation regression injects every first-use
+selector allocation, including optional MD comparison, and checks
+successful recovery and zero live temporary buffers. The numerical
+integration test now also runs through standard make check (testsequence),
+including tree and partial-hub solves and consistent asymmetric-input
+errors. A seven-point 12^3 grid requires a strict ND fill advantage over
+MD, checks the selected permutation against raw ND, certifies the initial
+solve and three numerical refreshes, and verifies that the exact ND entry
+cap admits ND but rejects MD. No new external dependency is required.
+The ordering is not an eigensolver or parallel initial factorization.
+
+## Fortran sequence refresh interface
+
+The generated `lisf.h` defines all four C refresh-policy constants,
+including `LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP` (3).
+Use the Fortran subroutines `lis_solver_set_sequence_precon_refresh_policy`,
+`lis_solver_get_sequence_precon_refresh_policy`,
+`lis_solver_set_sequence_precon_max_age` and
+`lis_solver_get_sequence_precon_max_age` with integer arguments and a
+final `ierr`. The C implementation and its restrictions are unchanged.
+
+A newly created solver uses SAFE (0) and maximum age 0. The setter
+accepts a nonnegative maximum age, but ADAPTIVE_ILUTP requires a
+strictly positive limit when solving. Reapplying the maximum age
+while ADAPTIVE_ILUTP is selected preserves the current factor age;
+it does not grant stale factors a new reuse budget. The maximum-age
+getter returns the configured limit, not the current factor age.
+
 ## Optional direct packed FP32 symbolic cold start
 
 Select the existing mixed-precision ILUTP storage mode in combination
@@ -331,8 +446,8 @@ with complete symbolic LU:
     -i fgmres -p ilut -ilutp 2 -ilutp_full 1 -ilutp_threshold 0
     -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 0 -scale none
 
-The natural ordering (md 0) also works. The existing structural entry
-limit is unchanged. With int32 indices, the combined off-diagonal
+Natural ordering (md 0) and guarded native nested dissection (md 2)
+are also supported. The existing structural entry limit is unchanged. With int32 indices, the combined off-diagonal
 factor payload is 8 rather than 12 bytes per entry (index plus value).
 This is a payload calculation, not a process memory guarantee.
 
@@ -396,7 +511,10 @@ All 30 processes passed; maximum original relative residual was
 Timings vary with runner and problem; the mixed results do not
 establish a setup or end-to-end speedup. Peak RSS includes indices,
 pointer arrays, temporary ordering, matrix and solver storage.
-No fixed RSS threshold is imposed on hosted runners.
+No fixed RSS threshold is imposed on hosted runners. The focused
+regression also exercises guarded native ND (md 2), including shifted
+diffusion, allocation failure recovery and a four-thread outer solver.
+These are correctness checks, not a measured ND memory or speed claim.
 
 The standard `make check` testilutp regression also compares all
 20 packed coefficients across multiple rows, including their indices

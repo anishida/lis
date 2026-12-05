@@ -35,9 +35,9 @@ int main(int argc,char **argv)
     LIS_REAL bn,rn,en,tn;
     int ret=1,init=0;
     char option[128];
-    if(argc!=5){fprintf(stderr,"usage: %s {1|2} {0|1} {12|20|30|2} {0|1|2|3|4|5|6|7}\n",argv[0]);return 2;}
+    if(argc!=5){fprintf(stderr,"usage: %s {1|2} {0|1|2} {12|20|30|2} {0|1|2|3|4|5|6|7}\n",argv[0]);return 2;}
     mode=atoi(argv[1]);md=atoi(argv[2]);w=atoi(argv[3]);sign=atoi(argv[4]);
-    if((mode!=1&&mode!=2)||(md!=0&&md!=1)||(w!=12&&w!=20&&w!=30&&w!=2)||sign<0||sign>7)return 2;
+    if((mode!=1&&mode!=2)||(md!=0&&md!=1&&md!=2)||(w!=12&&w!=20&&w!=30&&w!=2)||sign<0||sign>7)return 2;
     {int ac=1;char *av[]={argv[0],NULL};char **args=av;OK(lis_initialize(&ac,&args));init=1;}
     {
         const char *expected=getenv("DIRECT_EXPECT_THREADS");

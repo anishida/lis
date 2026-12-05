@@ -271,6 +271,14 @@ EXTRA_DIST = doc/ilutp.md \
              doc/man/man3/lis_output_matrix.3f \
              doc/man/man3/lis_output_vector.3f \
              doc/man/man3/lis_solve.3f \
+             doc/man/man3/lis_gesolve_lobpcg.3f \
+             doc/man/man3/lis_gesolve_lobpcg.3 \
+             doc/man/man3/lis_gesolve_lobpcg_ex.3f \
+             doc/man/man3/lis_gesolve_lobpcg_ex.3 \
+             doc/man/man3/lis_gesolve_lobpcg_with_precon.3f \
+             doc/man/man3/lis_gesolve_lobpcg_ex_with_precon.3f \
+             doc/man/man3/lis_matrix_diagnose_singularity_v1.3 \
+             doc/man/man3/lis_matrix_diagnose_singularity_v1.3f \
              doc/man/man3/lis_solve_block_cg.3 \
              doc/man/man3/lis_solve_block_cg.3f \
              doc/man/man3/lis_solve_block_fgmres.3 \
@@ -293,6 +301,14 @@ EXTRA_DIST = doc/ilutp.md \
              doc/man/man3/lis_solver_set_near_nullspace.3f \
              doc/man/man3/lis_solver_set_amg_coarse_basis.3f \
              doc/man/man3/lis_solver_set_sequence_policy.3f \
+             doc/man/man3/lis_solver_set_sequence_precon_refresh_policy.3 \
+             doc/man/man3/lis_solver_set_sequence_precon_refresh_policy.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_refresh_policy.3 \
+             doc/man/man3/lis_solver_get_sequence_precon_refresh_policy.3f \
+             doc/man/man3/lis_solver_set_sequence_precon_max_age.3 \
+             doc/man/man3/lis_solver_set_sequence_precon_max_age.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_max_age.3 \
+             doc/man/man3/lis_solver_get_sequence_precon_max_age.3f \
              doc/man/man3/lis_solver_get_sequence_precon_age.3f \
              doc/man/man3/lis_solve_sequence.3f \
              doc/man/man3/lis_matrix_mark_values_changed.3f \
@@ -622,6 +638,14 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_output_matrix.3f \
              doc/man/man3/lis_output_vector.3f \
              doc/man/man3/lis_solve.3f \
+             doc/man/man3/lis_gesolve_lobpcg.3f \
+             doc/man/man3/lis_gesolve_lobpcg.3 \
+             doc/man/man3/lis_gesolve_lobpcg_ex.3f \
+             doc/man/man3/lis_gesolve_lobpcg_ex.3 \
+             doc/man/man3/lis_gesolve_lobpcg_with_precon.3f \
+             doc/man/man3/lis_gesolve_lobpcg_ex_with_precon.3f \
+             doc/man/man3/lis_matrix_diagnose_singularity_v1.3 \
+             doc/man/man3/lis_matrix_diagnose_singularity_v1.3f \
              doc/man/man3/lis_solve_block_cg.3 \
              doc/man/man3/lis_solve_block_cg.3f \
              doc/man/man3/lis_solve_block_fgmres.3 \
@@ -644,6 +668,14 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_solver_set_near_nullspace.3f \
              doc/man/man3/lis_solver_set_amg_coarse_basis.3f \
              doc/man/man3/lis_solver_set_sequence_policy.3f \
+             doc/man/man3/lis_solver_set_sequence_precon_refresh_policy.3 \
+             doc/man/man3/lis_solver_set_sequence_precon_refresh_policy.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_refresh_policy.3 \
+             doc/man/man3/lis_solver_get_sequence_precon_refresh_policy.3f \
+             doc/man/man3/lis_solver_set_sequence_precon_max_age.3 \
+             doc/man/man3/lis_solver_set_sequence_precon_max_age.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_max_age.3 \
+             doc/man/man3/lis_solver_get_sequence_precon_max_age.3f \
              doc/man/man3/lis_solver_get_sequence_precon_age.3f \
              doc/man/man3/lis_solve_sequence.3f \
              doc/man/man3/lis_matrix_mark_values_changed.3f \
@@ -681,4 +713,5 @@ AUTOMAKE_OPTIONS = dist-zip
 
 EXTRA_DIST += tools/differential_schur_stdlib.py \
               doc/ilutp-symbolic.md test/testilutp_symbolic.c \
-              test/testilutp_level_alloc.c test/testilutp_direct_fp32.c
+              test/testilutp_level_alloc.c test/testilutp_direct_fp32.c \
+              test/test_native_nd.c test/test_native_nd_solver.c test/test_native_nd_alloc.c test/test_nd_unsplit.c test/test_native_nd_quality.c test/test_native_nd_guard_alloc.c
