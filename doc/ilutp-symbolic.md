@@ -437,3 +437,88 @@ strictly positive limit when solving. Reapplying the maximum age
 while ADAPTIVE_ILUTP is selected preserves the current factor age;
 it does not grant stale factors a new reuse budget. The maximum-age
 getter returns the configured limit, not the current factor age.
+
+## Optional direct packed FP32 symbolic cold start
+
+Select the existing mixed-precision ILUTP storage mode in combination
+with complete symbolic LU:
+
+    -i fgmres -p ilut -ilutp 2 -ilutp_full 1 -ilutp_threshold 0
+    -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 0 -scale none
+
+Natural ordering (md 0) and guarded native nested dissection (md 2)
+are also supported. The existing structural entry limit is unchanged. With int32 indices, the combined off-diagonal
+factor payload is 8 rather than 12 bytes per entry (index plus value).
+This is a payload calculation, not a process memory guarantee.
+
+The symbolic L/U index rows are constructed exactly as for FP64.
+The numeric kernel writes binary32 coefficients directly to existing
+packed storage, avoiding temporary complete FP64 numerical rows and
+the subsequent conversion pass. The work row, inverse diagonal,
+outer solver and triangular substitution arithmetic remain FP64.
+Elimination uses the stored, rounded lower multipliers and previously
+rounded upper coefficients; this is not bitwise equivalent to
+factoring in FP64 and then packing. Nonfinite pivots, zero pivots,
+nonfinite or zero inverse diagonals, and off-diagonal coefficients
+outside binary32 range are rejected. Tiny off-diagonal coefficients
+may round to zero. No pivoting or diagonal perturbation is added.
+
+This is an opt-in cold-start path for real-double int32 non-MPI CSR
+with structurally symmetric sorted unique entries. Existing FP64 and
+non-symbolic FP32 behavior is unchanged. Numeric reuse (both modes),
+nonzero pivot threshold, scaling and other unsupported symbolic
+combinations are rejected. The layout is the same row-major L/U layout
+as `lis_ilutp_pack_fp32`, with unscaled U coefficients and FP64 reciprocal
+pivots. The existing ordinary and adjoint packed apply paths are reused;
+numeric setup and substitution remain serial,
+including with an OpenMP outer solver. No public fields or new
+dependencies. There is no guarantee of lower setup time or improved
+convergence. The mixed-precision preconditioner approximates the
+original operator; certify the original FP64 residual.
+
+Focused tests cover original residual, known solution, ordinary and
+adjoint applies, signed diagonals and nonsymmetric coefficients,
+underflow, overflow, zero pivot, exact entry-limit rejection and
+unsupported option combinations, an exact packed-layout reference,
+shifted diffusion, empty triangular factors and injected
+failures of all three new allocations followed by successful recovery.
+Independent processes compare setup,
+solve time, FGMRES iterations and peak RSS for natural and MD orderings
+on 12^3 and 20^3 grids and MD on a 30^3 grid. The same structural
+entry cap is intentionally retained for both precisions. No private FEA
+data are included.
+
+### Reproducible measurements
+
+Qualification run [47499678443](https://github.com/3rav/lis/actions/runs/47499678443),
+commit `7fabd06` (library and focused test identical to the qualification
+branch). Ubuntu 24.04 hosted runner, serial -O2, independent processes,
+three repetitions per configuration, synthetic 7-point 3D grid with
+strictly diagonally dominant nonsymmetric coefficients. Median RSS
+and setup/solve times; no private data. Both modes use the same
+structural entry cap and have identical L/U entry counts.
+
+| Grid | Ordering | L/U entries | RSS FP64 / FP32 (MiB) | RSS reduction | Setup FP64 / FP32 (s) | Solve FP64 / FP32 (ms) | FGMRES iterations FP64 / FP32 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 12^3 | Natural | 459,382 | 9.12 / 7.41 | 18.8% | 0.0221 / 0.0305 | 1.080 / 1.004 | 1 / 2 |
+| 12^3 | MD | 155,578 | 5.70 / 5.00 | 12.3% | 0.0098 / 0.0123 | 0.433 / 0.532 | 1 / 2 |
+| 20^3 | Natural | 6,095,238 | 78.57 / 54.81 | 30.2% | 0.671 / 0.862 | 10.371 / 14.321 | 1 / 2 |
+| 20^3 | MD | 1,935,338 | 30.75 / 23.30 | 24.2% | 0.267 / 0.326 | 3.941 / 4.822 | 1 / 2 |
+| 30^3 | MD | 12,161,234 | 162.38 / 115.51 | 28.9% | 5.856 / 2.928 | 19.291 / 26.975 | 1 / 2 |
+
+All 30 processes passed; maximum original relative residual was
+3.591e-14 and maximum known-solution relative error 3.586e-14.
+Timings vary with runner and problem; the mixed results do not
+establish a setup or end-to-end speedup. Peak RSS includes indices,
+pointer arrays, temporary ordering, matrix and solver storage.
+No fixed RSS threshold is imposed on hosted runners. The focused
+regression also exercises guarded native ND (md 2), including shifted
+diffusion, allocation failure recovery and a four-thread outer solver.
+These are correctness checks, not a measured ND memory or speed claim.
+
+The standard `make check` testilutp regression also compares all
+20 packed coefficients across multiple rows, including their indices
+and reciprocal diagonal, byte for byte with the actual existing
+non-symbolic FP64-then-pack path on an exactly representable dyadic
+5-by-5 fixture. This establishes layout compatibility for that fixture,
+not general bitwise equivalence of numerical factorization.

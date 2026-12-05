@@ -1,5 +1,7 @@
 Next release (unreleased)
 
+  - Added direct packed FP32 numeric setup for opt-in complete symbolic ILUTP cold starts, avoiding temporary FP64 numerical factor rows.
+
   - Added opt-in guarded native nested dissection (-ilutp_md 2) with fill preflight, fill-free forest ordering, and minimum-degree fallback (thanks to Rafal Brzegowy).
 
 Version 2.1.26 (November 29, 2026)
