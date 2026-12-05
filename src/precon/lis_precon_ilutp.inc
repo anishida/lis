@@ -154,7 +154,41 @@ static LIS_INT lis_ilutp_numeric_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_IL
         }
     return LIS_SUCCESS;
 }
-static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t limit)
+#if !defined(USE_MPI)
+/* Store factors directly in packed binary32 buffers. Work row and
+ * reciprocal diagonal stay binary64. Each eliminated row reads only
+ * previously published rounded U coefficients. Use the rounded L
+ * multiplier for the update, matching the stored L coefficient. */
+static LIS_INT lis_ilutp_symbolic_fp32_numeric(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,LIS_SCALAR *w,float *lv,float *uv,
+    const size_t *up)
+{
+    LIS_INT i,j,k,t,c;
+    size_t pos=0;
+    for(i=0;i<A->n;i++) {
+        LIS_SCALAR f,pivot;
+        for(k=A->ptr[i];k<A->ptr[i+1];k++)w[A->index[k]]=A->value[k];
+        for(t=0;t<L->nnz[i];t++) {
+            j=L->index[i][t];f=w[j]*D->value[j];
+            if(!isfinite((double)f)||fabs((double)f)>FLT_MAX)return LIS_BREAKDOWN;
+            lv[pos]=(float)f;f=(LIS_SCALAR)lv[pos++];w[j]=0;
+            if(f!=0)for(c=0;c<U->nnz[j];c++)
+                w[U->index[j][c]]-=f*(LIS_SCALAR)uv[up[j]+(size_t)c];
+        }
+        pivot=w[i];w[i]=0;
+        if(!isfinite((double)pivot)||pivot==0||!isfinite(1.0/(double)pivot)||
+           1.0/(double)pivot==0)return LIS_BREAKDOWN;
+        D->value[i]=1.0/pivot;
+        for(t=0;t<U->nnz[i];t++) {
+            j=U->index[i][t];f=w[j];w[j]=0;
+            if(!isfinite((double)f)||fabs((double)f)>FLT_MAX)return LIS_BREAKDOWN;
+            uv[up[i]+(size_t)t]=(float)f;
+        }
+    }
+    return LIS_SUCCESS;
+}
+#endif
+static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t limit,int packed32)
 {
     LIS_INT n=A->n,i,j,k,t,m,lo,hi,mid,err=LIS_SUCCESS;
     LIS_INT *parent=NULL,*mark=NULL,*reach=NULL,*count=NULL,*perm=NULL;
@@ -162,6 +196,12 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     LIS_VECTOR D=NULL;
     LIS_SCALAR *w=NULL;
     uint64_t used=0;
+#if !defined(USE_MPI)
+    float *lv=NULL,*uv=NULL;
+    size_t *up=NULL,half;
+#else
+    if(packed32)return LIS_ERR_NOT_IMPLEMENTED;
+#endif
     /* Only sorted, duplicate-free, structurally symmetric CSR is supported.
      * Validate all rows before binary-searching transposed entries. */
     for(i=0;i<n;i++) {
@@ -209,8 +249,8 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
         if(m) {
             qsort(reach,(size_t)m,sizeof(*reach),lis_ilutp_cmp_index);
             L->index[i]=malloc((size_t)m*sizeof(LIS_INT));
-            L->value[i]=malloc((size_t)m*sizeof(LIS_SCALAR));
-            if(!L->index[i]||!L->value[i]) {L->nnz[i]=m;err=LIS_OUT_OF_MEMORY;goto done;}
+            if(!packed32)L->value[i]=malloc((size_t)m*sizeof(LIS_SCALAR));
+            if(!L->index[i]||(!packed32&&!L->value[i])) {L->nnz[i]=m;err=LIS_OUT_OF_MEMORY;goto done;}
             L->nnz[i]=m;
             memcpy(L->index[i],reach,(size_t)m*sizeof(*reach));
             for(t=0;t<m;t++) count[reach[t]]++;
@@ -218,14 +258,32 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     }
     for(i=0;i<n;i++) if(count[i]) {
         U->index[i]=malloc((size_t)count[i]*sizeof(LIS_INT));
-        U->value[i]=malloc((size_t)count[i]*sizeof(LIS_SCALAR));
+        if(!packed32)U->value[i]=malloc((size_t)count[i]*sizeof(LIS_SCALAR));
         U->nnz[i]=count[i];
-        if(!U->index[i]||!U->value[i]) {err=LIS_OUT_OF_MEMORY;goto done;}
+        if(!U->index[i]||(!packed32&&!U->value[i])) {err=LIS_OUT_OF_MEMORY;goto done;}
     }
     memset(count,0,(size_t)n*sizeof(*count));
     for(i=0;i<n;i++) for(t=0;t<L->nnz[i];t++) {
         j=L->index[i][t]; U->index[j][count[j]++]=i;
     }
+#if !defined(USE_MPI)
+    if(packed32) {
+        if(used/2>SIZE_MAX/sizeof(float)||(size_t)n>=SIZE_MAX/sizeof(*up)) {
+            err=LIS_OUT_OF_MEMORY;goto done;
+        }
+        half=(size_t)(used/2);
+        lv=lis_malloc((half?half:1)*sizeof(*lv),"symbolic FP32 L values");
+        uv=lis_malloc((half?half:1)*sizeof(*uv),"symbolic FP32 U values");
+        up=lis_malloc(((size_t)n+1)*sizeof(*up),"symbolic FP32 U offsets");
+        if(!lv||!uv||!up){err=LIS_OUT_OF_MEMORY;goto done;}
+        up[0]=0;
+        for(i=0;i<n;i++)up[i+1]=up[i]+(size_t)U->nnz[i];
+        if(up[n]!=half){err=LIS_ERR_ILL_ARG;goto done;}
+        err=lis_ilutp_symbolic_fp32_numeric(A,L,U,D,w,lv,uv,up);
+        if(err)goto done;
+        precon->ilutp_fp32_l=lv;lv=NULL;precon->ilutp_fp32_u=uv;uv=NULL;
+    } else
+#endif
     /* Recovered scalar numerical row kernel, shared with refactorization. */
     for(i=0;i<n;i++) {
         err=lis_ilutp_numeric_row(A,L,U,D,i,w,NULL,NULL);
@@ -236,6 +294,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     precon->ilutp_symbolic_factor=1;
     precon->ilutp_symbolic_valid=1;
  done:
+#if !defined(USE_MPI)
+    lis_free(lv);lis_free(uv);lis_free(up);
+#endif
     lis_matrix_ilu_destroy(L);lis_matrix_ilu_destroy(U);lis_vector_destroy(D);
     lis_free(parent);lis_free(mark);lis_free(reach);lis_free(count);lis_free(perm);lis_free(w);
     return err;
@@ -344,7 +405,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
     }
     if(full && tau==0.0 && solver->ilutp_symbolic)
     {
-        err=lis_ilutp_full_symbolic(A,precon,fill_limit);
+        err=lis_ilutp_full_symbolic(A,precon,fill_limit,solver->ilutp_enabled==LIS_ILUTP_FP32);
         /* Explicit symbolic selection never silently falls back to dynamic LU. */
         return err;
     }

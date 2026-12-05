@@ -769,8 +769,8 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_IN;
 
-    /* FP32 is intentionally limited to the ordinary serial ILUTP path.
-     * Symbolic refactorization requires writable FP64 numerical rows. */
+    /* Direct packed symbolic FP32 is cold-start only. Numeric reuse
+     * still requires writable FP64 numerical rows. */
     if(solver->ilutp_enabled==LIS_ILUTP_FP32)
     {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
@@ -785,10 +785,12 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
                 "ILUTP FP32 requires real-double CSR and double solver arithmetic");
             return LIS_ERR_NOT_IMPLEMENTED;
         }
-        if(solver->ilutp_symbolic || solver->ilutp_md || solver->ilutp_reuse)
+        if(solver->ilutp_reuse || (solver->ilutp_md && !solver->ilutp_symbolic) ||
+           (solver->ilutp_symbolic && (sizeof(float)!=4 || FLT_RADIX!=2 ||
+              FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128)))
         {
             LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-                "ILUTP FP32 is incompatible with symbolic LU, MD and numeric reuse");
+                "ILUTP FP32 requires binary32 symbolic storage, no numeric reuse, and symbolic LU for MD");
             return LIS_ERR_NOT_IMPLEMENTED;
         }
         if(solver->ilut_ras_overlap>=0 || solver->ilut_schur ||
@@ -903,8 +905,13 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
     if(solver->ilutp_enabled==LIS_ILUTP_FP32)
     {
-        err=lis_ilutp_pack_fp32(precon);
-        if(err)return err;
+        if(solver->ilutp_symbolic) {
+            if(!precon->ilutp_fp32_l || !precon->ilutp_fp32_u ||
+               !precon->ilutp_symbolic_valid)return LIS_ERR_ILL_ARG;
+        } else {
+            err=lis_ilutp_pack_fp32(precon);
+            if(err)return err;
+        }
     }
 #endif
 

@@ -8,6 +8,7 @@ on:
       - 'include/**'
       - 'test/testilutp_symbolic.c'
       - 'test/testilutp_level_alloc.c'
+      - 'test/testilutp_direct_fp32.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -18,6 +19,7 @@ on:
       - 'include/**'
       - 'test/testilutp_symbolic.c'
       - 'test/testilutp_level_alloc.c'
+      - 'test/testilutp_direct_fp32.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -75,6 +77,42 @@ jobs:
           if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
             gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_level_alloc.c src/.libs/liblis.a -Wl,--wrap=malloc -Wl,--wrap=calloc -lm -o level-alloc-audit
           fi
+      - name: Direct symbolic FP32 regression
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_direct_fp32.c src/.libs/liblis.a -lm -o direct-audit
+          for md in 0 1; do
+            for sign in 0 1; do
+              for mode in 1 2; do
+                ./direct-audit "$mode" "$md" 12 "$sign" | tee -a sequence-audit-direct.log
+              done
+            done
+            for sign in 2 3 4; do
+              ./direct-audit 2 "$md" 2 "$sign" | tee -a sequence-audit-direct.log
+            done
+          done
+          if [[ "${{ matrix.flags }}" == --enable-omp ]]; then
+            OMP_NUM_THREADS=4 ./direct-audit 2 1 12 1 | tee -a sequence-audit-direct.log
+          fi
+      - name: Direct symbolic FP32 independent process RSS
+        if: matrix.mode == 'serial'
+        run: |
+          set -euxo pipefail
+          for rep in 0 1 2; do
+            for w in 12 20; do
+              for md in 0 1; do
+                for off in 0 1; do
+                  mode=$((1+(rep+off)%2))
+                  echo "RUN rep=$rep w=$w md=$md mode=$mode" | tee -a sequence-audit-direct-rss.log
+                  /usr/bin/time -f 'RSS peak_kib=%M elapsed_s=%e' ./direct-audit "$mode" "$md" "$w" 0 2>&1 | tee -a sequence-audit-direct-rss.log
+                done
+              done
+            done
+          done
+          test "$(grep -c '^PASS direct mode=' sequence-audit-direct-rss.log)" -eq 24
       - name: Check ABI migration with baseline and matching clients
         if: matrix.mode == 'serial'
         shell: bash
@@ -128,7 +166,7 @@ jobs:
           test -n "$archive"
           tar -tzf "$archive" > sequence-audit-dist-files.log
           distdir=$(basename "$archive" .tar.gz)
-          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/testilutp_level_alloc.c; do
+          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/testilutp_level_alloc.c test/testilutp_direct_fp32.c; do
             grep -Fx "$distdir/$file" sequence-audit-dist-files.log
           done
           make -j2 distcheck DISTCHECK_CONFIGURE_FLAGS='--enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared' 2>&1 | tee sequence-audit-distcheck.log

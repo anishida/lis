@@ -1,5 +1,7 @@
 Version 2.1.26 (November 29, 2026)
 
+  - Added direct packed FP32 numeric setup for opt-in complete symbolic ILUTP cold starts, avoiding temporary FP64 numerical factor rows.
+
   - Added opt-in symbolic full-LU factorization, minimum-degree ordering, and fixed-pattern numeric reuse (-ilutp_symbolic, -ilutp_md, -ilutp_reuse) (thanks to Rafal Brzegowy).
   - Extended the native Krylov eigensolver with 64-bit physical vector indexing, explicit callback budgets, and overflow validation (thanks to Rafal Brzegowy).
   - Enhanced MFAMG with independently owned interpolation bases, improved hierarchy reuse, and consistent composite preconditioner setup (thanks to Rafal Brzegowy).

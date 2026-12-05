@@ -322,3 +322,46 @@ initialized capacity, and exercise failures in narrow and wide groups.
 CI exercises the OpenMP path with 1, 2, 4 and 8 threads
 and runs the allocation test with 4 threads, including an OpenMP
 ASan/UBSan build. ThreadSanitizer qualification is not claimed.
+
+## Optional direct packed FP32 symbolic cold start
+
+Select the existing mixed-precision ILUTP storage mode in combination
+with complete symbolic LU:
+
+    -i fgmres -p ilut -ilutp 2 -ilutp_full 1 -ilutp_threshold 0
+    -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 0 -scale none
+
+The natural ordering (md 0) also works. The existing structural entry
+limit is unchanged. With int32 indices, the combined off-diagonal
+factor payload is 8 rather than 12 bytes per entry (index plus value).
+This is a payload calculation, not a process memory guarantee.
+
+The symbolic L/U index rows are constructed exactly as for FP64.
+The numeric kernel writes binary32 coefficients directly to existing
+packed storage, avoiding temporary complete FP64 numerical rows and
+the subsequent conversion pass. The work row, inverse diagonal,
+outer solver and triangular substitution arithmetic remain FP64.
+Elimination uses the stored, rounded lower multipliers and previously
+rounded upper coefficients; this is not bitwise equivalent to
+factoring in FP64 and then packing. Nonfinite pivots, zero pivots,
+nonfinite or zero inverse diagonals, and off-diagonal coefficients
+outside binary32 range are rejected. Tiny off-diagonal coefficients
+may round to zero. No pivoting or diagonal perturbation is added.
+
+This is an opt-in cold-start path for real-double int32 non-MPI CSR
+with structurally symmetric sorted unique entries. Existing FP64 and
+non-symbolic FP32 behavior is unchanged. Numeric reuse (both modes),
+nonzero pivot threshold, scaling and other unsupported symbolic
+combinations are rejected. The existing ordinary and adjoint packed
+apply paths are reused; numeric setup and substitution remain serial,
+including with an OpenMP outer solver. No public fields or new
+dependencies. There is no guarantee of lower setup time or improved
+convergence. The mixed-precision preconditioner approximates the
+original operator; certify the original FP64 residual.
+
+Focused tests cover original residual, known solution, ordinary and
+adjoint applies, signed diagonals and nonsymmetric coefficients,
+underflow, overflow, zero pivot, exact entry-limit rejection and
+unsupported option combinations. Independent processes compare setup,
+solve time and peak RSS for natural and MD orderings. No private FEA
+data are included.

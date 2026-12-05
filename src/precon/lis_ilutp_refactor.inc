@@ -154,7 +154,7 @@ static int reuse_config(LIS_SOLVER s) {
         s->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT &&
         s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
         s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
-        !s->options[LIS_OPTIONS_ADDS] && s->ilutp_enabled && s->ilutp_full &&
+        !s->options[LIS_OPTIONS_ADDS] && s->ilutp_enabled==LIS_ILUTP_FP64 && s->ilutp_full &&
         s->ilutp_threshold==0 && !s->ilut_rcm && !s->ilut_row_scale &&
         !s->ilut_equil && s->ilut_ras_overlap<0 && !s->ilut_schur &&
         s->precon_half_mode==LIS_PRECON_HALF_OFF &&
