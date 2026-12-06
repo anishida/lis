@@ -531,3 +531,17 @@ testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
 TESTS += testbicgstablinit$(EXEEXT)
 
+
+# Native focused regressions (ilutp); part of make check, not installed.
+check-local: check-fea-ilutp
+.PHONY: check-fea-ilutp test_ilutp_tri_levels$(EXEEXT)
+EXTRA_DIST += ../examples/fea_quickstart/test_ilutp_tri_levels.c
+CLEANFILES += test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT)
+check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
+	@set -e; for t in test_ilutp_tri_levels$(EXEEXT); do \
+	  rc=0; ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac; \
+	done
+test_ilutp_tri_levels$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
+	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
