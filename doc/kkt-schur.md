@@ -15,8 +15,9 @@ the caller must explicitly supply a positive split strictly below n. K and C are
 upper-right block is assumed to be the transpose of the lower-left
 block. The upper-right block is checked for valid finite CSR entries
 but is not used in the approximation. Modes 0 and 1 ignore off-diagonal
-entries of K and C; mode 2 uses the strict lower K and full C. The implementation does not certify symmetry, definiteness,
-rank or invertibility of the full system.
+entries of K and C; mode 2 uses the strict lower K and full C. Mode 2 checks numerical symmetry; modes 0 and 1 retain the original
+assumption. No mode certifies definiteness, rank or invertibility of the
+full system.
 
 For modes 0 and 1 let D = diag(K), S = diag(C + G D^-1 G^T). The implementation
 requires strictly positive finite entries of D and S, a nonnegative
@@ -102,11 +103,17 @@ The apply is the full block inverse of [H G^T; G -C]:
 
 Both transpose and normal callbacks use the same symmetric indefinite
 operator. Use a GMRES-family solver, not CG or MINRES. The application
-must guarantee the assumed block symmetry and physically meaningful
-split. The implementation uses the lower triangle of K and the lower-left
-G and does not certify the symmetry of the original A. The dense Schur
-is checked for finite entries, symmetry and strictly positive numerical
-Cholesky pivots; rank-deficient or indefinite Schur fails with
+must supply a physically meaningful split. Mode 2 checks symmetry of K,
+C and the G/G^T blocks before setup, with local coefficient-relative
+tolerance 64*DBL_EPSILON; explicit zeros and missing entries compare as
+zero. A mismatch returns LIS_ERR_ILL_ARG. This check is linear in n+nnz(A)
+and temporarily uses n+2*nnz(A) extra integer entries beyond row markers.
+The dense Schur is checked for finite entries and positive diagonals;
+symmetry uses a tolerance of 64*DBL_EPSILON*m after normalizing by
+sqrt(S_ii*S_jj). Cholesky pivots are tested relative to the original S_ii,
+not the largest entry in S, to avoid rejecting disparate constraint
+units. These tests are scale-aware, but extreme FP64 arithmetic can
+still break down. Rank-deficient or indefinite Schur fails with
 LIS_BREAKDOWN. Nonpositive primal diagonals are still rejected.
 
 Storage is O(n + nnz(L) + nnz(G) + m^2), m=n-NP <=64. Setup costs
@@ -128,4 +135,6 @@ ID change is introduced.
 Regression: testcondense_lis covers mode 2 including exact inverse when
 K is diagonal, transpose, in-place apply, snapshot and AUTO refresh.
 examples/fea_quickstart/test_kkt_dense.c independently checks a coupled
-K, overlapping G, off-diagonal C, and rank-deficient Schur rejection.
+K, overlapping G, off-diagonal C, rank-deficient Schur rejection,
+constraint scales spanning 12 orders of magnitude, and asymmetric
+K, G/G^T and C rejection.

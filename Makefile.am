@@ -280,6 +280,7 @@ EXTRA_DIST = doc/ilutp.md \
              doc/man/man3/lis_matrix_diagnose_singularity_v1.3 \
              doc/man/man3/lis_matrix_diagnose_singularity_v1.3f \
              doc/man/man3/lis_solve_block_cg.3 \
+             doc/man/man3/lis_solve_block_pcg_diag.3 \
              doc/man/man3/lis_solve_block_cg.3f \
              doc/man/man3/lis_solve_block_fgmres.3 \
              doc/man/man3/lis_solve_block_fgmres.3f \
@@ -647,6 +648,7 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_matrix_diagnose_singularity_v1.3 \
              doc/man/man3/lis_matrix_diagnose_singularity_v1.3f \
              doc/man/man3/lis_solve_block_cg.3 \
+             doc/man/man3/lis_solve_block_pcg_diag.3 \
              doc/man/man3/lis_solve_block_cg.3f \
              doc/man/man3/lis_solve_block_fgmres.3 \
              doc/man/man3/lis_solve_block_fgmres.3f \

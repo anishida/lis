@@ -1602,6 +1602,23 @@ static LIS_INT lis_bcg_gram(LIS_INT k,LIS_VECTOR u[],LIS_VECTOR v[],
     return LIS_SUCCESS;
 }
 
+/* Weighted residual Gram is mathematically symmetric. Preserve the
+ * existing asymmetry rejection before averaging rounding differences,
+ * so the same symmetric matrix is used on both sides of small solves. */
+static LIS_INT lis_bcg_symmetrize(LIS_INT k,LIS_SCALAR *g)
+{
+    LIS_INT i,j;
+    double scale=0.0,tol=64.0*DBL_EPSILON*k;
+    for(i=0;i<k*k;i++)if(fabs(g[i])>scale)scale=fabs(g[i]);
+    if(!(scale>0))return LIS_BREAKDOWN;
+    for(i=0;i<k;i++)for(j=0;j<i;j++)
+    {
+        if(fabs(g[i*k+j]/scale-g[j*k+i]/scale)>tol)return LIS_BREAKDOWN;
+        g[i*k+j]=g[j*k+i]=0.5*g[i*k+j]+0.5*g[j*k+i];
+    }
+    return LIS_SUCCESS;
+}
+
 /* Recompute physical residuals. For a zero RHS use absolute residual. */
 static LIS_INT lis_bcg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     LIS_VECTOR x[],LIS_VECTOR r[],const LIS_REAL *bn,LIS_REAL *rel)
@@ -1644,6 +1661,7 @@ static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
     }
     if(!budget)return LIS_MAXITER;
     err=lis_bcg_gram(k,r,p,g);if(err)return err;
+    if(invdiag){err=lis_bcg_symmetrize(k,g);if(err)return err;}
     /* Check rank of the initial residual before a block update. */
     err=lis_bcg_small_solve(k,g,g,c);if(err)return err;
     while(*steps<budget)
@@ -1675,6 +1693,7 @@ static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
             if(err)return err;
         }
         err=lis_bcg_gram(k,r,ap,next);if(err)return err;
+        if(invdiag){err=lis_bcg_symmetrize(k,next);if(err)return err;}
         /* P_new=Z_new+P (G_old^-1 G_new). */
         err=lis_bcg_small_solve(k,g,next,c);if(err)return err;
         for(j=0;j<k;j++)
@@ -1712,7 +1731,7 @@ static LIS_INT lis_bcg_overlap(LIS_VECTOR a,LIS_VECTOR b,size_t bytes)
 #endif
 
 #undef __FUNC__
-#define __FUNC__ "lis_solve_block_cg"
+#define __FUNC__ "lis_solve_block_cg_impl"
 static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     LIS_VECTOR x[],LIS_VECTOR invdiag,LIS_INT maxiter,LIS_REAL tol,LIS_INT *block_steps,
     LIS_INT scalar_steps[],LIS_REAL relative_residual[])
@@ -1720,7 +1739,7 @@ static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
     (void)a;(void)k;(void)b;(void)x;(void)invdiag;(void)maxiter;(void)tol;
     (void)block_steps;(void)scalar_steps;(void)relative_residual;
-    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG requires a non-MPI real build\n");
+    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG/PCG requires a non-MPI real build\n");
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
     LIS_VECTOR r[BCG_WIDTH]={0},p[BCG_WIDTH]={0},ap[BCG_WIDTH]={0};
@@ -1734,7 +1753,7 @@ static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     if(sizeof(LIS_SCALAR)!=8 || a->nprocs!=1 ||
        a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited)
     {
-        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG requires unscaled real-double serial CSR\n");
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG/PCG requires unscaled real-double serial CSR\n");
         return LIS_ERR_NOT_IMPLEMENTED;
     }
     if(a->label!=LIS_LABEL_MATRIX || a->status<=LIS_MATRIX_ASSEMBLING || a->n<=0 ||
