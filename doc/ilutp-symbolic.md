@@ -658,3 +658,35 @@ a bound on total memory. Linux RLIMIT_AS also counts virtual mappings
 and thread stacks; a failed trial may reflect virtual address
 reservation rather than physical RAM exhaustion. The benchmark
 records such failures rather than silently excluding them.
+
+### Wide dependency benchmark and verified parallel path
+
+The expanded campaign at commit `072b1067ec770d08d7bc6a86281111b88968461e`
+completed 192 certified processes (four matrices, four modes, 1–4
+requested threads, three repetitions). The 64 complete summary groups
+are retained in [CSV](ilutp-level-bench-wide-20261206.csv) with
+[hardware, compiler and settings metadata](ilutp-level-bench-wide-20261206.json).
+The wide-pair fixture (196608 rows, independent 2-by-2 blocks) ran on
+an AMD EPYC 9V45 hosted VM, 4 logical CPUs, GCC 15.2.0, -O3 -g.
+Instrumented regression independently observed actual mode-4 teams
+of 2/2, 2/2 and 4/4 for requested counts 2, 3 and 4; both factor
+widths were 98304. Bitwise serial agreement, alias, transpose,
+two refreshes, the one-thread skip and invalid configurations passed.
+
+Median warm apply (ms), wide-pair fixture:
+
+| Requested threads | Mode 1 | Mode 2 | Mode 3 | Mode 4 |
+|---:|---:|---:|---:|---:|
+| 1 | 0.853 | 0.887 | 0.894 | 0.904 |
+| 2 | 1.002 | 0.855 | 0.662 | 0.662 |
+| 3 | 0.868 | 0.924 | 0.712 | 0.618 |
+| 4 | 0.886 | 0.881 | 0.709 | 0.661 |
+
+The best mode-4 warm apply is 1.38x faster than the best mode-1
+warm apply on this synthetic fixture. The best full sequence time
+among mode 4 runs was 0.05905 s versus 0.05552 s for mode 1:
+no end-to-end benefit over the best serial-factor baseline is established.
+This disconnected graph is deliberately favorable to level scheduling,
+not representative of a large FE mesh. The mode remains experimental.
+Expensive external-input benchmarking is manual (workflow_dispatch);
+only correctness runs automatically.
