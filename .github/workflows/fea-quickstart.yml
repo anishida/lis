@@ -59,6 +59,10 @@ jobs:
         run: |
           ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
+      - name: Optional native examples without experimental APIs
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
+          python3 examples/fea_quickstart/test_next.py
       - name: Native Block CG and diagonal PCG regression
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_block_pcg.c src/liblis.la -lm -o examples/fea_quickstart/test_block_pcg

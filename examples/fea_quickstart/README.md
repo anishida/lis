@@ -351,3 +351,81 @@ patterns, and invalid input rejection. Tests run with one OpenMP
 thread, report independent failures, and are part of FEA quickstart CI.
 These manufactured fixtures validate example integration, not
 application-specific production settings or full FE analysis.
+
+
+## Optional native extensions (separate experimental library branches)
+
+The 26 profiles above remain the supported baseline of this quickstart.
+The optional `fea_next.c` driver demonstrates additional, separately
+developed native APIs; it is **not** a requirement for building LIS or
+running the baseline catalogue. The corresponding core changes are not
+included in this PR. Enable a feature only after its API is available in
+the LIS headers and linked library. With no flags the driver lists no
+experimental profiles and rejects all solve requests; there is no silent
+substitution or emulation.
+
+| Build flag | Optional command | Suitable application |
+|---|---|---|
+| FEA_NEXT_SPLIT | split-import | Application-owned split sparse arrays and repeated numeric import |
+| FEA_NEXT_STRUCTURAL | sequence-structural | Related systems with changing connectivity, same equation numbering |
+| FEA_NEXT_AFFINE | parametric-csr | Effective tangents, mass/damping combinations, shifted pencils |
+| FEA_NEXT_RUIZ | ruiz-general, ruiz-spd | Poorly scaled general or confirmed SPD operators |
+| FEA_NEXT_FALLBACK | fallback-native | Bounded in-process numerical escalation |
+| FEA_NEXT_GROUPED | vector-amg-grouped | Explicit DOF groups and multivector interpolation candidates |
+
+Example, when the corresponding affine API is available:
+
+```sh
+./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g \
+  -DFEA_NEXT_AFFINE examples/fea_quickstart/fea_next.c src/liblis.la -lm \
+  -o examples/fea_quickstart/fea_next
+examples/fea_quickstart/fea_next --list
+examples/fea_quickstart/fea_next parametric-csr 10000000 K.mtx M.mtx C.mtx 1 4 2 1 8 3
+```
+
+The other optional commands, compiled with the corresponding flag(s):
+
+```sh
+fea_next split-import
+fea_next sequence-structural 10000000 A0.mtx A1.mtx A2.mtx A3.mtx
+fea_next ruiz-general A.mtx
+fea_next ruiz-spd K.mtx
+fea_next fallback-native A.mtx 401 1
+fea_next vector-amg-grouped K.mtx groups-basis.txt
+```
+
+Use the actual binary path if it is not on PATH. The split example uses a
+small manufactured one-based lower-column topology, independent lower and
+upper coefficients, and three numerical updates. Structural reuse reads
+separate Matrix Market snapshots in caller-supplied order and requires
+unchanged physical equation numbering and dimensions; it uses a bounded
+stale Jacobi snapshot, not an unchanged union pattern. The affine example
+takes three distinct operands and successive coefficient triples. The
+first numeric argument in the structural/affine commands is a CSR entry
+cap, not an RSS cap. The driver uses a fresh or native Jacobi-refresh
+sequence solver as appropriate. The Ruiz SPD choice is an explicit caller
+assumption, never inferred from Matrix Market symmetry. Fallback arguments
+are the total iteration reservation and first-stage reservation. Native
+fallback does not replace the process-isolated launcher for hard time or
+virtual-memory budgets.
+
+The grouped AMG input format is whitespace-separated: header
+`n group_count mode_count`, then one zero-based group label and
+`mode_count` finite interpolation-candidate values for each equation, in
+matrix order. Labels are dense, with 1..16 rows per group; 2..8 modes are
+accepted by this example. Groups need not be contiguous. The application
+must provide meaningful candidates (e.g. translations/rotations for
+elasticity or field-wise constants for a suitable vector diffusion
+problem). The current experimental grouped-aggregation path retains
+scalar smoothing; it is **not** yet the complete vector AMG. It does not
+infer a mesh, constraints, or physical fields.
+
+All optional commands target non-MPI real-double int32 CSR and report a
+separate CSV schema with independent physical relative residual,
+manufactured forward error and elapsed time. The action column is
+profile-specific: split/affine 0 setup or 1 update; structural 0 rebuild,
+1 retain or 2 retry; Ruiz sweep count; fallback zero-based accepted stage;
+grouped AMG 0. Failed certificates give nonzero exit; a successful
+manufactured linear solve is not an FE equilibrium certificate.
+Timings include different setup/update work and are not directly
+comparable across profiles. No speedup or production readiness is claimed.

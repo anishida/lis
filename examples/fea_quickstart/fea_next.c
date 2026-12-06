@@ -271,7 +271,7 @@ static LIS_INT fallback_demo(char *path,LIS_INT budget,LIS_INT first)
     };
     TRY(load_csr(path,&A));TRY(make_work(A,&w));TRY(manufacture(A,&w,0));print_header();
     start=lis_wtime();
-    TRY(lis_solve_fallback(A,w.b,w.x,3,stages,budget,TOL,&report));
+    rc=lis_solve_fallback(A,w.b,w.x,3,stages,budget,TOL,&report);
     for(k=0;k<report.attempts;k++){
         fprintf(stderr,"fallback attempt=%lld budget=%lld iterations=%lld status=%lld physical=%.9g\n",
             (long long)k,(long long)report.attempt[k].budget,
@@ -280,6 +280,7 @@ static LIS_INT fallback_demo(char *path,LIS_INT budget,LIS_INT first)
         if(report.attempt[k].iterations>=0 &&
            report.attempt[k].iterations<=INT_MAX-it)it+=report.attempt[k].iterations;
     }
+    if(rc)goto done;
     TRY(certify(A,&w,"fallback-native",0,report.accepted_stage,it,lis_wtime()-start));
 done:
     destroy_work(&w);if(A)lis_matrix_destroy(A);return rc;
@@ -325,7 +326,8 @@ static LIS_INT grouped_demo(char *path,char *map)
     TRY(lis_solve_kernel(A,w.b,w.x,s,pc));TRY(checked_status(s,&it));
     TRY(certify(A,&w,"vector-amg-grouped",0,0,it,lis_wtime()-start));
 done:
-    if(f)fclose(f);free(id);
+    if(f)fclose(f);
+    free(id);
     if(s){s->precon=NULL;lis_solver_destroy(s);}
     if(pc)lis_precon_destroy(pc);
     for(k=0;k<8;k++)if(basis[k])lis_vector_destroy(basis[k]);
@@ -359,7 +361,10 @@ static void list_profiles(void)
 }
 int main(int argc,char **argv)
 {
-    if(argc==2&&!strcmp(argv[1],"--list")){list_profiles();return 0;}
+    if(argc==2&&!strcmp(argv[1],"--list")){
+        if(sizeof(LIS_INT)==4&&sizeof(LIS_SCALAR)==8)list_profiles();
+        return 0;
+    }
 #ifdef NEXT_ENABLED
     if(argc>1&&sizeof(LIS_INT)==4&&sizeof(LIS_SCALAR)==8){
         int ac=1;char *av[]={argv[0],NULL},**args=av;
