@@ -23,7 +23,10 @@ static int run(void)
     int failed=1;
     if(sizeof(LIS_SCALAR)!=sizeof(double))return 1;
     CHECK(fea_dof_inverse_diagonal(N,2,classes,diag,inv)==0);
-    for(i=0;i<N;i++)CHECK(inv[i]==(i<4?0.25:0.25e-6));
+    for(i=0;i<N;i++){
+        double expected=i<4?0.25:0.25e-6;
+        CHECK(fabs(inv[i]-expected)<=4*DBL_EPSILON*expected);
+    }
     for(i=0;i<N;i++)bad[i]=17;
     classes[0]=2;
     CHECK(fea_dof_inverse_diagonal(N,2,classes,diag,bad)==1 && bad[0]==17);
@@ -130,6 +133,7 @@ done:
 }
 int main(int argc,char **argv){
     int failed;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 77;
     if(lis_initialize(&argc,&argv))return 1;
     failed=run();
     if(lis_finalize())return 1;

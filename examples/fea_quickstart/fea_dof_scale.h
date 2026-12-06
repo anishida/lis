@@ -14,7 +14,7 @@
  * Empty classes are permitted. Returns 1 for invalid/unrepresentable
  * inputs; output is unchanged on failure. Arrays may not overlap.
  * invdiag corresponds to D^2 in D A D y = D b, x = D y. */
-static int fea_dof_inverse_diagonal(size_t n,size_t nclass,
+static inline int fea_dof_inverse_diagonal(size_t n,size_t nclass,
     const unsigned char *class_id,const double *diagonal,double *invdiag)
 {
     size_t i;

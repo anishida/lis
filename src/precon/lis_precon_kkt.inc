@@ -2,6 +2,8 @@
  * real symmetric saddle-point systems [K G^T; G -C].
  * Included by lis_precon.c; no registration or application callbacks.
  * The context owns all numerical data used by the apply functions. */
+#include <float.h>
+
 struct LIS_KKT_STRUCT
 {
     LIS_INT n,np,triangular;
@@ -46,6 +48,46 @@ static void lis_kkt_sgs(const struct LIS_KKT_STRUCT *ctx,LIS_SCALAR *v)
         }
 }
 
+/* Check the supplied symmetric block matrix without sorting or changing
+ * caller CSR. Incoming adjacency lists and reusable row-position markers
+ * give O(n+nnz) work, including unsorted input. A missing counterpart is
+ * equivalent to zero. Use a local coefficient-relative tolerance. */
+static LIS_INT lis_kkt_check_symmetry(LIS_MATRIX a,LIS_INT *seen)
+{
+    LIS_INT i,j,k,p,err=LIS_SUCCESS;
+    LIS_INT *head=NULL,*next=NULL,*source=NULL;
+    const double tol=64.0*DBL_EPSILON;
+    if((size_t)a->nnz>SIZE_MAX/sizeof(LIS_INT))return LIS_OUT_OF_MEMORY;
+    head=lis_malloc((size_t)a->n*sizeof(*head),"KKT symmetry column heads");
+    if(!head){err=LIS_OUT_OF_MEMORY;goto done;}
+    if(a->nnz){
+        next=lis_malloc((size_t)a->nnz*sizeof(*next),"KKT symmetry links");
+        if(!next){err=LIS_OUT_OF_MEMORY;goto done;}
+        source=lis_malloc((size_t)a->nnz*sizeof(*source),"KKT symmetry rows");
+        if(!source){err=LIS_OUT_OF_MEMORY;goto done;}
+    }
+    for(i=0;i<a->n;i++)head[i]=seen[i]=-1;
+    for(i=0;i<a->n;i++)for(k=a->ptr[i];k<a->ptr[i+1];k++)
+    {
+        j=a->index[k];source[k]=i;next[k]=head[j];head[j]=k;
+    }
+    for(i=0;i<a->n;i++)
+    {
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)seen[a->index[k]]=k;
+        for(k=head[i];k>=0;k=next[k])
+        {
+            double u=a->value[k],v,scale;
+            p=seen[source[k]];v=p<0?0.0:a->value[p];
+            scale=fmax(fabs(u),fabs(v));
+            if(scale>0 && fabs(u/scale-v/scale)>tol){err=LIS_ERR_ILL_ARG;goto done;}
+        }
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)seen[a->index[k]]=-1;
+    }
+done:
+    lis_free(head);lis_free(next);lis_free(source);
+    return err;
+}
+
 /* Build and factor S=C+G Q G^T, for bounded constraint count.
  * Assumes symmetric K and C; reject inconsistent Schur symmetry and
  * nonpositive/numerically rank-deficient Schur pivots. */
@@ -53,7 +95,7 @@ static LIS_INT lis_kkt_dense_setup(struct LIS_KKT_STRUCT *ctx,LIS_MATRIX a)
 {
     LIS_INT i,j,k,m=ctx->n-ctx->np,np=ctx->np,nl=0,p=0;
     LIS_SCALAR *s,*v;
-    double d,scale=0.0,tol;
+    double d,tol,diagonal[LIS_KKT_DENSE_MAX],root[LIS_KKT_DENSE_MAX];
     for(i=0;i<np;i++)
         for(k=a->ptr[i];k<a->ptr[i+1];k++)
             if(a->index[k]<i)nl++;
@@ -100,22 +142,31 @@ static LIS_INT lis_kkt_dense_setup(struct LIS_KKT_STRUCT *ctx,LIS_MATRIX a)
             for(k=ctx->ptr[i];k<ctx->ptr[i+1];k++)
                 s[i*m+j]+=ctx->value[k]*v[ctx->index[k]];
     }
-    for(i=0;i<m*m;i++)
+    tol=64.0*DBL_EPSILON*m;
+    for(i=0;i<m*m;i++)if(!isfinite((double)s[i]))return LIS_BREAKDOWN;
+    for(i=0;i<m;i++)
     {
-        if(!isfinite((double)s[i]))return LIS_BREAKDOWN;
-        if(fabs(s[i])>scale)scale=fabs(s[i]);
+        diagonal[i]=s[i*m+i];
+        if(!(diagonal[i]>0.0))return LIS_BREAKDOWN;
+        root[i]=sqrt(diagonal[i]);
     }
-    if(!(scale>0))return LIS_BREAKDOWN;
-    tol=64.0*2.2204460492503131e-16*m;
+    /* Test symmetry before overwriting either triangle. Normalize by
+     * sqrt(S_ii S_jj), dividing by the larger root first to avoid
+     * avoidable overflow in the product or the first quotient. */
+    for(i=0;i<m;i++)for(j=0;j<i;j++)
+    {
+        double hi=fmax(root[i],root[j]),lo=fmin(root[i],root[j]);
+        double u=(s[i*m+j]/hi)/lo,vv=(s[j*m+i]/hi)/lo;
+        if(!isfinite(u)||!isfinite(vv)||fabs(u-vv)>tol)return LIS_BREAKDOWN;
+    }
     for(i=0;i<m;i++)
         for(j=0;j<=i;j++)
         {
-            if(fabs(s[i*m+j]/scale-s[j*m+i]/scale)>tol)return LIS_BREAKDOWN;
             d=0.5*s[i*m+j]+0.5*s[j*m+i];
             for(k=0;k<j;k++)d-=s[i*m+k]*s[j*m+k];
             if(i==j)
             {
-                if(!isfinite(d) || !(d/scale>tol))return LIS_BREAKDOWN;
+                if(!isfinite(d) || !(d/diagonal[i]>tol))return LIS_BREAKDOWN;
                 s[i*m+j]=sqrt(d);
             }
             else
@@ -237,6 +288,13 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
             seen[j]=i;
             if(i>=np && j<np)ng++;
         }
+    }
+    if(mode==2)
+    {
+        err=lis_kkt_check_symmetry(a,seen);
+        if(err){reason="mode 2 requires symmetric K, C and matching G transpose";goto done;}
+        /* Subsequent validation errors must retain the invalid-argument code. */
+        err=LIS_ERR_ILL_ARG;
     }
     if((size_t)ng>SIZE_MAX/sizeof(LIS_INT) ||
        (size_t)ng>SIZE_MAX/sizeof(LIS_SCALAR))

@@ -1,13 +1,29 @@
-name: FEA ILUTP benchmark
+name: ILUTP levels and benchmark
 
 on:
   push:
-    branches: [fea-quickstart]
+    branches: [fea-quickstart, pr-ilutp-openmp, pr-ilutp-review]
     paths:
       - 'examples/fea_quickstart/bench_ilutp_levels.c'
       - 'examples/fea_quickstart/bench_ilutp_matrix.py'
+      - 'examples/fea_quickstart/test_ilutp_tri_levels.c'
+      - 'src/precon/lis_ilutp_refactor.inc'
+      - 'src/precon/lis_precon_ilut.c'
+      - 'src/solver/lis_solver.c'
+      - '.github/workflows/fea-ilutp-benchmark.yml'
+  pull_request:
+    paths:
+      - 'examples/fea_quickstart/test_ilutp_tri_levels.c'
+      - 'src/precon/lis_ilutp_refactor.inc'
+      - 'src/precon/lis_precon_ilut.c'
+      - 'src/solver/lis_solver.c'
       - '.github/workflows/fea-ilutp-benchmark.yml'
   workflow_dispatch:
+    inputs:
+      oversubscribe:
+        description: Include an explicit 8-thread stress test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,49 +33,101 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  benchmark:
+  correctness:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: 4
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build instrumented OpenMP LIS
+        run: |
+          ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g -DLIS_TEST_ILUTP_TRI"
+          make -j2
+          ./libtool --tag=CC --mode=link cc -fopenmp -DLIS_TEST_ILUTP_TRI -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_ilutp_tri_levels.c src/liblis.la -lm -o examples/fea_quickstart/test_ilutp_tri_levels
+      - name: Verify actual parallel teams and bitwise correctness
+        run: |
+          test "$(nproc)" -ge 2
+          examples/fea_quickstart/test_ilutp_tri_levels
+          rc=0
+          OMP_NUM_THREADS=1 examples/fea_quickstart/test_ilutp_tri_levels || rc=$?
+          test "$rc" -eq 77
+
+  benchmark:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: bcsstk14
             set: bcsstruc2
+            sha256: 68e263d540c7be28aa9345387118e47201a6b935d3443fb98d0a8cac7731efaa
           - name: bcsstk24
             set: bcsstruc3
+            sha256: 42b02ae84daa7318517c4db031577657883251a82ed85a0ba20f428946643023
           - name: bcsstk25
             set: bcsstruc3
+            sha256: 3ad3d85c01436ed2e44a4be67491123089575d984f47f163c1aa8e0afb6e707d
+          - name: wide_pairs
+            set: synthetic
+            sha256: 0c8d07252bfddb3f0297f443321336b3cd76bf4c173a2e054b888a7260fe139b
     env:
       OMP_NUM_THREADS: 1
       OMP_DYNAMIC: 'FALSE'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build optimized real-double OpenMP LIS
         run: |
           ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O3 -g"
           make -j2
           ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O3 -g -Wall -Wextra examples/fea_quickstart/bench_ilutp_levels.c src/liblis.la -lm -o examples/fea_quickstart/bench_ilutp_levels
-      - name: Fetch public structural matrix
+      - name: Fetch or generate pinned matrix
         env:
           MATRIX: ${{ matrix.name }}
           SET: ${{ matrix.set }}
+          EXPECTED_SHA256: ${{ matrix.sha256 }}
         run: |
-          curl --fail --location --retry 2 --max-time 60 "https://math.nist.gov/pub/MatrixMarket2/Harwell-Boeing/$SET/$MATRIX.mtx.gz" -o "/tmp/$MATRIX.mtx.gz"
-          gzip -dc "/tmp/$MATRIX.mtx.gz" > "/tmp/$MATRIX.mtx"
-          sha256sum "/tmp/$MATRIX.mtx"
+          if [[ "$SET" == synthetic ]]; then
+            python3 - <<'PY'
+          n = 196608
+          with open("/tmp/wide_pairs.mtx", "w", encoding="ascii", newline="\n") as f:
+              f.write(f"%%MatrixMarket matrix coordinate real general\n{n} {n} {2*n}\n")
+              for i in range(1, n+1, 2):
+                  f.write(f"{i} {i} 4\n{i} {i+1} -0.4\n{i+1} {i} -0.7\n{i+1} {i+1} 4\n")
+          PY
+          else
+            curl --fail --location --retry 2 --max-time 60 "https://math.nist.gov/pub/MatrixMarket2/Harwell-Boeing/$SET/$MATRIX.mtx.gz" -o "/tmp/$MATRIX.mtx.gz"
+            gzip -dc "/tmp/$MATRIX.mtx.gz" > "/tmp/$MATRIX.mtx"
+          fi
+          printf '%s  %s\n' "$EXPECTED_SHA256" "/tmp/$MATRIX.mtx" | sha256sum -c -
           head -n 8 "/tmp/$MATRIX.mtx"
       - name: Compare reuse modes 1, 2, 3 and 4
         env:
           MATRIX: ${{ matrix.name }}
+          OVERSUBSCRIBE: ${{ inputs.oversubscribe || false }}
         run: |
+          # GNU nproc can honor OMP_NUM_THREADS/OMP_THREAD_LIMIT.
+          cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+          threads=(1)
+          for t in 2 3 4; do
+            if (( t <= cpus )); then threads+=("$t"); fi
+          done
+          if [[ "$OVERSUBSCRIBE" == true ]]; then threads+=(8); fi
+          printf 'Visible CPUs: %s; requested threads: %s\n' "$cpus" "${threads[*]}"
           python3 examples/fea_quickstart/bench_ilutp_matrix.py "/tmp/$MATRIX.mtx" \
             --bench examples/fea_quickstart/bench_ilutp_levels --out benchmark-results \
-            --threads 1 2 4 8 --modes 1 2 3 4 --md 2 --reps 3 --applies 50 \
+            --threads "${threads[@]}" --modes 1 2 3 4 --md 2 --reps 3 --applies 50 \
             --fill-limit 10000000 --memory-mib 4096 --timeout 40
+      - name: Record metadata in permanent job log
+        if: always()
+        run: |
+          if test -f benchmark-results/metadata.json; then cat benchmark-results/metadata.json; fi
       - name: Archive raw data, metadata, logs and summary
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: fea-ilutp-${{ matrix.name }}
           path: benchmark-results/

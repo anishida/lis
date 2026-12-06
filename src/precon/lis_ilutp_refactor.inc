@@ -41,6 +41,9 @@ typedef struct LIS_ILUTP_REUSE_STRUCT {
     LIS_INT upper_count,upper_max_width;
     LIS_INT *upper_offset,*upper_rows;
     int tri_policy_cap,tri_lower_threads,tri_upper_threads;
+#ifdef LIS_TEST_ILUTP_TRI
+    int tri_actual_lower,tri_actual_upper;
+#endif
 #endif
 } *LIS_ILUTP_REUSE;
 
@@ -126,11 +129,18 @@ static void reuse_tri_row(LIS_MATRIX_ILU f,const LIS_SCALAR *d,LIS_SCALAR *x,LIS
  * narrow levels, while worksharing handles wide levels. */
 static void reuse_tri_pass(LIS_MATRIX_ILU f,const LIS_SCALAR *d,LIS_SCALAR *x,
     LIS_INT n,LIS_INT count,LIS_INT max_width,const LIS_INT *offset,
-    const LIS_INT *rows,int threads)
+    const LIS_INT *rows,int threads,int backward
+#ifdef LIS_TEST_ILUTP_TRI
+    ,int *actual
+#endif
+    )
 {
     LIS_INT i;
+#ifdef LIS_TEST_ILUTP_TRI
+    *actual=1;
+#endif
     if(threads<2 || max_width<2*threads) {
-        if(d){for(i=n;i-->0;)reuse_tri_row(f,d,x,i);}
+        if(backward){for(i=n;i-->0;)reuse_tri_row(f,d,x,i);}
         else {for(i=0;i<n;i++)reuse_tri_row(f,d,x,i);}
         return;
     }
@@ -138,6 +148,12 @@ static void reuse_tri_pass(LIS_MATRIX_ILU f,const LIS_SCALAR *d,LIS_SCALAR *x,
     {
         LIS_INT l=0,begin,end,q;
         int width=2*omp_get_num_threads();
+#ifdef LIS_TEST_ILUTP_TRI
+#pragma omp master
+        {
+            *actual=omp_get_num_threads();
+        }
+#endif
         while(l<count) {
             begin=offset[l];end=offset[l+1];
             if(end-begin<width) {
@@ -199,6 +215,9 @@ static LIS_INT reuse_level_apply(LIS_PRECON p,LIS_SCALAR *x,int guarded,int *ran
     LIS_INT err;
     int threads=omp_get_max_threads(),lower,upper;
     *ran=0;
+#ifdef LIS_TEST_ILUTP_TRI
+    if(c)c->tri_actual_lower=c->tri_actual_upper=1;
+#endif
     if(!c||threads<2||threads>64||omp_in_parallel())return LIS_SUCCESS;
     if(guarded) {
         if(threads>omp_get_num_procs())threads=omp_get_num_procs();
@@ -227,11 +246,34 @@ static LIS_INT reuse_level_apply(LIS_PRECON p,LIS_SCALAR *x,int guarded,int *ran
     } else if(c->level_max_width<2*threads && c->upper_max_width<2*threads)
         return LIS_SUCCESS;
     reuse_tri_pass(p->L,NULL,x,c->n,c->level_count,c->level_max_width,
-                   c->level_offset,c->level_rows,lower);
+                   c->level_offset,c->level_rows,lower,0
+#ifdef LIS_TEST_ILUTP_TRI
+                   ,&c->tri_actual_lower
+#endif
+                   );
     reuse_tri_pass(p->U,p->D->value,x,c->n,c->upper_count,c->upper_max_width,
-                   c->upper_offset,c->upper_rows,upper);
+                   c->upper_offset,c->upper_rows,upper,1
+#ifdef LIS_TEST_ILUTP_TRI
+                   ,&c->tri_actual_upper
+#endif
+                   );
     *ran=1;return LIS_SUCCESS;
 }
+
+#ifdef LIS_TEST_ILUTP_TRI
+/* Private regression instrumentation; not present in normal builds.
+ * Actual team sizes are recorded inside parallel regions, not inferred
+ * from the requested team size or heuristic decision. */
+LIS_INT lis_test_ilutp_tri_stats(LIS_PRECON p,int *lower,int *upper,
+    LIS_INT *lower_width,LIS_INT *upper_width)
+{
+    LIS_ILUTP_REUSE c=p?p->ilutp_reuse:NULL;
+    if(!c||!lower||!upper||!lower_width||!upper_width)return LIS_ERR_ILL_ARG;
+    *lower=c->tri_actual_lower;*upper=c->tri_actual_upper;
+    *lower_width=c->level_max_width;*upper_width=c->upper_max_width;
+    return LIS_SUCCESS;
+}
+#endif
 
 /* A single team across the levels. Each worker owns a zero-initialized
  * dense scratch row. Consecutive narrow levels are executed by one worker

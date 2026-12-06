@@ -118,7 +118,9 @@ not infer SPD or alter A, b, or invdiag. No new persistent solver fields,
 matrix copy, or extra per-RHS workspace are required.
 
 With Z=M^-1 R and P=Z, the block Gram matrix is G=R^T Z.
-The step solves (P^T A P) Alpha=G. The update uses
+The weighted residual Gram is checked for asymmetry before averaging
+its off-diagonal pairs; the symmetric result is used consistently on
+both sides of the small projected solves. The step solves (P^T A P) Alpha=G. The update uses
 P_new=Z_new+P (G_old^-1 G_new). Rank loss and physical-residual
 certification reuse the same bounded width-one PCG recovery. The
 preconditioner is fixed; this is not flexible CG or support for arbitrary
@@ -135,6 +137,7 @@ classwise maximum diagonal; this is a heuristic and not a universal
 choice for shells, beams or mixed fields. Zero or negative diagonals
 and indefinite KKT systems are outside its scope.
 
+See lis_solve_block_pcg_diag(3) for the installed C API manual page.
 This initial addition is C-only, with the same real-double non-MPI
 CSR restrictions as native Block CG. Fortran wrappers, general fixed
 SPD operators, MPI and measured large-mesh speedups are not included.
