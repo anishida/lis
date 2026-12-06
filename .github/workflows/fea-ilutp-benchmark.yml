@@ -1,0 +1,66 @@
+name: FEA ILUTP benchmark
+
+on:
+  push:
+    branches: [fea-quickstart]
+    paths:
+      - 'examples/fea_quickstart/bench_ilutp_levels.c'
+      - 'examples/fea_quickstart/bench_ilutp_matrix.py'
+      - '.github/workflows/fea-ilutp-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fea-ilutp-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: bcsstk14
+            set: bcsstruc2
+          - name: bcsstk24
+            set: bcsstruc3
+          - name: bcsstk25
+            set: bcsstruc3
+    env:
+      OMP_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build optimized real-double OpenMP LIS
+        run: |
+          ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O3 -g"
+          make -j2
+          ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O3 -g -Wall -Wextra examples/fea_quickstart/bench_ilutp_levels.c src/liblis.la -lm -o examples/fea_quickstart/bench_ilutp_levels
+      - name: Fetch public structural matrix
+        env:
+          MATRIX: ${{ matrix.name }}
+          SET: ${{ matrix.set }}
+        run: |
+          curl --fail --location --retry 2 --max-time 60 "https://math.nist.gov/pub/MatrixMarket2/Harwell-Boeing/$SET/$MATRIX.mtx.gz" -o "/tmp/$MATRIX.mtx.gz"
+          gzip -dc "/tmp/$MATRIX.mtx.gz" > "/tmp/$MATRIX.mtx"
+          sha256sum "/tmp/$MATRIX.mtx"
+          head -n 8 "/tmp/$MATRIX.mtx"
+      - name: Compare reuse modes 1, 2, 3 and 4
+        env:
+          MATRIX: ${{ matrix.name }}
+        run: |
+          python3 examples/fea_quickstart/bench_ilutp_matrix.py "/tmp/$MATRIX.mtx" \
+            --bench examples/fea_quickstart/bench_ilutp_levels --out benchmark-results \
+            --threads 1 2 4 8 --modes 1 2 3 4 --md 2 --reps 3 --applies 50 \
+            --fill-limit 10000000 --memory-mib 4096 --timeout 40
+      - name: Archive raw data, metadata, logs and summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fea-ilutp-${{ matrix.name }}
+          path: benchmark-results/
+          if-no-files-found: warn
