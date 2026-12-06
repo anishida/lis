@@ -235,7 +235,13 @@ static int test_wide_levels(void)
     OK(setup(&s));
     OK(lis_solver_set_option("-ilutp_reuse 2",s));
     CHECK(s->ilutp_reuse==2);
-    CHECK(lis_solver_set_option("-ilutp_reuse 3",s)==LIS_ERR_ILL_ARG);
+    OK(lis_solver_set_option("-ilutp_reuse 3",s));
+    CHECK(s->ilutp_reuse==3);
+    OK(lis_solver_set_option("-ilutp_reuse 4",s));
+    CHECK(s->ilutp_reuse==4);
+    CHECK(lis_solver_set_option("-ilutp_reuse 5",s)==LIS_ERR_ILL_ARG);
+    CHECK(s->ilutp_reuse==4);
+    OK(lis_solver_set_option("-ilutp_reuse 2",s));
     CHECK(s->ilutp_reuse==2);
     OK(lis_vector_duplicate(A,&b)); OK(lis_vector_duplicate(A,&x));
     OK(lis_vector_duplicate(A,&t)); OK(lis_vector_duplicate(A,&r));
