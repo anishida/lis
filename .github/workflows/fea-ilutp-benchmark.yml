@@ -109,7 +109,8 @@ jobs:
           MATRIX: ${{ matrix.name }}
           OVERSUBSCRIBE: ${{ inputs.oversubscribe || false }}
         run: |
-          cpus=$(nproc)
+          # GNU nproc can honor OMP_NUM_THREADS/OMP_THREAD_LIMIT.
+          cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
           threads=(1)
           for t in 2 3 4; do
             if (( t <= cpus )); then threads+=("$t"); fi
