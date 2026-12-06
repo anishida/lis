@@ -1,0 +1,119 @@
+name: FEA quickstart
+
+on:
+  push:
+    branches: [fea-quickstart]
+    paths:
+      - 'examples/fea_quickstart/**'
+      - 'src/solver/lis_solver_cg.c'
+      - 'src/solver/lis_solver.c'
+      - 'src/precon/lis_precon_kkt.inc'
+      - 'src/precon/lis_precon_ilut.c'
+      - 'src/precon/lis_ilutp_refactor.inc'
+      - 'doc/ilutp-symbolic.md'
+      - 'test/testcondense_lis.c'
+      - 'doc/kkt-schur.md'
+      - 'include/lis.h'
+      - 'doc/block-cg.md'
+      - '.github/workflows/fea-quickstart.yml'
+  pull_request:
+    paths:
+      - 'examples/fea_quickstart/**'
+      - 'src/solver/lis_solver_cg.c'
+      - 'src/solver/lis_solver.c'
+      - 'src/precon/lis_precon_kkt.inc'
+      - 'src/precon/lis_precon_ilut.c'
+      - 'src/precon/lis_ilutp_refactor.inc'
+      - 'doc/ilutp-symbolic.md'
+      - 'test/testcondense_lis.c'
+      - 'doc/kkt-schur.md'
+      - 'include/lis.h'
+      - 'doc/block-cg.md'
+      - '.github/workflows/fea-quickstart.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fea-quickstart-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  serial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Standalone rigid mode regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm
+          /tmp/test_rbm
+          cc -std=c99 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm_asan
+          /tmp/test_rbm_asan
+      - name: Fallback policy regression
+        run: python3 examples/fea_quickstart/test_auto.py
+      - name: Build real serial LIS
+        run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
+          make -j2
+      - name: Native Block CG and diagonal PCG regression
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_block_pcg.c src/liblis.la -lm -o examples/fea_quickstart/test_block_pcg
+          examples/fea_quickstart/test_block_pcg
+          test/testmatvecblock
+      - name: Native KKT SGS and dense Schur regression
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_kkt_dense.c src/liblis.la -lm -o examples/fea_quickstart/test_kkt_dense
+          examples/fea_quickstart/test_kkt_dense
+          test/testcondense_lis
+      - name: Build and smoke-test FEA profiles
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
+          cat >/tmp/fea.mtx <<'EOF'
+          %%MatrixMarket matrix coordinate real symmetric
+          4 4 4
+          1 1 4
+          2 2 5
+          3 3 6
+          4 4 7
+          EOF
+          cat >/tmp/geo.txt <<'EOF'
+          2 2
+          0 0 0 1
+          1 0 2 3
+          EOF
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx spd
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx general
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced /tmp/geo.txt
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-light
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-strong
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-max
+          python3 examples/fea_quickstart/fea_auto.py /tmp/fea.mtx --memory-mib 256 --timeout 15 --max-attempts 2 >/tmp/result.csv
+          grep -q '^general,.*1$' /tmp/result.csv
+          if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
+
+      - name: Full generic FEA profile regression
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/fea_typed.c src/liblis.la -lm -o examples/fea_quickstart/fea_typed
+          python3 examples/fea_quickstart/test_profiles.py
+
+  openmp-tri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: 4
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build OpenMP LIS
+        run: |
+          ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
+          make -j2
+      - name: Compare triangular level and serial applications
+        run: |
+          ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_ilutp_tri_levels.c src/liblis.la -lm -o examples/fea_quickstart/test_ilutp_tri_levels
+          examples/fea_quickstart/test_ilutp_tri_levels
