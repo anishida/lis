@@ -150,7 +150,9 @@ static void reuse_tri_pass(LIS_MATRIX_ILU f,const LIS_SCALAR *d,LIS_SCALAR *x,
         int width=2*omp_get_num_threads();
 #ifdef LIS_TEST_ILUTP_TRI
 #pragma omp master
-        *actual=omp_get_num_threads();
+        {
+            *actual=omp_get_num_threads();
+        }
 #endif
         while(l<count) {
             begin=offset[l];end=offset[l+1];
