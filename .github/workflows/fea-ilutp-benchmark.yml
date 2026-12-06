@@ -55,7 +55,7 @@ jobs:
           test "$rc" -eq 77
 
   benchmark:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 55
     strategy:
