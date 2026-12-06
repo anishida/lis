@@ -1729,6 +1729,13 @@ static LIS_INT lis_ilut_factor_apply(LIS_SOLVER solver,LIS_VECTOR rhs,
     if(pc->ilutp_colperm && pc->ilutp_symbolic_factor && pc->ilutp_symbolic_valid) {
         LIS_INT k; LIS_SCALAR *x=sol->value; LIS_MATRIX_ILU L=pc->L,U=pc->U;
         memcpy(x,rhs->value,(size_t)n*sizeof(*x));
+#if defined(_OPENMP) && !defined(USE_MPI)
+        if(!adjoint && solver->ilutp_reuse>=3) {
+            int ran=0;
+            err=reuse_level_apply(pc,x,solver->ilutp_reuse==4,&ran);
+            if(err || ran)return err;
+        }
+#endif
         if(!adjoint) {
             for(i=0;i<n;i++) {LIS_SCALAR v=x[i];for(k=0;k<L->nnz[i];k++) v-=L->value[i][k]*x[L->index[i][k]];x[i]=v;}
             for(i=n;i-->0;) {LIS_SCALAR v=x[i];for(k=0;k<U->nnz[i];k++) v-=U->value[i][k]*x[U->index[i][k]];x[i]=pc->D->value[i]*v;}

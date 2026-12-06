@@ -5,7 +5,7 @@ exact minimum-degree ordering, direct permuted CSR assembly and numerical
 refresh. It does not import the historical benchmark archive or GLI patches.
 
 Configuration (all options shown below default to 0; `-ilutp_symbolic`
-accepts 0/1, `-ilutp_md` and `-ilutp_reuse` accept 0/1/2):
+accepts 0/1, `-ilutp_md` accepts 0/1/2 and `-ilutp_reuse` accepts 0/1/2/3/4):
 
     -i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0
     -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1
@@ -19,7 +19,7 @@ cached or refreshed by this path. A zero or unusable numeric pivot fails
 rather than altering the symbolic graph. Explicit symbolic
 selection rejects unsupported inputs instead of silently selecting a
 different factorization. OpenMP outer Krylov operations may use threads;
-triangular substitutions remain serial. Minimum degree is optional;
+triangular substitutions remain serial unless reuse mode 3 is selected. Minimum degree is optional;
 reuse requires minimum degree and frozen-pattern sequence refresh policy.
 
 The cache belongs to the preconditioner, not application user_data.
@@ -522,3 +522,69 @@ and reciprocal diagonal, byte for byte with the actual existing
 non-symbolic FP64-then-pack path on an exactly representable dyadic
 5-by-5 fixture. This establishes layout compatibility for that fixture,
 not general bitwise equivalence of numerical factorization.
+
+## Optional OpenMP dependency-level triangular apply
+
+Set `-ilutp_reuse 3` for full FP64 symbolic ILUTP with MD or native
+nested-dissection ordering. Mode 3 retains mode 2's parallel numeric
+refresh and additionally schedules forward L and backward U substitution
+using row-dependency levels. Modes 0–2 are unchanged. The schedules are
+owned by the existing reuse session, constructed lazily, and retained
+across fixed-pattern numerical refreshes. Each row is computed in its
+original coefficient order. Rows in the same level are independent;
+barriers separate dependency groups. Consecutive narrow levels execute
+on one worker, and an entirely narrow factor uses the serial kernel.
+No per-thread n-vector scratch is required for application. Additional
+cached storage for the upper factor is O(n) indices (offsets and rows).
+
+The ordinary forward apply may use 2–64 OpenMP threads; the adjoint
+retains serial scatter substitution to avoid races. A non-OpenMP build,
+one thread, nested parallel region, unavailable optional schedule memory,
+or both schedules too narrow uses serial substitution. FP32 packed
+factors, dynamic pivoting, MPI, and RAS are not supported by this mode.
+The same preconditioner instance must not be used concurrently.
+No public layout change or dependency is added. The existing sequence
+configuration compares the reuse mode and retires a changed cache.
+
+The focused OpenMP regression uses wide disconnected nonsymmetric
+blocks and a narrow chain, compares results bit-for-bit to one-thread
+application on the same factors, exercises in-place apply and adjoint,
+and repeats after two numeric refreshes. CI is configured for four
+threads. Correctness is not a speed guarantee: dense barriers, narrow
+levels, poor row load balance and memory bandwidth can limit speedup.
+Measure setup, refresh, apply, total solve and peak RSS on representative
+large FE problems before changing production defaults.
+
+## Guarded work-based triangular scheduling (mode 4)
+
+The first public structural matrix benchmark (run 47688849667)
+completed all 108 runs successfully. Median warm apply times in ms for
+mode 3 were:
+
+| Matrix | 1 thread | 2 threads | 4 threads | 8 threads |
+|---|---:|---:|---:|---:|
+| bcsstk14 | 0.182 | 0.280 | 0.258 | 0.851 |
+| bcsstk24 | 0.528 | 0.588 | 0.597 | 3.692 |
+| bcsstk25 | 4.768 | 5.176 | 5.356 | 13.167 |
+
+This is a negative performance result, not evidence for enabling mode 3
+by default. See https://github.com/3rav/lis/actions/runs/47688849667.
+The maximum sequence residual was 6.89e-15 and maximum relative forward
+error 1.21e-11. Hosted runners may be oversubscribed at eight threads.
+
+Mode 4 preserves mode 2's refresh behavior but chooses separate
+forward L and U apply teams from 1, 2, 4, 8, 16, 32, 64, bounded by
+the configured team, OpenMP processor count and thread limit.
+The work model counts rows plus strict triangular coefficients, assumes
+the longest row and average per-worker work bound the parallel group
+cost, charges 8192 coefficient-equivalents per barrier group and 32768
+per team startup, and requires predicted savings above 20% of serial
+work. These are conservative uncalibrated heuristics, not measured
+latencies or a speed guarantee. Narrow consecutive groups are charged
+as one barrier. The decision is cached for the last effective thread
+cap and survives same-pattern numerical refresh. If both factors
+choose one thread, the ordinary serial substitution is used and no
+subsequent schedule scan is required at that cap. The first call still
+includes schedule construction and policy cost. Adjoint stays serial;
+modes 0–3 are unchanged. Thread affinity and CPU quota can differ from
+OpenMP processor count. The mode remains opt-in.
