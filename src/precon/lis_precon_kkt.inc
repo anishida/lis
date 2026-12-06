@@ -59,16 +59,21 @@ static LIS_INT lis_kkt_dense_setup(struct LIS_KKT_STRUCT *ctx,LIS_MATRIX a)
             if(a->index[k]<i)nl++;
     if((size_t)nl>SIZE_MAX/sizeof(LIS_INT) ||
        (size_t)nl>SIZE_MAX/sizeof(LIS_SCALAR))return LIS_OUT_OF_MEMORY;
+    /* Stop at the first allocation failure; the caller owns cleanup
+     * of the partially initialized context. */
     ctx->lptr=lis_malloc(((size_t)np+1)*sizeof(*ctx->lptr),"KKT SGS row pointers");
+    if(!ctx->lptr)return LIS_OUT_OF_MEMORY;
     if(nl)
     {
         ctx->lindex=lis_malloc((size_t)nl*sizeof(*ctx->lindex),"KKT SGS indices");
+        if(!ctx->lindex)return LIS_OUT_OF_MEMORY;
         ctx->lvalue=lis_malloc((size_t)nl*sizeof(*ctx->lvalue),"KKT SGS values");
+        if(!ctx->lvalue)return LIS_OUT_OF_MEMORY;
     }
     ctx->chol=lis_malloc((size_t)m*m*sizeof(*ctx->chol),"KKT dense Schur");
+    if(!ctx->chol)return LIS_OUT_OF_MEMORY;
     ctx->work=lis_malloc((size_t)np*sizeof(*ctx->work),"KKT SGS scratch");
-    if(!ctx->lptr || (nl && (!ctx->lindex || !ctx->lvalue)) ||
-       !ctx->chol || !ctx->work)return LIS_OUT_OF_MEMORY;
+    if(!ctx->work)return LIS_OUT_OF_MEMORY;
     ctx->lptr[0]=0;
     for(i=0;i<np;i++)
     {
