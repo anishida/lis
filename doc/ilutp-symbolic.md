@@ -5,7 +5,7 @@ exact minimum-degree ordering, direct permuted CSR assembly and numerical
 refresh. It does not import the historical benchmark archive or GLI patches.
 
 Configuration (all options shown below default to 0; `-ilutp_symbolic`
-accepts 0/1, `-ilutp_md` and `-ilutp_reuse` accept 0/1/2):
+accepts 0/1, `-ilutp_md` accepts 0/1/2 and `-ilutp_reuse` accepts 0/1/2/3/4):
 
     -i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0
     -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1
@@ -19,7 +19,7 @@ cached or refreshed by this path. A zero or unusable numeric pivot fails
 rather than altering the symbolic graph. Explicit symbolic
 selection rejects unsupported inputs instead of silently selecting a
 different factorization. OpenMP outer Krylov operations may use threads;
-triangular substitutions remain serial. Minimum degree is optional;
+triangular substitutions remain serial unless reuse mode 3 or 4 is selected. Minimum degree is optional;
 reuse requires minimum degree and frozen-pattern sequence refresh policy.
 
 The cache belongs to the preconditioner, not application user_data.
@@ -465,7 +465,7 @@ may round to zero. No pivoting or diagonal perturbation is added.
 
 This is an opt-in cold-start path for real-double int32 non-MPI CSR
 with structurally symmetric sorted unique entries. Existing FP64 and
-non-symbolic FP32 behavior is unchanged. Numeric reuse (both modes),
+non-symbolic FP32 behavior is unchanged. Numeric reuse (all nonzero modes),
 nonzero pivot threshold, scaling and other unsupported symbolic
 combinations are rejected. The layout is the same row-major L/U layout
 as `lis_ilutp_pack_fp32`, with unscaled U coefficients and FP64 reciprocal
@@ -522,3 +522,171 @@ and reciprocal diagonal, byte for byte with the actual existing
 non-symbolic FP64-then-pack path on an exactly representable dyadic
 5-by-5 fixture. This establishes layout compatibility for that fixture,
 not general bitwise equivalence of numerical factorization.
+
+## Optional OpenMP dependency-level triangular apply
+
+Set `-ilutp_reuse 3` for full FP64 symbolic ILUTP with MD or native
+nested-dissection ordering. Mode 3 retains mode 2's parallel numeric
+refresh and additionally schedules forward L and backward U substitution
+using row-dependency levels. Modes 0–2 are unchanged. The schedules are
+owned by the existing reuse session, constructed lazily, and retained
+across fixed-pattern numerical refreshes. Each row is computed in its
+original coefficient order. Rows in the same level are independent;
+barriers separate dependency groups. Consecutive narrow levels execute
+on one worker, and an entirely narrow factor uses the serial kernel.
+No per-thread n-vector scratch is required for application. Additional
+cached storage for the upper factor is O(n) indices (offsets and rows).
+
+The ordinary forward apply may use 2–64 OpenMP threads; the adjoint
+retains serial scatter substitution to avoid races. A non-OpenMP build,
+one thread, nested parallel region, unavailable optional schedule memory,
+or both schedules too narrow uses serial substitution. FP32 packed
+factors, dynamic pivoting, MPI, and RAS are not supported by this mode.
+The same preconditioner instance must not be used concurrently.
+No public layout change or dependency is added. The existing sequence
+configuration compares the reuse mode and retires a changed cache.
+
+The focused OpenMP regression uses wide disconnected nonsymmetric
+blocks and a narrow chain, compares results bit-for-bit to one-thread
+application on the same factors, exercises in-place apply and adjoint,
+and repeats after two numeric refreshes. An instrumented build additionally
+checks actual team sizes inside the parallel regions, not merely the
+requested team size. It checks mode 3's wide path, mode 4's small-workload
+serial path and mode 4's parallel path on 196608 rows of independent
+nonsymmetric 2-by-2 blocks using the unchanged production heuristic.
+All thread counts from 2 through the available cap (at most 8) are tested,
+including 3. A one-thread environment returns skip status 77. The private
+LIS_TEST_ILUTP_TRI instrumentation is absent from ordinary builds. Correctness is not a speed guarantee: dense barriers, narrow
+levels, poor row load balance and memory bandwidth can limit speedup.
+Measure setup, refresh, apply, total solve and peak RSS on representative
+large FE problems before changing production defaults.
+
+## Guarded work-based triangular scheduling (mode 4)
+
+The first public structural matrix benchmark (run 47688849667)
+completed all 108 runs successfully. Median warm apply times in ms for
+mode 3 were:
+
+| Matrix | 1 thread | 2 threads | 4 threads | 8 threads |
+|---|---:|---:|---:|---:|
+| bcsstk14 | 0.182 | 0.280 | 0.258 | 0.851 |
+| bcsstk24 | 0.528 | 0.588 | 0.597 | 3.692 |
+| bcsstk25 | 4.768 | 5.176 | 5.356 | 13.167 |
+
+This is a negative performance result, not evidence for enabling mode 3
+by default. See https://github.com/3rav/lis/actions/runs/47688849667.
+The maximum sequence residual was 6.89e-15 and maximum relative forward
+error 1.21e-11. Hosted runners may be oversubscribed at eight threads.
+
+Mode 4 preserves mode 2's refresh behavior but chooses separate
+forward L and U apply teams from 1, 2, 4, 8, 16, 32, 64, bounded by
+the configured team, OpenMP processor count and thread limit.
+The work model counts rows plus strict triangular coefficients, assumes
+the longest row and average per-worker work bound the parallel group
+cost, charges 8192 coefficient-equivalents per barrier group and 32768
+per team startup, and requires predicted savings above 20% of serial
+work. These are conservative uncalibrated heuristics, not measured
+latencies or a speed guarantee. Narrow consecutive groups are charged
+as one barrier. The decision is cached for the last effective thread
+cap and survives same-pattern numerical refresh. If both factors
+choose one thread, the ordinary serial substitution is used and no
+subsequent schedule scan is required at that cap. The first call still
+includes schedule construction and policy cost. Adjoint stays serial;
+modes 0–3 are unchanged. Thread affinity and CPU quota can differ from
+OpenMP processor count. The mode remains opt-in.
+
+### Retained mode-4 measurements (2026-12-06)
+
+The second benchmark campaign (144 successful processes, three independent
+repetitions per mode/thread/matrix) used commit
+`ca6e3fe346140ab1a601d15dd9c16631fffd3509`, Ubuntu 26.04 hosted runners,
+Linux 7.0.0-1020-azure, glibc 2.43, GCC 15.2.0
+(Ubuntu 15.2.0-16ubuntu1), -O3 -g, requested ND=2,
+50 warm applications per process and 3 manufactured sequence solves.
+The original metadata records 4 logical/affinity CPUs (2 cores with
+2 threads/core). bcsstk14 ran on AMD EPYC 7763; bcsstk24 and bcsstk25
+on AMD EPYC 9V45. Thus 8 requested threads were oversubscribed.
+Measurements on different VMs are not directly comparable.
+
+All 48 original summary rows, including ranges, setup, refresh, sequence
+time, RSS and residual/error certificates, are retained in
+[ilutp-level-bench-20261206.csv](ilutp-level-bench-20261206.csv).
+Median warm triangular apply times (ms):
+
+| Matrix | Requested threads | Mode 1 | Mode 3 | Mode 4 |
+|---|---:|---:|---:|---:|
+| bcsstk14 | 1 | 0.212 | 0.213 | 0.212 |
+| bcsstk14 | 2 | 0.212 | 0.294 | 0.213 |
+| bcsstk14 | 4 | 0.239 | 0.282 | 0.240 |
+| bcsstk14 | 8 | 0.213 | 0.904 | 0.212 |
+| bcsstk24 | 1 | 0.293 | 0.326 | 0.309 |
+| bcsstk24 | 2 | 0.253 | 0.433 | 0.259 |
+| bcsstk24 | 4 | 0.324 | 0.492 | 0.275 |
+| bcsstk24 | 8 | 0.289 | 4.094 | 0.282 |
+| bcsstk25 | 1 | 3.561 | 3.525 | 4.019 |
+| bcsstk25 | 2 | 3.601 | 4.138 | 3.495 |
+| bcsstk25 | 4 | 3.535 | 4.750 | 3.802 |
+| bcsstk25 | 8 | 4.157 | 11.622 | 4.080 |
+
+Mode 4 avoids much of the overhead of mode 3, particularly when
+oversubscribed. This campaign does not establish a speedup over the
+best serial configuration or over mode 2 end-to-end. Nor do the
+timings establish that mode 4 actually selected parallel teams:
+the separate instrumented regression is designed to establish that.
+These matrices have only 1806, 3562 and 15439 equations; they are
+small structural examples, not evidence for large FE performance.
+The mode remains experimental and opt-in.
+
+The new workflow checks SHA256 of decompressed Matrix Market inputs
+against the following observed hashes, and pins its Actions revisions:
+
+| Matrix | SHA256 |
+|---|---|
+| bcsstk14 | 68e263d540c7be28aa9345387118e47201a6b935d3443fb98d0a8cac7731efaa |
+| bcsstk24 | 42b02ae84daa7318517c4db031577657883251a82ed85a0ba20f428946643023 |
+| bcsstk25 | 3ad3d85c01436ed2e44a4be67491123089575d984f47f163c1aa8e0afb6e707d |
+
+A deterministic 196608-row wide-pair synthetic benchmark is also
+included, explicitly not a physical FE matrix. It isolates broad
+dependencies rather than claiming realistic mesh performance. The
+workflow normally requests only 1, 2, 3 and 4 threads that fit the
+visible CPU count; eight is a separate manual stress option. Use
+larger, application-supplied sorted structurally symmetric Matrix
+Market inputs on dedicated hardware with the same Python launcher
+for practical scaling studies. The full-factor entry limit is not
+a bound on total memory. Linux RLIMIT_AS also counts virtual mappings
+and thread stacks; a failed trial may reflect virtual address
+reservation rather than physical RAM exhaustion. The benchmark
+records such failures rather than silently excluding them.
+
+### Wide dependency benchmark and verified parallel path
+
+The expanded campaign at commit `072b1067ec770d08d7bc6a86281111b88968461e`
+completed 192 certified processes (four matrices, four modes, 1–4
+requested threads, three repetitions). The 64 complete summary groups
+are retained in [CSV](ilutp-level-bench-wide-20261206.csv) with
+[hardware, compiler and settings metadata](ilutp-level-bench-wide-20261206.json).
+The wide-pair fixture (196608 rows, independent 2-by-2 blocks) ran on
+an AMD EPYC 9V45 hosted VM, 4 logical CPUs, GCC 15.2.0, -O3 -g.
+Instrumented regression independently observed actual mode-4 teams
+of 2/2, 2/2 and 4/4 for requested counts 2, 3 and 4; both factor
+widths were 98304. Bitwise serial agreement, alias, transpose,
+two refreshes, the one-thread skip and invalid configurations passed.
+
+Median warm apply (ms), wide-pair fixture:
+
+| Requested threads | Mode 1 | Mode 2 | Mode 3 | Mode 4 |
+|---:|---:|---:|---:|---:|
+| 1 | 0.853 | 0.887 | 0.894 | 0.904 |
+| 2 | 1.002 | 0.855 | 0.662 | 0.662 |
+| 3 | 0.868 | 0.924 | 0.712 | 0.618 |
+| 4 | 0.886 | 0.881 | 0.709 | 0.661 |
+
+The best mode-4 warm apply is 1.38x faster than the best mode-1
+warm apply on this synthetic fixture. The best full sequence time
+among mode 4 runs was 0.05905 s versus 0.05552 s for mode 1:
+no end-to-end benefit over the best serial-factor baseline is established.
+This disconnected graph is deliberately favorable to level scheduling,
+not representative of a large FE mesh. The mode remains experimental.
+Expensive external-input benchmarking is manual (workflow_dispatch);
+only correctness runs automatically.

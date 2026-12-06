@@ -1909,7 +1909,8 @@ EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	testcondense_differential.sh \
 	../examples/fea_quickstart/test_block_pcg.c \
 	../examples/fea_quickstart/test_kkt_dense.c \
-	../examples/fea_quickstart/fea_dof_scale.h
+	../examples/fea_quickstart/fea_dof_scale.h \
+	../examples/fea_quickstart/test_ilutp_tri_levels.c
 testdir = ${prefix}/share/examples/lis
 test_DATA = testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx
 test_SCRIPTS = defs test.sh
@@ -2075,7 +2076,8 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) $(DEFAULT
 @ENABLE_SAAMG_TRUE@	$(AM_LDFLAGS) $(LDFLAGS) -o $@ $(LIBS) $(CLIBS)
 
 CLEANFILES = *.il test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
-	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT)
+	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
+	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT)
 TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \
                     enable_f90=$(enable_f90) \
                     enable_fortran=$(enable_fortran) \
@@ -5390,6 +5392,18 @@ test_block_pcg$(EXEEXT):
 test_kkt_dense$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_kkt_dense.c -o test_kkt_dense.$(OBJEXT)
 	$(LINK) test_kkt_dense.$(OBJEXT) $(LDADD) $(LIBS)
+
+# Native focused regressions (ilutp); part of make check, not installed.
+check-local: check-fea-ilutp
+.PHONY: check-fea-ilutp test_ilutp_tri_levels$(EXEEXT)
+check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
+	@set -e; for t in test_ilutp_tri_levels$(EXEEXT); do \
+	  rc=0; ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac; \
+	done
+test_ilutp_tri_levels$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
+	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.
