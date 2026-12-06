@@ -133,6 +133,7 @@ done:
 }
 int main(int argc,char **argv){
     int failed;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 77;
     if(lis_initialize(&argc,&argv))return 1;
     failed=run();
     if(lis_finalize())return 1;

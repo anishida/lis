@@ -193,6 +193,7 @@ done:
 }
 int main(int argc,char **argv){
     int fail;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 77;
     if(lis_initialize(&argc,&argv))return 1;
     fail=run()|reject_singular()|scaled_constraints()|reject_asymmetry();
     if(lis_finalize())return 1;

@@ -531,3 +531,20 @@ testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
 TESTS += testbicgstablinit$(EXEEXT)
 
+
+# Native focused regressions (pcg-kkt); part of make check, not installed.
+check-local: check-fea-pcg-kkt
+.PHONY: check-fea-pcg-kkt test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT)
+EXTRA_DIST += ../examples/fea_quickstart/test_block_pcg.c ../examples/fea_quickstart/test_kkt_dense.c ../examples/fea_quickstart/fea_dof_scale.h
+CLEANFILES += test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT)
+check-fea-pcg-kkt: test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT)
+	@set -e; for t in test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT); do \
+	  rc=0; ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac; \
+	done
+test_block_pcg$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_block_pcg.c -o test_block_pcg.$(OBJEXT)
+	$(LINK) test_block_pcg.$(OBJEXT) $(LDADD) $(LIBS)
+test_kkt_dense$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_kkt_dense.c -o test_kkt_dense.$(OBJEXT)
+	$(LINK) test_kkt_dense.$(OBJEXT) $(LDADD) $(LIBS)
