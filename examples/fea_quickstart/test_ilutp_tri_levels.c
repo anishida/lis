@@ -54,7 +54,8 @@ static int run(int narrow,int mode,int large,int capacity)
             OK(lis_matrix_set_value(LIS_INS_VALUE,i,j,i==j?4.0:(j<i?-0.7:-0.4),a));
         }
     }
-    OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));OK(lis_matrix_assemble(a));
+    if(!large)OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));
+    OK(lis_matrix_assemble(a));
     OK(lis_solver_create(&s));OK(lis_solver_set_option((char*)opt,s));
     if(mode==4)OK(lis_solver_set_option("-ilutp_reuse 4",s));
     if(large)OK(lis_solver_set_option("-ilutp_md 2 -ilutp_full_limit 1000000",s));
