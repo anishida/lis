@@ -416,8 +416,9 @@ matrix order. Labels are dense, with 1..16 rows per group; 2..8 modes are
 accepted by this example. Groups need not be contiguous. The application
 must provide meaningful candidates (e.g. translations/rotations for
 elasticity or field-wise constants for a suitable vector diffusion
-problem). The current experimental grouped-aggregation path retains
-scalar smoothing; it is **not** yet the complete vector AMG. It does not
+problem). The separately developed grouped AMG API uses variable-width block smoothing
+when the complete vector MFAMG extension is available. The example does not
+claim production-ready performance. It does not
 infer a mesh, constraints, or physical fields.
 
 All optional commands target non-MPI real-double int32 CSR and report a
@@ -429,3 +430,9 @@ grouped AMG 0. Failed certificates give nonzero exit; a successful
 manufactured linear solve is not an FE equilibrium certificate.
 Timings include different setup/update work and are not directly
 comparable across profiles. No speedup or production readiness is claimed.
+
+### Optional API integration in CI
+
+The quickstart workflow independently detects advertised API declarations in the headers, compiles all available optional features and checks the exact profile set with `test_next.py`. A declared API that fails to compile or link is a hard failure. This runs on pull requests and pushes affecting the native extensions, including after they merge into develop. The no-feature build remains a separate regression. On a fully integrated branch, run `FEA_NEXT_REQUIRE_ALL=1 bash examples/fea_quickstart/test_next_features.sh` (add `-fopenmp` for an OpenMP build). The expected all-seven check fails if any extension is missing.
+
+The drivers retain their documented native stopping policies: base scalar profiles require native SUCCESS plus the physical certificate; optional Ruiz/fallback accept the native API's independent certificate even after numerical stopping statuses, while structural/grouped and other optional native solves check solver status. The application driver independently checks physical residual at 1e-8; forward error is reported and the manufactured regression imposes a separate 1e-6 threshold. Do not equate example-level certificates with native stopping criteria or production FE equilibrium.

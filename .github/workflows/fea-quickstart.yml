@@ -2,7 +2,6 @@ name: FEA quickstart
 
 on:
   push:
-    branches: [fea-quickstart]
     paths:
       - 'examples/fea_quickstart/**'
       - 'src/solver/lis_solver_cg.c'
@@ -14,6 +13,10 @@ on:
       - 'test/testcondense_lis.c'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
+      - 'include/lis_matrix_split_view.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'src/matrix/lis_matrix_split_view_i64.c'
+      - 'src/precon/lis_precon_mfamg.c'
       - 'doc/block-cg.md'
       - '.github/workflows/fea-quickstart.yml'
   pull_request:
@@ -28,6 +31,10 @@ on:
       - 'test/testcondense_lis.c'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
+      - 'include/lis_matrix_split_view.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'src/matrix/lis_matrix_split_view_i64.c'
+      - 'src/precon/lis_precon_mfamg.c'
       - 'doc/block-cg.md'
       - '.github/workflows/fea-quickstart.yml'
   workflow_dispatch:
@@ -46,7 +53,7 @@ jobs:
     env:
       OMP_NUM_THREADS: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Standalone rigid mode regression
         run: |
           cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm
@@ -63,6 +70,8 @@ jobs:
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
           python3 examples/fea_quickstart/test_next.py
+      - name: Integrate every advertised optional native API
+        run: bash examples/fea_quickstart/test_next_features.sh
       - name: Native Block CG and diagonal PCG regression
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_block_pcg.c src/liblis.la -lm -o examples/fea_quickstart/test_block_pcg
@@ -112,11 +121,13 @@ jobs:
       OMP_NUM_THREADS: 4
       OMP_DYNAMIC: 'FALSE'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build OpenMP LIS
         run: |
           ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
+      - name: Integrate advertised optional APIs under OpenMP
+        run: bash examples/fea_quickstart/test_next_features.sh -fopenmp
       - name: Compare triangular level and serial applications
         run: |
           ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_ilutp_tri_levels.c src/liblis.la -lm -o examples/fea_quickstart/test_ilutp_tri_levels
