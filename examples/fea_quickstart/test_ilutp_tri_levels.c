@@ -116,6 +116,44 @@ done:
     lis_free(ptr);lis_free(index);lis_free(value);
     return fail;
 }
+/* Verify that the new modes do not bypass the existing symbolic
+ * configuration guards. Neither a rejected setup nor parser failure
+ * is treated as a successful serial fallback. */
+static int reject_unsupported(void)
+{
+    LIS_MATRIX a=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;
+    LIS_INT rc;int mode,j,fail=1;
+    const char *invalid[]={"-ilutp 2","-ilutp_threshold 0.5",
+        "-ilutp_md 0","-ilutp_full 0","-ilutp_symbolic 0","-scale jacobi"};
+    const char *bad_options[]={"-ilutp_reuse 5","-ilutp_reuse -1",
+        "-ilutp_reuse 03","-ilutp_md 3","-ilutp_symbolic 2"};
+    OK(lis_matrix_create(LIS_COMM_WORLD,&a));OK(lis_matrix_set_size(a,0,2));
+    OK(lis_matrix_set_value(LIS_INS_VALUE,0,0,2,a));
+    OK(lis_matrix_set_value(LIS_INS_VALUE,1,1,3,a));
+    OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));OK(lis_matrix_assemble(a));
+    OK(lis_solver_create(&s));
+    for(j=0;j<(int)(sizeof(bad_options)/sizeof(bad_options[0]));j++)
+        CHECK(lis_solver_set_option((char*)bad_options[j],s)==LIS_ERR_ILL_ARG);
+    lis_solver_destroy(s);s=NULL;
+    for(mode=3;mode<=4;mode++)for(j=0;j<(int)(sizeof(invalid)/sizeof(invalid[0]));j++){
+        OK(lis_solver_create(&s));
+        OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 3 -scale none",s));
+        if(mode==4)OK(lis_solver_set_option("-ilutp_reuse 4",s));
+        OK(lis_solver_set_option((char*)invalid[j],s));
+        OK(lis_solver_set_matrix(a,s));
+        rc=lis_precon_create(s,&pc);
+        if(rc)pc=NULL; /* create owns cleanup on failure */
+        CHECK(rc==LIS_ERR_NOT_IMPLEMENTED);
+        lis_solver_destroy(s);s=NULL;
+    }
+    puts("ILUTP mode 3/4 unsupported combinations and parser: PASS");
+    fail=0;
+done:
+    if(pc)lis_precon_destroy(pc);
+    if(s)lis_solver_destroy(s);
+    if(a)lis_matrix_destroy(a);
+    return fail;
+}
 int main(int argc,char **argv){
     int fail,capacity;
     omp_set_dynamic(0);
@@ -128,7 +166,7 @@ int main(int argc,char **argv){
     omp_set_num_threads(capacity);
     fail=run(0,3,0,capacity)|run(1,3,0,capacity)|
          run(0,4,0,capacity)|run(1,4,0,capacity)|
-         run(0,4,1,capacity);
+         run(0,4,1,capacity)|reject_unsupported();
     if(lis_finalize())return 1;
     return fail;
 }
