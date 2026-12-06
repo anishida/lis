@@ -59,11 +59,13 @@ static LIS_INT lis_kkt_check_symmetry(LIS_MATRIX a,LIS_INT *seen)
     const double tol=64.0*DBL_EPSILON;
     if((size_t)a->nnz>SIZE_MAX/sizeof(LIS_INT))return LIS_OUT_OF_MEMORY;
     head=lis_malloc((size_t)a->n*sizeof(*head),"KKT symmetry column heads");
+    if(!head){err=LIS_OUT_OF_MEMORY;goto done;}
     if(a->nnz){
         next=lis_malloc((size_t)a->nnz*sizeof(*next),"KKT symmetry links");
+        if(!next){err=LIS_OUT_OF_MEMORY;goto done;}
         source=lis_malloc((size_t)a->nnz*sizeof(*source),"KKT symmetry rows");
+        if(!source){err=LIS_OUT_OF_MEMORY;goto done;}
     }
-    if(!head || (a->nnz && (!next || !source))){err=LIS_OUT_OF_MEMORY;goto done;}
     for(i=0;i<a->n;i++)head[i]=seen[i]=-1;
     for(i=0;i<a->n;i++)for(k=a->ptr[i];k<a->ptr[i+1];k++)
     {
@@ -99,16 +101,21 @@ static LIS_INT lis_kkt_dense_setup(struct LIS_KKT_STRUCT *ctx,LIS_MATRIX a)
             if(a->index[k]<i)nl++;
     if((size_t)nl>SIZE_MAX/sizeof(LIS_INT) ||
        (size_t)nl>SIZE_MAX/sizeof(LIS_SCALAR))return LIS_OUT_OF_MEMORY;
+    /* Stop at the first allocation failure; the caller owns cleanup
+     * of the partially initialized context. */
     ctx->lptr=lis_malloc(((size_t)np+1)*sizeof(*ctx->lptr),"KKT SGS row pointers");
+    if(!ctx->lptr)return LIS_OUT_OF_MEMORY;
     if(nl)
     {
         ctx->lindex=lis_malloc((size_t)nl*sizeof(*ctx->lindex),"KKT SGS indices");
+        if(!ctx->lindex)return LIS_OUT_OF_MEMORY;
         ctx->lvalue=lis_malloc((size_t)nl*sizeof(*ctx->lvalue),"KKT SGS values");
+        if(!ctx->lvalue)return LIS_OUT_OF_MEMORY;
     }
     ctx->chol=lis_malloc((size_t)m*m*sizeof(*ctx->chol),"KKT dense Schur");
+    if(!ctx->chol)return LIS_OUT_OF_MEMORY;
     ctx->work=lis_malloc((size_t)np*sizeof(*ctx->work),"KKT SGS scratch");
-    if(!ctx->lptr || (nl && (!ctx->lindex || !ctx->lvalue)) ||
-       !ctx->chol || !ctx->work)return LIS_OUT_OF_MEMORY;
+    if(!ctx->work)return LIS_OUT_OF_MEMORY;
     ctx->lptr[0]=0;
     for(i=0;i<np;i++)
     {
