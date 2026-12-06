@@ -2,6 +2,7 @@
 import csv
 import io
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -61,7 +62,15 @@ class NativeExamples(unittest.TestCase):
                     args,count,actions=cases[name]
                     result=invoke(name,*args)
                     self.assertEqual(result.returncode,0,result.stderr+result.stdout)
-                    rows=list(csv.DictReader(io.StringIO(result.stdout)))
+                    # LIS Matrix Market input emits a size diagnostic on stdout.
+                    # Remove only that known diagnostic, not arbitrary malformed CSV.
+                    lines=[line for line in result.stdout.splitlines()
+                           if line.strip() and not re.fullmatch(
+                               r"matrix size = \d+ x \d+ \(\d+ nonzero entries\)",line)]
+                    self.assertTrue(lines,result.stdout)
+                    self.assertEqual(lines[0],
+                        "profile,step,nnz,action,iterations,physical_residual,forward_error,wall_s,certified")
+                    rows=list(csv.DictReader(io.StringIO("\n".join(lines))))
                     self.assertEqual(len(rows),count)
                     for i,row in enumerate(rows):
                         self.assertEqual(row["profile"],name)
