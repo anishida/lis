@@ -100,3 +100,41 @@ Use LIS_INTEGER for counts, ierr and scalar_steps, and LIS_REAL for tol
 and residuals. The wrapper converts handles using bounded stack arrays;
 no extra dynamic allocation is needed. The return status and diagnostic
 contract are identical to the native C API. See lis_solve_block_cg(3f).
+
+## Fixed positive diagonal Block PCG (experimental C API)
+
+```c
+rc = lis_solve_block_pcg_diag(A, nrhs, b, x, invdiag,
+                             maxiter, tol, &block_steps,
+                             scalar_steps, relative_residual);
+```
+
+All existing Block CG layout, alias, budget and physical-residual
+contracts apply. invdiag is a borrowed vector of finite, strictly
+positive entries, compatible with A, and must not overlap solutions.
+It must remain constant throughout the solve. For Jacobi, supply
+1/A_ii after verifying finite positive diagonal entries. The API does
+not infer SPD or alter A, b, or invdiag. No new persistent solver fields,
+matrix copy, or extra per-RHS workspace are required.
+
+With Z=M^-1 R and P=Z, the block Gram matrix is G=R^T Z.
+The step solves (P^T A P) Alpha=G. The update uses
+P_new=Z_new+P (G_old^-1 G_new). Rank loss and physical-residual
+certification reuse the same bounded width-one PCG recovery. The
+preconditioner is fixed; this is not flexible CG or support for arbitrary
+ILUTP/MFAMG callbacks. SPD of the operator remains the caller's duty.
+The existing unpreconditioned API passes no inverse diagonal internally.
+
+For DOF-group scaling, assign the same positive inverse weight to each
+row belonging to a physical class. This is equivalent in exact
+arithmetic to CG on the congruence D A D, D=sqrt(M^-1), without
+forming that matrix. The reported residual and solution stay in the
+original physical coordinates. The optional helper and manufactured
+regression live in examples/fea_quickstart. The example uses a
+classwise maximum diagonal; this is a heuristic and not a universal
+choice for shells, beams or mixed fields. Zero or negative diagonals
+and indefinite KKT systems are outside its scope.
+
+This initial addition is C-only, with the same real-double non-MPI
+CSR restrictions as native Block CG. Fortran wrappers, general fixed
+SPD operators, MPI and measured large-mesh speedups are not included.

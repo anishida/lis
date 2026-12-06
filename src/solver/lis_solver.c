@@ -6114,12 +6114,12 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
     }
     if(strcmp(arg1,"-kkt_triangular")==0)
     {
-        if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1")))
+        if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1") && strcmp(arg2,"2")))
         {
-            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_triangular expects 0 or 1");
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_triangular expects 0, 1 or 2");
             return LIS_ERR_ILL_ARG;
         }
-        solver->kkt_triangular=(arg2[0]=='1');
+        solver->kkt_triangular=(LIS_INT)(arg2[0]-'0');
         return LIS_SUCCESS;
     }
 	if(strcmp(arg1,"-ilutp_full_limit")==0)

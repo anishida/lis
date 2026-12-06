@@ -14,11 +14,11 @@ detection is attempted. The default split of zero is invalid for KKT:
 the caller must explicitly supply a positive split strictly below n. K and C are assumed symmetric, and the
 upper-right block is assumed to be the transpose of the lower-left
 block. The upper-right block is checked for valid finite CSR entries
-but is not used in the approximation; off-diagonal entries of K and C
-are also ignored numerically. The implementation does not certify symmetry, definiteness,
+but is not used in the approximation. Modes 0 and 1 ignore off-diagonal
+entries of K and C; mode 2 uses the strict lower K and full C. The implementation does not certify symmetry, definiteness,
 rank or invertibility of the full system.
 
-Let D = diag(K), S = diag(C + G D^-1 G^T). The implementation
+For modes 0 and 1 let D = diag(K), S = diag(C + G D^-1 G^T). The implementation
 requires strictly positive finite entries of D and S, a nonnegative
 diagonal of C, unique finite CSR entries and finite inverse diagonals.
 
@@ -50,8 +50,7 @@ The initial implementation supports non-MPI, real-double, unscaled,
 assembled, unsplit CSR and GMRES, FGMRES, GCRO-DR and FGCRO-DR.
 Use `-scale none`; complex, extended-precision, ADDS, FP16 and
 nested Hybrid are not supported. CG and MINRES are intentionally unsupported in this initial scope,
-including the SPD diagonal variant that could be useful with MINRES. This is a diagonal
-approximation, not a primal multigrid solver or full Schur complement.
+including the SPD diagonal variant that could be useful with MINRES. Modes 0 and 1 are diagonal approximations, not primal multigrid or full Schur solvers.
 
 Sequence configuration comparison includes the split and Schur mode.
 AUTO rebuilds the owned snapshot after a numerical matrix change.
@@ -86,3 +85,47 @@ solver interface. The generated lisf.h header defines
 LIS_PRECON_TYPE_KKT (14) and LIS_PRECON_TYPE_USERDEF (15).
 The serial real-double test7f regression exercises both KKT modes
 and checks the physical residual and selected preconditioner ID.
+
+## Mode 2: SGS primal and full small Schur (experimental)
+
+    -i fgmres -p kkt -kkt_primal NP -kkt_triangular 2 -scale none
+
+For 1–64 multiplier equations, approximate K with the positive definite
+symmetric Gauss-Seidel matrix H=(D+L)D^-1(D+L)^T, where L is the strict
+lower triangle of K. Define Q=H^-1, applied by two triangular sweeps,
+and build the dense Schur S=C+G Q G^T. Factor S by Cholesky (no inverse).
+The apply is the full block inverse of [H G^T; G -C]:
+
+    u0 = Q b_primal
+    lambda = S^-1 (G u0 - b_multiplier)
+    u = u0 - Q G^T lambda
+
+Both transpose and normal callbacks use the same symmetric indefinite
+operator. Use a GMRES-family solver, not CG or MINRES. The application
+must guarantee the assumed block symmetry and physically meaningful
+split. The implementation uses the lower triangle of K and the lower-left
+G and does not certify the symmetry of the original A. The dense Schur
+is checked for finite entries, symmetry and strictly positive numerical
+Cholesky pivots; rank-deficient or indefinite Schur fails with
+LIS_BREAKDOWN. Nonpositive primal diagonals are still rejected.
+
+Storage is O(n + nnz(L) + nnz(G) + m^2), m=n-NP <=64. Setup costs
+O(m*(NP+nnz(L)+nnz(G)) + m^3 + nnz(A)), apply costs
+O(NP+nnz(L)+nnz(G)+m^2). No dense primal matrix is formed and no
+allocation occurs during apply. The snapshot owns lower K, G, Schur
+factor and scratch; do not apply the same instance concurrently.
+The existing sequence configuration comparison covers mode 2, and
+AUTO rebuilds the snapshot on matrix changes. A request exceeding the
+constraint cap returns LIS_ERR_NOT_IMPLEMENTED, not a silent fallback.
+
+This is appropriate for small sets of global MPC or Lagrange constraints
+with a large primal problem. Large contact active sets need a scalable
+sparse/iterative Schur approximation instead; mode 2 is not intended
+for them. No speedup is promised. Existing modes 0 and 1 and their
+default behavior are unchanged. No public structure or preconditioner
+ID change is introduced.
+
+Regression: testcondense_lis covers mode 2 including exact inverse when
+K is diagonal, transpose, in-place apply, snapshot and AUTO refresh.
+examples/fea_quickstart/test_kkt_dense.c independently checks a coupled
+K, overlapping G, off-diagonal C, and rank-deficient Schur rejection.

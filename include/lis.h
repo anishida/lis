@@ -1221,7 +1221,7 @@ struct LIS_SOLVER_STRUCT
 	/* Opt-in symbolic complete-fill LU; appended, existing offsets unchanged. */
 	LIS_INT ilutp_symbolic, ilutp_md, ilutp_reuse;
 	LIS_INT sequence_precon_ilutp_symbolic, sequence_precon_ilutp_md, sequence_precon_ilutp_reuse;
-	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower). */
+	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower, 2 SGS/dense). */
 	LIS_INT kkt_primal, kkt_triangular;
 	LIS_INT sequence_precon_kkt_primal, sequence_precon_kkt_triangular;
 	/* Optional AUTO MFAMG reuse policy, independent of manual max age. */
@@ -1789,6 +1789,13 @@ extern LIS_INT lis_vector_export_real64_tolerant(
         extern LIS_INT lis_solve_block_cg(
             LIS_MATRIX A, LIS_INT nrhs, LIS_VECTOR b[], LIS_VECTOR x[],
             LIS_INT maxiter, LIS_REAL tol, LIS_INT *block_steps,
+            LIS_INT scalar_steps[], LIS_REAL relative_residual[]);
+        /* Block PCG with a fixed, finite, strictly positive inverse diagonal.
+         * Same layout, physical residual and iteration budget as Block CG.
+         * invdiag is borrowed read-only and must not overlap any solution. */
+        extern LIS_INT lis_solve_block_pcg_diag(
+            LIS_MATRIX A, LIS_INT nrhs, LIS_VECTOR b[], LIS_VECTOR x[],
+            LIS_VECTOR invdiag, LIS_INT maxiter, LIS_REAL tol, LIS_INT *block_steps,
             LIS_INT scalar_steps[], LIS_REAL relative_residual[]);
         /* Restarted flexible block GMRES. Optional callback writes z=M_j^-1 v;
          * the global zero-based direction index is passed to the callback. */
