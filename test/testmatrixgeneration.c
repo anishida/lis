@@ -9,6 +9,11 @@
 #include <stdio.h>
 #include "lis.h"
 #include <math.h>
+#include <float.h>
+#include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static int check_generation(
 	LIS_MATRIX A,
@@ -429,6 +434,177 @@ static int check_csr_union(void)
 #endif
 
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int check_csr_affine(void)
+{
+    LIS_MATRIX operands[3]={NULL,NULL,NULL},A=NULL,rejected=NULL;
+    LIS_CSR_AFFINE p=NULL,invalid=NULL;
+    LIS_VECTOR x=NULL,y=NULL,ref=NULL,tmp=NULL;
+    LIS_SCALAR coeff[3]={1,2,-0.5},saved[8],old;
+    LIS_INT *ptr=NULL,*index=NULL,i,k,step,oldcol;
+    LIS_SCALAR *value=NULL;
+    LIS_UNSIGNED_INT sg,vg,sg1,vg1;
+    LIS_REAL norm;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define AFFINE_CHECK(e) do{if(!(e)){fprintf(stderr,"affine CSR line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    for(k=0;k<3;k++)AFFINE_CHECK(!make_union_matrix(k,&operands[k]));
+    AFFINE_CHECK(lis_csr_affine_create(3,operands,coeff,7,&invalid,&rejected)==LIS_OUT_OF_MEMORY && !invalid && !rejected);
+    AFFINE_CHECK(!lis_csr_affine_create(3,operands,coeff,8,&p,&A));
+    AFFINE_CHECK(A && A->nnz==8 && A->is_sorted);
+    ptr=A->ptr;index=A->index;value=A->value;
+    AFFINE_CHECK(!lis_matrix_get_generation(A,&sg,&vg));
+    AFFINE_CHECK(!lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&y) &&
+                 !lis_vector_duplicate(A,&ref) && !lis_vector_duplicate(A,&tmp));
+    for(i=0;i<4;i++)x->value[i]=i+1.0;
+    for(step=0;step<4;step++)
+    {
+        if(step==1){coeff[0]=0;coeff[1]=-2;coeff[2]=3;}
+        if(step==2){coeff[0]=coeff[1]=coeff[2]=0;}
+        if(step==3){
+            coeff[0]=1;coeff[1]=2;coeff[2]=1;
+            operands[1]->value[0]+=0.5;
+            AFFINE_CHECK(!lis_matrix_mark_values_changed(operands[1]));
+        }
+        if(step)AFFINE_CHECK(!lis_csr_affine_update(p,coeff));
+        AFFINE_CHECK(A->ptr==ptr && A->index==index && A->value==value && A->nnz==8);
+        AFFINE_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg1==sg && vg1==vg+(LIS_UNSIGNED_INT)step);
+        AFFINE_CHECK(!lis_vector_set_all(0,ref));
+        for(k=0;k<3;k++){
+            AFFINE_CHECK(!lis_matvec(operands[k],x,tmp));
+            AFFINE_CHECK(!lis_vector_axpy(coeff[k],tmp,ref));
+        }
+        AFFINE_CHECK(!lis_matvec(A,x,y) && !lis_vector_axpy(-1,ref,y));
+        AFFINE_CHECK(!lis_vector_nrm2(y,&norm) && norm<1e-12);
+    }
+    for(i=0;i<8;i++)saved[i]=value[i];
+    coeff[0]=DBL_MAX;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    coeff[0]=NAN;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    coeff[0]=1;
+    old=operands[1]->value[0];operands[1]->value[0]=INFINITY;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    operands[1]->value[0]=old;
+    /* Sorted, in-range edit at a previously diagonal-only row. */
+    oldcol=operands[1]->index[0];operands[1]->index[0]=1;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    operands[1]->index[0]=oldcol;
+    AFFINE_CHECK(!lis_matrix_mark_structure_changed(operands[2]));
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    AFFINE_CHECK(!lis_matrix_get_generation(A,&sg,&vg) && sg==sg1 && vg==vg1);
+    for(i=0;i<8;i++)AFFINE_CHECK(value[i]==saved[i]);
+    puts("CSR_AFFINE union, parameter updates, zero coefficients, generation and failure atomicity: PASS");
+    fail=0;
+done:
+    if(tmp)lis_vector_destroy(tmp);
+    if(ref)lis_vector_destroy(ref);
+    if(y)lis_vector_destroy(y);
+    if(x)lis_vector_destroy(x);
+    lis_csr_affine_destroy(p);
+    lis_csr_affine_destroy(invalid);
+    for(k=0;k<3;k++)if(operands[k])lis_matrix_destroy(operands[k]);
+    return fail;
+#undef AFFINE_CHECK
+}
+/* Two ordered contributions at the production scatter threshold. */
+/* Two distinct patterns with shared and interleaved union entries.
+ * Each source exceeds or meets the production parallel scatter threshold. */
+static int check_csr_affine_large(void)
+{
+    const LIS_INT n=32768;
+    LIS_MATRIX B=NULL,D=NULL,A=NULL,C=NULL,operands[2];
+    LIS_CSR_AFFINE p=NULL,q=NULL;
+    LIS_INT i,k,basecol,*ptr=NULL,*index=NULL;
+    LIS_SCALAR *v=NULL,coef[2]={2,3};
+    LIS_SCALAR expect[4];
+    int fail=1;
+#ifdef _OPENMP
+    int threads=omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8){fail=0;goto done;}
+    if(lis_matrix_create(LIS_COMM_WORLD,&B)||lis_matrix_set_size(B,0,n)||
+       lis_matrix_malloc_csr(n,2*n,&ptr,&index,&v))goto done;
+    for(i=0;i<n;i++)
+    {
+        basecol=4*(i/4);
+        ptr[i]=2*i;index[2*i]=basecol;index[2*i+1]=basecol+2;
+        v[2*i]=1+(i%7);v[2*i+1]=2+(i%11);
+    }
+    ptr[n]=2*n;
+    if(lis_matrix_set_csr(2*n,ptr,index,v,B))goto done;
+    ptr=NULL;index=NULL;v=NULL;
+    if(lis_matrix_assemble(B))goto done;
+    B->is_sorted=LIS_TRUE;
+    if(lis_matrix_create(LIS_COMM_WORLD,&D)||lis_matrix_set_size(D,0,n)||
+       lis_matrix_malloc_csr(n,3*n,&ptr,&index,&v))goto done;
+    for(i=0;i<n;i++)
+    {
+        basecol=4*(i/4);
+        ptr[i]=3*i;index[3*i]=basecol+1;index[3*i+1]=basecol+2;index[3*i+2]=basecol+3;
+        v[3*i]=3+(i%13);v[3*i+1]=4+(i%17);v[3*i+2]=5+(i%19);
+    }
+    ptr[n]=3*n;
+    if(lis_matrix_set_csr(3*n,ptr,index,v,D))goto done;
+    ptr=NULL;index=NULL;v=NULL;
+    if(lis_matrix_assemble(D))goto done;
+    D->is_sorted=LIS_TRUE;operands[0]=B;operands[1]=D;
+    if(lis_csr_affine_create(2,operands,coef,4*n,&p,&A))goto done;
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(lis_csr_affine_create(2,operands,coef,4*n,&q,&C))goto done;
+    if(A->nnz!=4*n || C->nnz!=4*n ||
+       memcmp(A->ptr,C->ptr,((size_t)n+1)*sizeof(*A->ptr)) ||
+       memcmp(A->index,C->index,(size_t)4*n*sizeof(*A->index)) ||
+       memcmp(A->value,C->value,(size_t)4*n*sizeof(*A->value)))goto done;
+    /* Refresh both plans with changed source values and signed weights. */
+    for(i=0;i<2*n;i++)B->value[i]+=1;
+    for(i=0;i<3*n;i++)D->value[i]-=2;
+    if(lis_matrix_mark_values_changed(B)||lis_matrix_mark_values_changed(D))goto done;
+    coef[0]=-2;coef[1]=7;
+#ifdef _OPENMP
+    omp_set_num_threads(1);
+#endif
+    if(lis_csr_affine_update(p,coef))goto done;
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(lis_csr_affine_update(q,coef) ||
+       memcmp(A->value,C->value,(size_t)4*n*sizeof(*A->value)))goto done;
+    if(C->ptr[n]!=4*n)goto done;
+    for(i=0;i<n;i++)
+    {
+        basecol=4*(i/4);
+        expect[0]=-2*B->value[2*i];
+        expect[1]=7*D->value[3*i];
+        expect[2]=-2*B->value[2*i+1]+7*D->value[3*i+1];
+        expect[3]=7*D->value[3*i+2];
+        if(C->ptr[i]!=4*i)goto done;
+        for(k=0;k<4;k++)
+            if(C->index[4*i+k]!=basecol+k || C->value[4*i+k]!=expect[k])goto done;
+    }
+    puts("CSR_AFFINE_LARGE distinct interleaved patterns serial/parallel equivalence PASS");fail=0;
+done:
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    lis_csr_affine_destroy(p);lis_csr_affine_destroy(q);
+    if(B)lis_matrix_destroy(B);if(D)lis_matrix_destroy(D);
+    lis_free(ptr);lis_free(index);lis_free(v);
+    return fail;
+}
+
+#else
+static int check_csr_affine_large(void){return 0;}
+static int check_csr_affine(void)
+{
+    LIS_CSR_AFFINE p=NULL;LIS_MATRIX A=NULL;
+    return lis_csr_affine_create(0,NULL,NULL,1,&p,&A)!=LIS_ERR_NOT_IMPLEMENTED || p || A;
+}
+#endif
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
 static LIS_INT ruiz_fixture(int mode,LIS_MATRIX *A)
 {
     const double vals[2][4]={{1e-12,0,0,1e12},{4e-8,1e-2,2e-2,3e4}};
@@ -828,6 +1004,8 @@ cleanup:
 	    check_incremental_add_assembly();
 
 	failed |= check_csr_union();
+	failed |= check_csr_affine();
+	failed |= check_csr_affine_large();
 	failed |= check_ruiz();
 	failed |= check_ruiz_edges();
 	failed |= check_native_fallback();

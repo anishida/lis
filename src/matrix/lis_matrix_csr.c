@@ -2312,6 +2312,184 @@ done:
 #endif
 }
 
+/* Persistent source-entry -> union-entry maps for affine combinations.
+ * Numeric updates use one preallocated scratch buffer, then commit. */
+struct LIS_CSR_AFFINE_STRUCT
+{
+    LIS_INT count;
+    LIS_MATRIX operands[LIS_CSR_AFFINE_MAX_TERMS],matrix;
+    LIS_INT *map[LIS_CSR_AFFINE_MAX_TERMS];
+    LIS_INT nnz[LIS_CSR_AFFINE_MAX_TERMS],entries,n;
+    LIS_UNSIGNED_INT sg[LIS_CSR_AFFINE_MAX_TERMS],target_sg;
+    LIS_SCALAR *scratch;
+};
+
+void lis_csr_affine_destroy(LIS_CSR_AFFINE p)
+{
+    LIS_INT k;
+    if(!p)return;
+    for(k=0;k<p->count;k++)lis_free(p->map[k]);
+    lis_free(p->scratch);
+    if(p->matrix)lis_matrix_destroy(p->matrix);
+    lis_free(p);
+}
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+/* Bounded k-way merge, first count, then build sorted CSR and maps.
+ * Zero coefficients do not remove structural entries. */
+static LIS_INT csr_affine_merge(LIS_CSR_AFFINE p,LIS_INT limit,
+    LIS_INT *ptr,LIS_INT *index)
+{
+    LIS_INT i,k,col,nz=0,pos[LIS_CSR_AFFINE_MAX_TERMS],end[LIS_CSR_AFFINE_MAX_TERMS];
+    if(ptr)ptr[0]=0;
+    for(i=0;i<p->n;i++)
+    {
+        for(k=0;k<p->count;k++){
+            pos[k]=p->operands[k]->ptr[i];
+            end[k]=p->operands[k]->ptr[i+1];
+        }
+        for(;;)
+        {
+            col=p->n;
+            for(k=0;k<p->count;k++)
+                if(pos[k]<end[k] && p->operands[k]->index[pos[k]]<col)
+                    col=p->operands[k]->index[pos[k]];
+            if(col==p->n)break;
+            if(nz==limit)return -1;
+            if(index)index[nz]=col;
+            for(k=0;k<p->count;k++)
+                if(pos[k]<end[k] && p->operands[k]->index[pos[k]]==col)
+                {
+                    if(index)p->map[k][pos[k]]=nz;
+                    pos[k]++;
+                }
+            nz++;
+        }
+        if(ptr)ptr[i+1]=nz;
+    }
+    return nz;
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_csr_affine_update"
+LIS_INT lis_csr_affine_update(LIS_CSR_AFFINE p,const LIS_SCALAR coefficients[])
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)p;(void)coefficients;return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX A,B;
+    LIS_INT i,j,k,m,err;
+    LIS_SCALAR v,alpha[LIS_CSR_AFFINE_MAX_TERMS];
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    if(!p || !coefficients)return LIS_ERR_ILL_ARG;
+    A=p->matrix;
+    if(!lis_union_valid_csr(A) || A->n!=p->n || A->nnz!=p->entries ||
+       A->structure_generation!=p->target_sg ||
+       A->value_generation==(LIS_UNSIGNED_INT)-1 ||
+       A->csr_external || !A->is_destroy || A->is_fallocated)
+        return LIS_ERR_ILL_ARG;
+    for(k=0;k<p->count;k++)
+    {
+        alpha[k]=coefficients[k];
+        B=p->operands[k];
+        if(!isfinite((double)alpha[k]) || !lis_union_valid_csr(B) ||
+           B->n!=p->n || B->nnz!=p->nnz[k] ||
+           B->structure_generation!=p->sg[k] || lis_union_storage_overlaps(A,B))
+            return LIS_ERR_ILL_ARG;
+        /* Also detect an unannounced pattern edit, not just generation changes. */
+        for(i=0;i<p->n;i++)
+            for(j=B->ptr[i];j<B->ptr[i+1];j++)
+            {
+                m=p->map[k][j];
+                if(m<A->ptr[i] || m>=A->ptr[i+1] ||
+                   A->index[m]!=B->index[j])return LIS_ERR_ILL_ARG;
+            }
+    }
+    memset(p->scratch,0,(size_t)p->entries*sizeof(*p->scratch));
+    for(k=0;k<p->count;k++)
+    {
+        B=p->operands[k];
+        if(alpha[k]==0)continue;
+        /* Each input pattern is unique within rows, hence its map is
+         * injective; contributions from distinct terms are ordered. */
+#ifdef _OPENMP
+#pragma omp parallel for private(m,v) schedule(static) if(B->nnz>=65536)
+#endif
+        for(j=0;j<B->nnz;j++)
+        {
+            m=p->map[k][j];
+            v=alpha[k]*B->value[j];
+            p->scratch[m]+=v;
+        }
+    }
+    for(j=0;j<p->entries;j++)
+        if(!isfinite((double)p->scratch[j]))return LIS_ERR_ILL_ARG;
+    err=lis_matrix_mark_values_changed(A);if(err)return err;
+    memcpy(A->value,p->scratch,(size_t)p->entries*sizeof(*A->value));
+    return LIS_SUCCESS;
+#endif
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_csr_affine_create"
+LIS_INT lis_csr_affine_create(LIS_INT count,LIS_MATRIX operands[],
+    const LIS_SCALAR coefficients[],LIS_INT entry_limit,
+    LIS_CSR_AFFINE *out,LIS_MATRIX *matrix)
+{
+    if(!out || !matrix)return LIS_ERR_ILL_ARG;
+    *out=NULL;*matrix=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)count;(void)operands;(void)coefficients;(void)entry_limit;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_CSR_AFFINE p=NULL;
+    LIS_INT k,n,entries,err,*ptr=NULL,*index=NULL;
+    LIS_SCALAR *value=NULL;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    if(count<=0 || count>LIS_CSR_AFFINE_MAX_TERMS || !operands ||
+       !coefficients || entry_limit<=0 || !lis_union_valid_csr(operands[0]))
+        return LIS_ERR_ILL_ARG;
+    n=operands[0]->n;
+    for(k=0;k<count;k++)
+        if(!lis_union_valid_csr(operands[k]) || operands[k]->n!=n ||
+           !isfinite((double)coefficients[k]))return LIS_ERR_ILL_ARG;
+    p=lis_malloc(sizeof(*p),"affine CSR plan");
+    if(!p)return LIS_OUT_OF_MEMORY;
+    memset(p,0,sizeof(*p));p->count=count;p->n=n;
+    for(k=0;k<count;k++){
+        p->operands[k]=operands[k];
+        p->nnz[k]=operands[k]->nnz;
+        p->sg[k]=operands[k]->structure_generation;
+    }
+    entries=csr_affine_merge(p,entry_limit,NULL,NULL);
+    if(entries<=0){err=LIS_OUT_OF_MEMORY;goto done;}
+    p->entries=entries;
+    if((size_t)entries>SIZE_MAX/sizeof(*value)){err=LIS_OUT_OF_MEMORY;goto done;}
+    for(k=0;k<count;k++){
+        p->map[k]=lis_malloc((size_t)p->nnz[k]*sizeof(*p->map[k]),"affine CSR map");
+        if(!p->map[k]){err=LIS_OUT_OF_MEMORY;goto done;}
+    }
+    p->scratch=lis_malloc((size_t)entries*sizeof(*p->scratch),"affine CSR scratch");
+    if(!p->scratch){err=LIS_OUT_OF_MEMORY;goto done;}
+    err=lis_matrix_create(LIS_COMM_WORLD,&p->matrix);if(err)goto done;
+    err=lis_matrix_set_size(p->matrix,0,n);if(err)goto done;
+    err=lis_matrix_malloc_csr(n,entries,&ptr,&index,&value);if(err)goto done;
+    if(csr_affine_merge(p,entries,ptr,index)!=entries){err=LIS_ERR_ILL_ARG;goto done;}
+    memset(value,0,(size_t)entries*sizeof(*value));
+    err=lis_matrix_set_csr(entries,ptr,index,value,p->matrix);if(err)goto done;
+    ptr=NULL;index=NULL;value=NULL;
+    err=lis_matrix_assemble(p->matrix);if(err)goto done;
+    p->matrix->is_sorted=LIS_TRUE;p->target_sg=p->matrix->structure_generation;
+    err=lis_csr_affine_update(p,coefficients);if(err)goto done;
+    *matrix=p->matrix;*out=p;p=NULL;
+done:
+    lis_free(ptr);lis_free(index);lis_free(value);
+    lis_csr_affine_destroy(p);
+    return err;
+#endif
+}
+
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
 static int robust_overlap(const void *a,size_t na,const void *b,size_t nb)
 {

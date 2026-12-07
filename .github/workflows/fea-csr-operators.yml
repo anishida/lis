@@ -1,0 +1,70 @@
+name: FEA native CSR operators
+on:
+  push:
+    paths:
+      - 'include/lis.h'
+      - 'include/lis_matrix_split_view.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'src/matrix/lis_matrix_split_view_i64.c'
+      - 'test/testsplitview*.c'
+      - 'test/testmatrixgeneration.c'
+      - '.github/workflows/fea-csr-operators.yml'
+  pull_request:
+    paths:
+      - 'include/lis.h'
+      - 'include/lis_matrix_split_view.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'src/matrix/lis_matrix_split_view_i64.c'
+      - 'test/testsplitview*.c'
+      - 'test/testmatrixgeneration.c'
+      - '.github/workflows/fea-csr-operators.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: 4
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+      CFLAGS: ${{ matrix.cflags }}
+      LDFLAGS: ${{ matrix.ldflags }}
+      FLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure and build
+        run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg $FLAGS
+          make -j2
+      - name: Direct split import and persistent affine CSR regressions
+        run: |
+          set -o pipefail
+          test/testsplitview
+          test/testsplitviewi64
+          test/testsplitviewreal64 | tee direct-split.log
+          grep -q '^DIRECT_SPLIT_CSR .*PASS$' direct-split.log
+          test/testmatrixgeneration | tee affine.log
+          grep -q '^CSR_AFFINE .*PASS$' affine.log
+          grep -q '^DIRECT_SPLIT_CSR_LARGE .*PASS$' direct-split.log
+          grep -q '^CSR_AFFINE_LARGE .*PASS$' affine.log
+          test/testmatrixmaterialize
+          test/testmatrixoperatorlifecycle
