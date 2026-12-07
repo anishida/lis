@@ -8,6 +8,9 @@ SUBDIRS = include src $(MAYBE_TEST)
 EXTRA_DIST = doc/ilutp.md \
              doc/parametric-csr.md \
              doc/split-csr-import.md \
+             doc/native-fallback.md \
+             doc/ruiz-scaling.md \
+             doc/structural-reuse.md \
              include/lis_matrix_split_view.h \
              doc/ilutp_contact_ccx_v2_benchmarks.md \
              tools/run_native_ilutp_contact.py \

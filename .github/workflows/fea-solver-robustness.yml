@@ -6,6 +6,13 @@ on:
       - 'src/matrix/lis_matrix_csr.c'
       - 'test/testsequence.c'
       - 'test/testmatrixgeneration.c'
+      - 'Makefile.am'
+      - 'Makefile.in'
+      - 'test/Makefile.am'
+      - 'test/Makefile.in'
+      - 'doc/native-fallback.md'
+      - 'doc/ruiz-scaling.md'
+      - 'doc/structural-reuse.md'
       - '.github/workflows/fea-solver-robustness.yml'
   pull_request:
     paths:
@@ -13,6 +20,13 @@ on:
       - 'src/matrix/lis_matrix_csr.c'
       - 'test/testsequence.c'
       - 'test/testmatrixgeneration.c'
+      - 'Makefile.am'
+      - 'Makefile.in'
+      - 'test/Makefile.am'
+      - 'test/Makefile.in'
+      - 'doc/native-fallback.md'
+      - 'doc/ruiz-scaling.md'
+      - 'doc/structural-reuse.md'
       - '.github/workflows/fea-solver-robustness.yml'
   workflow_dispatch:
 permissions:
