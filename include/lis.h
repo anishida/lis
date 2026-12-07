@@ -1596,6 +1596,20 @@ extern LIS_INT lis_vector_export_real64_tolerant(
      * reset any solver sequence that retains it. Matrix generations are
      * object-local, not lifetime identifiers. See ilutp-symbolic.md. */
 	extern LIS_INT lis_matrix_csr_union_step(LIS_MATRIX old,LIS_MATRIX current,LIS_INT limit,LIS_MATRIX *replacement,LIS_INT *added);
+    /* Fixed-pattern affine CSR plan; owns the returned matrix and scratch.
+     * Operands are borrowed and their structure must remain unchanged.
+     * Real double, int32, non-MPI, sorted assembled unsplit CSR only.
+     * Reset/destroy dependent solver state before destroying the plan.
+     * See parametric-csr.md for lifetime and update constraints. */
+    #define LIS_CSR_AFFINE_MAX_TERMS 8
+    typedef struct LIS_CSR_AFFINE_STRUCT *LIS_CSR_AFFINE;
+    extern LIS_INT lis_csr_affine_create(LIS_INT count, LIS_MATRIX operands[],
+        const LIS_SCALAR coefficients[], LIS_INT entry_limit,
+        LIS_CSR_AFFINE *plan, LIS_MATRIX *matrix);
+    extern LIS_INT lis_csr_affine_update(LIS_CSR_AFFINE plan,
+        const LIS_SCALAR coefficients[]);
+    extern void lis_csr_affine_destroy(LIS_CSR_AFFINE plan);
+
     /*
      * Attach application-owned CSR storage.
      * LIS borrows ptr, index, and value and never frees those arrays.
