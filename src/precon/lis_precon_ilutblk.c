@@ -46,6 +46,7 @@
 
 /************************************************
  * lis_precon_create_ilutblk
+ * lis_precon_create_ilutras
  * lis_psolve_ilutblk
  * lis_psolveh_ilutblk
  ************************************************/
@@ -750,6 +751,42 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_precon_create_ilutras"
+LIS_INT lis_precon_create_ilutras(LIS_SOLVER solver, LIS_PRECON precon)
+{
+	LIS_INT	err;
+	LIS_REAL budget;
+	LIS_MATRIX A,B;
+
+	LIS_DEBUG_FUNC_IN;
+
+	budget = solver->params[LIS_PARAMS_ILUTRAS_BUDGET-LIS_OPTIONS_LEN];
+	budget = _min(0.5,_max(0.05,budget));
+
+	switch( solver->A->matrix_type )
+	{
+	case LIS_MATRIX_CSR:
+		err = lis_precon_create_ilutblk(solver,precon,budget);
+		break;
+	default:
+		A = solver->A;
+		err = lis_matrix_duplicate(A,&B);
+		if( err ) return err;
+		lis_matrix_set_type(B,LIS_MATRIX_CSR);
+		err = lis_matrix_convert(A,B);
+		if( err ) return err;
+		solver->A = B;
+		err = lis_precon_create_ilutblk(solver,precon,budget);
+		lis_matrix_destroy(B);
+		solver->A = A;
+		break;
+	}
+
+	LIS_DEBUG_FUNC_OUT;
+	return err;
 }
 
 #undef __FUNC__
