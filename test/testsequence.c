@@ -3,6 +3,9 @@
 #endif
 
 #include "lis.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "lis_precon.h"
 #include "lis_solver.h"
 
@@ -288,6 +291,125 @@ static int check_adaptive_ilutp(void)
 #define LIS_ND_EMBEDDED_TEST
 #include "test_native_nd_solver.c"
 #undef LIS_ND_EMBEDDED_TEST
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static LIS_INT structural_fixture(int coupled,LIS_MATRIX *A)
+{
+    LIS_INT i,j,err;
+    err=lis_matrix_create(LIS_COMM_WORLD,A);if(err)return err;
+    err=lis_matrix_set_size(*A,0,4);if(err)return err;
+    for(i=0;i<4;i++)for(j=0;j<4;j++)
+    {
+        if(i!=j && (!coupled || (i-j!=1 && j-i!=1)))continue;
+        err=lis_matrix_set_value(LIS_INS_VALUE,i,j,i==j?4.0+i:-1.0,*A);
+        if(err)return err;
+    }
+    err=lis_matrix_set_type(*A,LIS_MATRIX_CSR);if(err)return err;
+    return lis_matrix_assemble(*A);
+}
+
+static int check_structural_reuse(void)
+{
+    LIS_STRUCTURAL_REUSE s=NULL;
+    LIS_MATRIX A=NULL,B=NULL;
+    LIS_VECTOR b=NULL,x=NULL,r=NULL,truth=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON old=NULL;
+    LIS_INT action,i,status,trial,err,precision;
+    LIS_SCALAR *storage;
+    LIS_REAL rel,rn,bn;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define SR_CHECK(e) do{if(!(e)){fprintf(stderr,"structural reuse line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    SR_CHECK(!structural_fixture(0,&A) && !structural_fixture(1,&B));
+    SR_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&r) && !lis_vector_duplicate(A,&truth));
+    for(i=0;i<4;i++)truth->value[i]=1.0+i;
+    for(trial=0;trial<2;trial++)
+    {
+        SR_CHECK(!lis_structural_reuse_create(1,32,&s));
+        SR_CHECK(!lis_structural_reuse_get_solver(s,&solver));
+        /* Native full ILUTP without symbolic factors requires one thread. */
+        SR_CHECK(!lis_solver_set_option(trial?
+            "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -scale none -tol 1e-10 -maxiter 1 -restart 10":
+            "-i fgmres -p jacobi -scale none -tol 1e-10 -maxiter 30 -restart 10",solver));
+        SR_CHECK(!lis_matvec(A,truth,b) && !lis_vector_set_all(0,x));
+#ifdef _OPENMP
+        if(trial && omp_get_max_threads()>1)
+        {
+            SR_CHECK(lis_structural_reuse_solve(s,A,b,x,&action,&rel)==LIS_ERR_NOT_IMPLEMENTED);
+            SR_CHECK(!solver->sequence_precon);
+            for(i=0;i<4;i++)SR_CHECK(x->value[i]==0);
+        }
+#endif
+        if(trial)SR_CHECK(!lis_solver_set_num_threads(solver,1));
+        SR_CHECK(!lis_structural_reuse_solve(s,A,b,x,&action,&rel));
+        SR_CHECK(action==LIS_STRUCTURAL_REUSE_REBUILT && rel<=1e-10);
+        SR_CHECK(!lis_solver_get_status(solver,&status) && status==LIS_SUCCESS);
+        old=solver->sequence_precon;
+        SR_CHECK(old!=NULL);
+        SR_CHECK(!lis_matvec(B,truth,b) && !lis_vector_set_all(0,x));
+        SR_CHECK(!lis_structural_reuse_solve(s,B,b,x,&action,&rel));
+        SR_CHECK(action==(trial?LIS_STRUCTURAL_REUSE_RETRIED:LIS_STRUCTURAL_REUSE_RETAINED));
+        if(!trial)SR_CHECK(solver->sequence_precon==old && solver->sequence_diag_precon_rebuilds==0);
+        SR_CHECK(!lis_solver_get_status(solver,&status) && status==LIS_SUCCESS && rel<=1e-10);
+        SR_CHECK(!lis_matvec(B,x,r) && !lis_vector_axpy(-1,b,r) &&
+                 !lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn/bn<=1e-10);
+        if(!trial)
+        {
+            SR_CHECK(!lis_structural_reuse_solve(s,B,b,x,&action,&rel));
+            SR_CHECK(action==LIS_STRUCTURAL_REUSE_REBUILT && rel<=1e-10);
+        }
+        lis_structural_reuse_destroy(s);s=NULL;
+    }
+    SR_CHECK(!lis_structural_reuse_create(1,32,&s));
+    SR_CHECK(!lis_structural_reuse_get_solver(s,&solver));
+    SR_CHECK(!lis_matvec(A,truth,b) && !lis_vector_set_all(99,x));
+    storage=x->value;x->value=b->value+1;
+    err=lis_structural_reuse_solve(s,A,b,x,&action,&rel);
+    x->value=storage;
+    SR_CHECK(err==LIS_ERR_ILL_ARG && !solver->sequence_precon);
+    storage=x->value;x->value=(LIS_SCALAR *)A->ptr;
+    err=lis_structural_reuse_solve(s,A,b,x,&action,&rel);
+    x->value=storage;
+    SR_CHECK(err==LIS_ERR_ILL_ARG && !solver->sequence_precon);
+    storage=b->value;b->value=A->value;
+    err=lis_structural_reuse_solve(s,A,b,x,&action,&rel);
+    b->value=storage;
+    SR_CHECK(err==LIS_ERR_ILL_ARG && !solver->sequence_precon);
+    precision=x->precision;x->precision=LIS_PRECISION_QUAD;
+    err=lis_structural_reuse_solve(s,A,b,x,&action,&rel);
+    x->precision=precision;
+    SR_CHECK(err==LIS_ERR_ILL_ARG && !solver->sequence_precon);
+    precision=b->precision;b->precision=LIS_PRECISION_QUAD;
+    err=lis_structural_reuse_solve(s,A,b,x,&action,&rel);
+    b->precision=precision;
+    SR_CHECK(err==LIS_ERR_ILL_ARG && !solver->sequence_precon);
+    for(i=0;i<4;i++)SR_CHECK(x->value[i]==99);
+    SR_CHECK(!lis_vector_set_all(0,b) && !lis_vector_set_all(0,x));
+    SR_CHECK(!lis_structural_reuse_solve(s,A,b,x,&action,&rel));
+    SR_CHECK(!lis_solver_get_status(solver,&status) && status==LIS_SUCCESS && rel==0);
+    for(i=0;i<4;i++)SR_CHECK(x->value[i]==0 && b->value[i]==0);
+    lis_structural_reuse_destroy(s);s=NULL;
+    puts("STRUCTURAL_REUSE_GUARDS vector overlap, precision and zero RHS PASS");
+    SR_CHECK(!lis_structural_reuse_create(1,4,&s));
+    SR_CHECK(lis_structural_reuse_solve(s,B,b,x,&action,&rel)==LIS_OUT_OF_MEMORY);
+    puts("STRUCTURAL_REUSE retained, age rebuild, numerical retry and entry cap: PASS");
+    fail=0;
+done:
+    if(s)lis_structural_reuse_destroy(s);
+    if(truth)lis_vector_destroy(truth);
+    if(r)lis_vector_destroy(r);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(B)lis_matrix_destroy(B);
+    if(A)lis_matrix_destroy(A);
+    return fail;
+#undef SR_CHECK
+}
+#else
+static int check_structural_reuse(void){return 0;}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -1935,6 +2057,7 @@ cleanup:
 	failed |= check_adaptive_ilutp();
 	failed |= check_adaptive_ilutp_pilot();
 	failed |= check_native_nd_solver();
+	failed |= check_structural_reuse();
 	lis_finalize();
 
 	return failed ? 1 : 0;

@@ -1596,6 +1596,39 @@ extern LIS_INT lis_vector_export_real64_tolerant(
      * reset any solver sequence that retains it. Matrix generations are
      * object-local, not lifetime identifiers. See ilutp-symbolic.md. */
 	extern LIS_INT lis_matrix_csr_union_step(LIS_MATRIX old,LIS_MATRIX current,LIS_INT limit,LIS_MATRIX *replacement,LIS_INT *added);
+    /* Opt-in Ruiz equilibration and physical solve certification.
+     * Original A and b are unchanged. x is published only on success.
+     * Real double, int32, non-MPI, sorted assembled CSR.
+     * See ruiz-scaling.md for the solver and storage restrictions. */
+    typedef struct LIS_RUIZ_REPORT_STRUCT {
+        LIS_INT sweeps, solver_status, iterations;
+        LIS_REAL norm_ratio, physical_residual, backward_error;
+    } LIS_RUIZ_REPORT;
+    extern LIS_INT lis_solve_ruiz(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+        LIS_INT symmetric,LIS_INT max_sweeps,LIS_REAL equil_tol,
+        LIS_REAL physical_tol,char *solver_options,LIS_RUIZ_REPORT *report);
+
+    /* Opt-in bounded native fallback. Each stage has its own solver options
+     * and private copy of A and b. x is published only on certification.
+     * Supported: real double, int32, non-MPI, sorted assembled CSR.
+     * Iteration budget is reserved per attempt, not a time or memory limit. */
+    #define LIS_FALLBACK_MAX_STAGES 8
+    typedef struct LIS_FALLBACK_STAGE_STRUCT {
+        char *options;
+        LIS_INT maxiter;
+    } LIS_FALLBACK_STAGE;
+    typedef struct LIS_FALLBACK_ATTEMPT_STRUCT {
+        LIS_INT budget, iterations, api_status, solver_status;
+        LIS_REAL physical_residual;
+    } LIS_FALLBACK_ATTEMPT;
+    typedef struct LIS_FALLBACK_REPORT_STRUCT {
+        LIS_INT attempts, reserved_iterations, accepted_stage;
+        LIS_FALLBACK_ATTEMPT attempt[LIS_FALLBACK_MAX_STAGES];
+    } LIS_FALLBACK_REPORT;
+    extern LIS_INT lis_solve_fallback(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+        LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
+        LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report);
+
     /*
      * Attach application-owned CSR storage.
      * LIS borrows ptr, index, and value and never frees those arrays.
@@ -1812,6 +1845,23 @@ extern LIS_INT lis_vector_export_real64_tolerant(
      extern LIS_INT lis_solve_sequence(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
      extern LIS_INT lis_solve_sequence_with_precon_matrix(LIS_MATRIX A, LIS_MATRIX precon_A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
      extern LIS_INT lis_solver_reset_sequence(LIS_SOLVER solver);
+     /* Opt-in structural reuse across compatible physical CSR matrices.
+      * The session owns a solver and an immutable numerical snapshot P.
+      * Configure the borrowed solver only between calls; reset before
+      * changing configuration or physical equation numbering.
+      * No MPI/complex/wide-index support in this initial implementation.
+      * A, b and x are borrowed; keep them alive until the next solve or
+      * reset/destroy. No concurrent use. See structural-reuse.md. */
+     typedef struct LIS_STRUCTURAL_REUSE_STRUCT *LIS_STRUCTURAL_REUSE;
+     #define LIS_STRUCTURAL_REUSE_REBUILT 0
+     #define LIS_STRUCTURAL_REUSE_RETAINED 1
+     #define LIS_STRUCTURAL_REUSE_RETRIED 2
+     extern LIS_INT lis_structural_reuse_create(LIS_INT max_age,LIS_INT entry_limit,LIS_STRUCTURAL_REUSE *session);
+     extern LIS_INT lis_structural_reuse_get_solver(LIS_STRUCTURAL_REUSE session,LIS_SOLVER *solver);
+     extern LIS_INT lis_structural_reuse_solve(LIS_STRUCTURAL_REUSE session,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_INT *action,LIS_REAL *relative_residual);
+     extern LIS_INT lis_structural_reuse_reset(LIS_STRUCTURAL_REUSE session);
+     extern void lis_structural_reuse_destroy(LIS_STRUCTURAL_REUSE session);
+
 	extern LIS_INT lis_solve_setup(LIS_MATRIX A, LIS_SOLVER solver);
 	extern LIS_INT lis_solve_kernel(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_PRECON_REGISTER *precon_register_top;

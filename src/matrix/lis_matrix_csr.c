@@ -2311,3 +2311,494 @@ done:
     return err;
 #endif
 }
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int robust_overlap(const void *a,size_t na,const void *b,size_t nb)
+{
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    if(!a || !b || !na || !nb)return 0;
+    return x<=y ? y-x<na : x-y<nb;
+}
+static int robust_vectors_valid(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x)
+{
+    size_t bytes;
+    LIS_INT i;
+    const void *p[3];
+    size_t n[3];
+    if(!lis_union_valid_csr(A)||!b||!x||!b->value||!x->value||
+       b->n!=A->n||x->n!=A->n||b->gn!=A->n||x->gn!=A->n||
+       b->precision!=LIS_PRECISION_DEFAULT||x->precision!=LIS_PRECISION_DEFAULT)
+        return 0;
+    bytes=(size_t)A->n*sizeof(LIS_SCALAR);
+    if(robust_overlap(b->value,bytes,x->value,bytes))return 0;
+    p[0]=A->ptr;p[1]=A->index;p[2]=A->value;
+    n[0]=((size_t)A->n+1)*sizeof(*A->ptr);
+    n[1]=(size_t)A->nnz*sizeof(*A->index);
+    n[2]=(size_t)A->nnz*sizeof(*A->value);
+    for(i=0;i<3;i++)
+        if(robust_overlap(b->value,bytes,p[i],n[i]) ||
+           robust_overlap(x->value,bytes,p[i],n[i]))return 0;
+    for(i=0;i<A->n;i++)if(!isfinite((double)b->value[i]))return 0;
+    return 1;
+}
+/* Numeric ILUTP may require one thread. Use a conservative uniform policy
+ * for these wrappers, including the symbolic and FP32 variants. */
+static LIS_INT robust_ilutp_threads(LIS_SOLVER s,int owned)
+{
+    if(!s->ilutp_enabled)return LIS_SUCCESS;
+    if(s->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_ILUT)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(owned)return lis_solver_set_num_threads(s,1);
+#ifdef _OPENMP
+    if((s->num_threads?s->num_threads:omp_get_max_threads())!=1)
+        return LIS_ERR_NOT_IMPLEMENTED;
+#endif
+    return LIS_SUCCESS;
+}
+static int robust_numeric_status(LIS_INT status)
+{
+    return status==LIS_SUCCESS || status==LIS_MAXITER || status==LIS_BREAKDOWN;
+}
+#endif
+
+/* Bounded stale numerical preconditioner over a separate owned snapshot.
+ * Physical CSR is never padded or altered. All acceptance is against A. */
+struct LIS_STRUCTURAL_REUSE_STRUCT
+{
+    LIS_SOLVER solver;
+    LIS_MATRIX snapshot;
+    LIS_INT age,max_age,entry_limit;
+};
+
+#undef __FUNC__
+#define __FUNC__ "lis_structural_reuse_create"
+LIS_INT lis_structural_reuse_create(LIS_INT max_age,LIS_INT entry_limit,
+                                   LIS_STRUCTURAL_REUSE *out)
+{
+    if(!out)return LIS_ERR_ILL_ARG;
+    *out=NULL;
+    if(max_age<0 || entry_limit<=0)return LIS_ERR_ILL_ARG;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_STRUCTURAL_REUSE s;
+    LIS_INT err;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    s=lis_malloc(sizeof(*s),"structural reuse session");
+    if(!s)return LIS_OUT_OF_MEMORY;
+    memset(s,0,sizeof(*s));
+    s->max_age=max_age;s->entry_limit=entry_limit;
+    err=lis_solver_create(&s->solver);
+    if(!err)err=lis_solver_set_option("-i fgmres -p jacobi -scale none",s->solver);
+    if(!err)err=lis_solver_set_sequence_policy(s->solver,LIS_SEQUENCE_POLICY_AUTO);
+    if(err){if(s->solver)lis_solver_destroy(s->solver);lis_free(s);return err;}
+    *out=s;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_structural_reuse_get_solver(LIS_STRUCTURAL_REUSE s,LIS_SOLVER *solver)
+{
+    if(!s||!solver)return LIS_ERR_ILL_ARG;
+    *solver=s->solver;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_structural_reuse_reset(LIS_STRUCTURAL_REUSE s)
+{
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_solver_reset_sequence(s->solver);
+    if(err)return err;
+    if(s->snapshot)lis_matrix_destroy(s->snapshot);
+    s->snapshot=NULL;s->age=0;
+    return LIS_SUCCESS;
+}
+
+void lis_structural_reuse_destroy(LIS_STRUCTURAL_REUSE s)
+{
+    if(!s)return;
+    if(s->solver)lis_solver_destroy(s->solver);
+    if(s->snapshot)lis_matrix_destroy(s->snapshot);
+    lis_free(s);
+}
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static LIS_INT structural_reuse_rebuild(LIS_STRUCTURAL_REUSE s,LIS_MATRIX A)
+{
+    LIS_MATRIX fresh=NULL;
+    LIS_INT added,err;
+    /* Construct the replacement before releasing the old usable state. */
+    err=lis_matrix_csr_union_step(NULL,A,s->entry_limit,&fresh,&added);
+    if(err)return err;
+    if(!fresh)return LIS_ERR_ILL_ARG;
+    err=lis_structural_reuse_reset(s);
+    if(err){lis_matrix_destroy(fresh);return err;}
+    s->snapshot=fresh;
+    return LIS_SUCCESS;
+}
+
+static int structural_reuse_certified(LIS_SOLVER solver,double tol)
+{
+    return solver->sequence_true_residual_valid &&
+           isfinite((double)solver->sequence_true_relative_residual) &&
+           solver->sequence_true_relative_residual<=tol &&
+           solver->retcode==LIS_SUCCESS;
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_structural_reuse_solve"
+LIS_INT lis_structural_reuse_solve(LIS_STRUCTURAL_REUSE s,LIS_MATRIX A,
+    LIS_VECTOR b,LIS_VECTOR x,LIS_INT *action,LIS_REAL *relative_residual)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)s;(void)A;(void)b;(void)x;(void)action;(void)relative_residual;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SOLVER solver;
+    LIS_INT err,which,method;
+    double tol;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s || !robust_vectors_valid(A,b,x))
+        return LIS_ERR_ILL_ARG;
+    if(A->nnz>s->entry_limit)return LIS_OUT_OF_MEMORY;
+    solver=s->solver;method=solver->options[LIS_OPTIONS_PRECON];
+    tol=(double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
+    if(!isfinite(tol)||tol<=0)return LIS_ERR_ILL_ARG;
+    if(solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+       (method!=LIS_PRECON_TYPE_JACOBI && method!=LIS_PRECON_TYPE_ILUT) ||
+       solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+       solver->sequence_precon_refresh_policy!=LIS_SEQUENCE_PRECON_REFRESH_SAFE ||
+       solver->sequence_mfamg_max_age || solver->options[LIS_OPTIONS_ADDS] ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+       solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->nullspace_dim || solver->near_nullspace_dim ||
+       solver->setup || solver->convergence || solver->monitor)
+        return LIS_ERR_NOT_IMPLEMENTED;
+
+    err=robust_ilutp_threads(solver,0);if(err)return err;
+
+    if(!s->snapshot || s->snapshot->n!=A->n ||
+       s->age>=s->max_age || !solver->sequence_precon)
+    {
+        err=structural_reuse_rebuild(s,A);
+        if(err)return err;
+        which=LIS_STRUCTURAL_REUSE_REBUILT;
+    }
+    else
+        which=LIS_STRUCTURAL_REUSE_RETAINED;
+
+    err=lis_solve_sequence_with_precon_matrix(A,s->snapshot,b,x,solver);
+    if(err)goto hard_failure;
+    /* Only numerical nonconvergence or a failed certificate is eligible
+     * for a fresh-snapshot retry; never retry an unrelated API error. */
+    if(which==LIS_STRUCTURAL_REUSE_RETAINED &&
+       !structural_reuse_certified(solver,tol) &&
+       (solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
+        solver->retcode==LIS_BREAKDOWN))
+    {
+        err=structural_reuse_rebuild(s,A);if(err)goto hard_failure;
+        err=lis_vector_set_all(0,x);if(err)goto hard_failure;
+        which=LIS_STRUCTURAL_REUSE_RETRIED;
+        err=lis_solve_sequence_with_precon_matrix(A,s->snapshot,b,x,solver);
+        if(err)goto hard_failure;
+    }
+    if(!structural_reuse_certified(solver,tol))
+    {
+        if(solver->retcode==LIS_SUCCESS)solver->retcode=LIS_MAXITER;
+        /* Require a fresh snapshot on the next call after any failure. */
+        s->age=s->max_age;
+    }
+    else if(which==LIS_STRUCTURAL_REUSE_RETAINED)
+        s->age++;
+    if(action)*action=which;
+    if(relative_residual)*relative_residual=solver->sequence_true_residual_valid?
+        solver->sequence_true_relative_residual:(LIS_REAL)HUGE_VAL;
+    return LIS_SUCCESS;
+hard_failure:
+    s->age=s->max_age;
+    return err;
+#endif
+}
+
+/* Ruiz infinity-norm equilibration on a private native CSR copy. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+/* Evaluate a*b*c without avoidable intermediate overflow/underflow. */
+static int ruiz_product(double a,double b,double c,double *out)
+{
+    int ea,eb,ec;
+    double ma,mb,mc,v;
+    if(a==0 || b==0 || c==0){*out=0;return 1;}
+    ma=frexp(a,&ea);mb=frexp(b,&eb);mc=frexp(c,&ec);
+    v=scalbn(ma*(mb*mc),ea+eb+ec);
+    if(!isfinite(v) || v==0)return 0;
+    *out=v;
+    return 1;
+}
+
+static double ruiz_norms(LIS_MATRIX A,double *row,double *col)
+{
+    LIS_INT i,k,j;
+    double ratio=1,v;
+    memset(row,0,(size_t)A->n*sizeof(*row));
+    memset(col,0,(size_t)A->n*sizeof(*col));
+    for(i=0;i<A->n;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++)
+    {
+        j=A->index[k];v=fabs((double)A->value[k]);
+        if(v>row[i])row[i]=v;
+        if(v>col[j])col[j]=v;
+    }
+    for(i=0;i<A->n;i++)
+    {
+        if(row[i]>0)ratio=fmax(ratio,fmax(row[i],1.0/row[i]));
+        if(col[i]>0)ratio=fmax(ratio,fmax(col[i],1.0/col[i]));
+    }
+    return ratio;
+}
+
+/* Independently evaluate original equations, with extended-range
+ * accumulation where supported. Normwise and componentwise diagnostics. */
+static LIS_INT robust_certify(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    double tol,LIS_REAL *relative,LIS_REAL *backward)
+{
+    LIS_INT i,k;
+    long double rn=0,bn=0,be=0,ax,den,t,res,q;
+    *relative=HUGE_VAL;
+    if(backward)*backward=HUGE_VAL;
+    for(i=0;i<A->n;i++)
+    {
+        if(!isfinite((double)x->value[i]))return LIS_BREAKDOWN;
+        ax=0;den=fabsl((long double)b->value[i]);
+        for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        {
+            t=(long double)A->value[k]*(long double)x->value[A->index[k]];
+            ax+=t;den+=fabsl(t);
+        }
+        res=fabsl((long double)b->value[i]-ax);
+        if(!isfinite(res)||(backward && !isfinite(den)))return LIS_BREAKDOWN;
+        rn=hypotl(rn,res);bn=hypotl(bn,(long double)b->value[i]);
+        if(backward){q=den>0?res/den:res;if(q>be)be=q;}
+    }
+    if(!isfinite(rn)||!isfinite(bn))return LIS_BREAKDOWN;
+    q=bn>0?rn/bn:rn;
+    if(!isfinite(q) || !isfinite((double)q))return LIS_BREAKDOWN;
+    *relative=(LIS_REAL)q;
+    if(backward)*backward=(LIS_REAL)be;
+    return q<=tol?LIS_SUCCESS:LIS_MAXITER;
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_ruiz"
+LIS_INT lis_solve_ruiz(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_INT symmetric,LIS_INT max_sweeps,LIS_REAL equil_tol,
+    LIS_REAL physical_tol,char *solver_options,LIS_RUIZ_REPORT *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)A;(void)b;(void)x;(void)symmetric;(void)max_sweeps;
+    (void)equil_tol;(void)physical_tol;(void)solver_options;(void)report;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX S=NULL;
+    LIS_VECTOR rhs=NULL,y=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_RUIZ_REPORT r;
+    double *row=NULL,*col=NULL,*dr=NULL,*dc=NULL,v;
+    LIS_INT i,k,step,added,err,method,precon;
+    size_t bytes;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    memset(&r,0,sizeof(r));r.solver_status=LIS_ERR_ILL_ARG;
+    r.norm_ratio=r.physical_residual=r.backward_error=HUGE_VAL;
+    if(!report)return LIS_ERR_ILL_ARG;
+    *report=r;
+    if(!robust_vectors_valid(A,b,x)||
+       (symmetric!=0&&symmetric!=1)||max_sweeps<1||max_sweeps>100||
+       !isfinite((double)equil_tol)||equil_tol<=0||equil_tol>1||
+       !isfinite((double)physical_tol)||physical_tol<=0)
+        return LIS_ERR_ILL_ARG;
+    bytes=(size_t)A->n*sizeof(double);
+    err=lis_solver_create(&solver);if(err)goto done;
+    err=lis_solver_set_option("-i fgmres -p jacobi -scale none",solver);
+    if(!err&&solver_options)err=lis_solver_set_option(solver_options,solver);
+    if(err)goto done;
+    method=solver->options[LIS_OPTIONS_SOLVER];
+    precon=solver->options[LIS_OPTIONS_PRECON];
+    if((method!=LIS_SOLVER_FGMRES&&method!=LIS_SOLVER_GMRES&&
+        method!=LIS_SOLVER_BICGSTAB&&!(symmetric&&method==LIS_SOLVER_CG))||
+       (precon!=LIS_PRECON_TYPE_NONE&&precon!=LIS_PRECON_TYPE_JACOBI&&
+        precon!=LIS_PRECON_TYPE_ILUT)||
+       (method==LIS_SOLVER_CG&&precon==LIS_PRECON_TYPE_ILUT)||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE||
+       solver->options[LIS_OPTIONS_ADDS]||
+       !isfinite((double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN])||
+       solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]<=0)
+    {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+    if(solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->setup || solver->monitor || solver->convergence ||
+       solver->nullspace_dim || solver->near_nullspace_dim)
+    {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+    err=robust_ilutp_threads(solver,1);if(err)goto done;
+    solver->options[LIS_OPTIONS_INITGUESS_ZEROS]=LIS_TRUE;
+    err=lis_matrix_csr_union_step(NULL,A,A->nnz,&S,&added);if(err)goto done;
+    row=lis_malloc(bytes,"Ruiz row norms");if(!row){err=LIS_OUT_OF_MEMORY;goto done;}
+    col=lis_malloc(bytes,"Ruiz column norms");if(!col){err=LIS_OUT_OF_MEMORY;goto done;}
+    dr=lis_malloc(bytes,"Ruiz row scaling");if(!dr){err=LIS_OUT_OF_MEMORY;goto done;}
+    dc=lis_malloc(bytes,"Ruiz column scaling");if(!dc){err=LIS_OUT_OF_MEMORY;goto done;}
+    for(i=0;i<A->n;i++)dr[i]=dc[i]=1;
+    for(step=0;step<max_sweeps;step++)
+    {
+        r.norm_ratio=ruiz_norms(S,row,col);
+        if(r.norm_ratio<=1+equil_tol)break;
+        for(i=0;i<A->n;i++)
+        {
+            if(symmetric)row[i]=col[i]=fmax(row[i],col[i]);
+            row[i]=row[i]>0?1/sqrt(row[i]):1;
+            col[i]=col[i]>0?1/sqrt(col[i]):1;
+            if(!ruiz_product(dr[i],row[i],1,&dr[i])||
+               !ruiz_product(dc[i],col[i],1,&dc[i]))
+            {err=LIS_BREAKDOWN;goto done;}
+        }
+        for(i=0;i<A->n;i++)for(k=S->ptr[i];k<S->ptr[i+1];k++)
+        {
+            if(!ruiz_product((double)S->value[k],row[i],col[S->index[k]],&v))
+            {err=LIS_BREAKDOWN;goto done;}
+            S->value[k]=v;
+        }
+        r.sweeps++;
+    }
+    r.norm_ratio=ruiz_norms(S,row,col);
+    err=lis_vector_duplicate(S,&rhs);if(err)goto done;
+    err=lis_vector_duplicate(S,&y);if(err)goto done;
+    for(i=0;i<A->n;i++)
+    {
+        if(!ruiz_product((double)b->value[i],dr[i],1,&v))
+        {err=LIS_BREAKDOWN;goto done;}
+        rhs->value[i]=v;y->value[i]=0;
+    }
+    err=lis_solve(S,rhs,y,solver);
+    r.solver_status=solver->retcode;r.iterations=solver->iter;
+    if(!robust_numeric_status(err))goto done;
+    if(!robust_numeric_status(r.solver_status)){err=r.solver_status;goto done;}
+    for(i=0;i<A->n;i++)
+    {
+        if(!isfinite((double)y->value[i])||
+           !ruiz_product((double)y->value[i],dc[i],1,&v))
+        {err=LIS_BREAKDOWN;goto done;}
+        y->value[i]=v;
+    }
+    err=robust_certify(A,b,y,(double)physical_tol,&r.physical_residual,&r.backward_error);
+    if(!err)memcpy(x->value,y->value,bytes);
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(y)lis_vector_destroy(y);
+    if(rhs)lis_vector_destroy(rhs);
+    if(S)lis_matrix_destroy(S);
+    lis_free(row);lis_free(col);lis_free(dr);lis_free(dc);
+    *report=r;
+    return err;
+#endif
+}
+
+/* Bounded portfolio of native solves, with no modification of caller A,b
+ * or x until the original equations have passed an independent certificate. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int fallback_options_supported(LIS_SOLVER s)
+{
+    LIS_INT method=s->options[LIS_OPTIONS_SOLVER];
+    LIS_INT pc=s->options[LIS_OPTIONS_PRECON];
+    return (method==LIS_SOLVER_FGMRES || method==LIS_SOLVER_GMRES ||
+            method==LIS_SOLVER_BICGSTAB) &&
+           (pc==LIS_PRECON_TYPE_NONE || pc==LIS_PRECON_TYPE_JACOBI ||
+            pc==LIS_PRECON_TYPE_ILUT) &&
+           s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+           s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
+           !s->options[LIS_OPTIONS_ADDS] &&
+           s->precon_half_mode==LIS_PRECON_HALF_OFF &&
+           !s->nullspace_dim && !s->near_nullspace_dim &&
+           !s->setup && !s->monitor && !s->convergence &&
+           isfinite((double)s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]) &&
+           s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]>0 &&
+           ((method==LIS_SOLVER_BICGSTAB) || s->options[LIS_OPTIONS_RESTART]>0);
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_fallback"
+LIS_INT lis_solve_fallback(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
+    LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)A;(void)b;(void)x;(void)count;(void)stages;(void)iteration_budget;
+    (void)physical_tol;(void)report;return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SOLVER solver[LIS_FALLBACK_MAX_STAGES]={NULL};
+    LIS_MATRIX S=NULL;
+    LIS_VECTOR rhs=NULL,y=NULL;
+    LIS_INT i,k,err=LIS_MAXITER,added,cap,remaining,cert;
+    size_t bytes;
+    LIS_FALLBACK_ATTEMPT *a;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    if(!report)return LIS_ERR_ILL_ARG;
+    memset(report,0,sizeof(*report));report->accepted_stage=-1;
+    if(!robust_vectors_valid(A,b,x)||
+       count<1||count>LIS_FALLBACK_MAX_STAGES||!stages||iteration_budget<=0||
+       !isfinite((double)physical_tol)||physical_tol<=0)
+        return LIS_ERR_ILL_ARG;
+    bytes=(size_t)A->n*sizeof(LIS_SCALAR);
+    /* Validate every configuration before executing any stage. */
+    for(k=0;k<count;k++)
+    {
+        if(stages[k].maxiter<=0){err=LIS_ERR_ILL_ARG;goto done;}
+        err=lis_solver_create(&solver[k]);if(err)goto done;
+        err=lis_solver_set_option("-i fgmres -p jacobi -scale none",solver[k]);
+        if(!err&&stages[k].options)err=lis_solver_set_option(stages[k].options,solver[k]);
+        if(err)goto done;
+        if(!fallback_options_supported(solver[k])){err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+        err=robust_ilutp_threads(solver[k],1);if(err)goto done;
+    }
+    err=lis_vector_duplicate(A,&rhs);if(err)goto done;
+    err=lis_vector_duplicate(A,&y);if(err)goto done;
+    remaining=iteration_budget;
+    err=LIS_MAXITER;
+    for(k=0;k<count && remaining>0;k++)
+    {
+        cap=stages[k].maxiter<remaining?stages[k].maxiter:remaining;
+        a=&report->attempt[k];
+        /* Reserve the entire limit even if the solver stops early. */
+        report->attempts++;report->reserved_iterations+=cap;remaining-=cap;
+        a->budget=cap;a->physical_residual=HUGE_VAL;
+        solver[k]->options[LIS_OPTIONS_MAXITER]=cap;
+        solver[k]->options[LIS_OPTIONS_INITGUESS_ZEROS]=LIS_TRUE;
+        err=lis_matrix_csr_union_step(NULL,A,A->nnz,&S,&added);
+        if(err){a->api_status=err;a->solver_status=err;goto done;}
+        memcpy(rhs->value,b->value,bytes);
+        err=lis_vector_set_all(0,y);
+        if(err){a->api_status=err;a->solver_status=err;goto done;}
+        err=lis_solve(S,rhs,y,solver[k]);
+        a->api_status=err;a->solver_status=solver[k]->retcode;
+        a->iterations=solver[k]->iter;
+        /* Non-numerical API or solver errors must not be hidden. */
+        if(!robust_numeric_status(err))goto done;
+        if(!robust_numeric_status(a->solver_status)){err=a->solver_status;goto done;}
+        cert=robust_certify(A,b,y,(double)physical_tol,&a->physical_residual,NULL);
+        if(cert==LIS_SUCCESS)
+        {
+            memcpy(x->value,y->value,bytes);
+            report->accepted_stage=k;err=LIS_SUCCESS;goto done;
+        }
+        err=cert;
+        lis_solver_destroy(solver[k]);solver[k]=NULL;
+        lis_matrix_destroy(S);S=NULL;
+    }
+done:
+    for(k=0;k<count;k++)if(solver[k])lis_solver_destroy(solver[k]);
+    if(y)lis_vector_destroy(y);
+    if(rhs)lis_vector_destroy(rhs);
+    if(S)lis_matrix_destroy(S);
+    return err;
+#endif
+}
