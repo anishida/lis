@@ -1263,6 +1263,7 @@ LIS_INT lis_precon_destroy(LIS_PRECON precon)
 		lis_matrix_ilu_destroy(precon->L);
 		lis_matrix_ilu_destroy(precon->U);
 		lis_matrix_diag_destroy(precon->WD);
+		lis_free2(4,precon->bptr,precon->bindex,precon->rptr,precon->rindex);
 		if( precon->solver )
 		{
 			lis_vector_destroy(precon->solver->x);
