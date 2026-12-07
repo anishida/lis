@@ -1878,6 +1878,18 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 
 	extern LIS_INT lis_solve_setup(LIS_MATRIX A, LIS_SOLVER solver);
 	extern LIS_INT lis_solve_kernel(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver, LIS_PRECON precon);
+    /* Explicit grouped multivector MFAMG setup for the advanced solve_kernel
+     * workflow. Group labels are dense 0..group_count-1, one per local row;
+     * each group has 1..16 rows, not necessarily contiguous. Group labels
+     * are used only during setup. Each aggregate joins up to group_target
+     * (2..8) graph-connected groups, including coarse QR blocks.
+     * Configure solver for standalone MFAMG and set its matrix and AMG
+     * basis first. Non-MPI real double only. Destroy returned precon before
+     * releasing the matrix. Not a sequence or numeric refresh API. */
+    extern LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
+        LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,
+        LIS_PRECON *precon);
+
 	extern LIS_PRECON_REGISTER *precon_register_top;
 	extern LIS_INT precon_register_type;
 	extern LIS_INT lis_precon_set_user_data(LIS_PRECON precon, void *user_data);

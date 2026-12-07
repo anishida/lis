@@ -1,0 +1,73 @@
+name: Structured Q1 vector elasticity benchmark
+on:
+  push:
+    paths:
+      - 'examples/fea_vector_amg/**'
+      - 'src/precon/lis_precon_mfamg.c'
+      - '.github/workflows/vector-fea-benchmark.yml'
+  pull_request:
+    paths:
+      - 'examples/fea_vector_amg/**'
+      - 'src/precon/lis_precon_mfamg.c'
+      - '.github/workflows/vector-fea-benchmark.yml'
+  workflow_dispatch:
+    inputs:
+      large:
+        description: Run additional 100k, 500k and 1m DOF comparisons
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OMP_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+      LARGE: ${{ inputs.large }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure and compile
+        run: |
+          CFLAGS='-O2 -g' ./configure --disable-mpi --disable-fortran --disable-f90 --disable-saamg --enable-omp
+          make -j2
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -fopenmp -Wall -Wextra -Werror examples/fea_vector_amg/elasticity.c src/liblis.la -lm -o vector-fea
+      - name: Verify 2D and 3D grouped elasticity
+        run: |
+          set -o pipefail
+          ./vector-fea 2 16 grouped | tee smoke2.log
+          ./vector-fea 3 8 grouped | tee smoke3.log
+          OMP_NUM_THREADS=4 LIS_MFAMG_OMP_MIN_ROWS=1 ./vector-fea 3 8 grouped | tee smoke3-omp4.log
+      - name: Record 10k DOF comparisons and optional larger cases
+        run: |
+          echo 'marker,profile,dim,side,dofs,nnz,levels,terminal,iterations,status,assembly_s,setup_s,solve_s,physical_residual,forward_error,grid_complexity,operator_complexity,peak_rss_kib,stage,api_status' > vector-fea.csv
+          run_case() {
+            local dim="$1" side="$2" mode="$3" rc
+            set +e
+            timeout 240 ./vector-fea "$dim" "$side" "$mode" > run.log 2>&1
+            rc=$?
+            set -e
+            cat run.log
+            grep '^VECTOR_FEA_BENCH,' run.log >> vector-fea.csv || printf 'VECTOR_FEA_BENCH,%s,%s,%s,,,,,,,,,,,,,,,timeout_or_error,%s\n' "$mode" "$dim" "$side" "$rc" >> vector-fea.csv
+          }
+          for mode in jacobi ilutp mfamg grouped-scalar grouped; do
+            run_case 2 72 "$mode"
+            run_case 3 15 "$mode"
+          done
+          if [ "$LARGE" = true ]; then
+            for side in 224 500 707; do
+              for mode in jacobi ilutp mfamg grouped-scalar grouped; do
+                run_case 2 "$side" "$mode"
+              done
+            done
+          fi
+          cat vector-fea.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vector-fea-csv
+          path: |
+            vector-fea.csv
+            smoke*.log
+          if-no-files-found: warn

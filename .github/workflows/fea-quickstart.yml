@@ -46,6 +46,11 @@ concurrency:
   group: fea-quickstart-${{ github.ref }}
   cancel-in-progress: true
 
+# This final core PR enables strict coverage on develop after all three
+# native extensions merge. Independent PR/branch builds still detect subsets.
+env:
+  FEA_NEXT_REQUIRE_ALL: ${{ github.ref == 'refs/heads/develop' && '1' || '0' }}
+
 jobs:
   serial:
     runs-on: ubuntu-latest
