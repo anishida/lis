@@ -6,6 +6,9 @@ endif
 SUBDIRS = include src $(MAYBE_TEST)
 
 EXTRA_DIST = doc/ilutp.md \
+             doc/parametric-csr.md \
+             doc/split-csr-import.md \
+             include/lis_matrix_split_view.h \
              doc/ilutp_contact_ccx_v2_benchmarks.md \
              tools/run_native_ilutp_contact.py \
              tools/test_run_native_ilutp_contact.py \

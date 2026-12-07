@@ -1905,6 +1905,7 @@ AM_LDFLAGS = $(AMDEFS)
 EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx \
 	testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
+	testmatrixgeneration.c testsplitviewreal64.c \
 	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
 	testcondense_differential.sh \
 	../examples/fea_quickstart/test_block_pcg.c \
@@ -2120,6 +2121,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testexternalstorage$(EXEEXT) testmatrixmaterialize$(EXEEXT) \
 	testmatrixpolicysolve$(EXEEXT) testfrozenilut$(EXEEXT) \
 	testsplitview$(EXEEXT) testsplitviewi64$(EXEEXT) \
+	testsplitviewreal64$(EXEEXT) \
 	testmatrixoperatorlifecycle$(EXEEXT) testsequence$(EXEEXT) \
 	testmatrixgeneration$(EXEEXT) testexternalstorage$(EXEEXT) \
 	testmatrixmaterialize$(EXEEXT) testfrozenilut$(EXEEXT) \
@@ -4136,6 +4138,13 @@ testsplitview.log: testsplitview$(EXEEXT)
 testsplitviewi64.log: testsplitviewi64$(EXEEXT)
 	@p='testsplitviewi64$(EXEEXT)'; \
 	b='testsplitviewi64'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testsplitviewreal64.log: testsplitviewreal64$(EXEEXT)
+	@p='testsplitviewreal64$(EXEEXT)'; \
+	b='testsplitviewreal64'; \
 	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
