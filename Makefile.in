@@ -440,6 +440,11 @@ EXTRA_DIST = doc/ilutp.md doc/parametric-csr.md \
 	examples/fea_vector_amg/README.md \
 	examples/fea_vector_amg/elasticity.c \
 	examples/fea_vector_amg/fea_q1.h \
+	examples/fea_quickstart/MULTIPHYSICS.md \
+	examples/fea_quickstart/fea_multiphysics.c \
+	examples/fea_quickstart/fea_multiphysics_blocks.h \
+	examples/fea_quickstart/fea_multiphysics_spectral.h \
+	examples/fea_quickstart/test_multiphysics.py \
 	doc/ilutp_contact_ccx_v2_benchmarks.md \
 	tools/run_native_ilutp_contact.py \
 	tools/test_run_native_ilutp_contact.py doc/Makefile \

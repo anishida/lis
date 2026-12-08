@@ -454,3 +454,10 @@ The optional `fea_contact` driver adds five explicit A/b profiles, described
 in [CONTACT.md](CONTACT.md). They bring P1 to 17 procedures; after P2 and arc-length are included,
 the complete catalogue has 59 named profiles/procedures. Symbolic LU is opt-in and limited by a caller-set fill cap;
 limited-fill failures do not imply failure of complete-fill symbolic LU.
+
+
+## Multiphysics workflows (experimental)
+
+See [MULTIPHYSICS.md](MULTIPHYSICS.md) for eight explicit field-split,
+Schur, harmonic, spectral and sensitivity procedures. The application-side
+driver requires the integrated native APIs and the shared P1 Q1 fixture.

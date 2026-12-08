@@ -1,0 +1,83 @@
+name: Advanced FEA multiphysics
+on:
+  push:
+    paths:
+      - 'examples/fea_quickstart/fea_multiphysics*'
+      - 'examples/fea_vector_amg/fea_q1.h'
+      - 'examples/fea_quickstart/test_multiphysics.py'
+      - 'examples/fea_quickstart/MULTIPHYSICS.md'
+      - 'include/**'
+      - 'src/**'
+      - 'configure.ac'
+      - 'configure'
+      - '.github/workflows/fea-multiphysics.yml'
+  pull_request:
+    paths:
+      - 'examples/fea_quickstart/fea_multiphysics*'
+      - 'examples/fea_vector_amg/fea_q1.h'
+      - 'examples/fea_quickstart/test_multiphysics.py'
+      - 'examples/fea_quickstart/MULTIPHYSICS.md'
+      - 'include/**'
+      - 'src/**'
+      - 'configure.ac'
+      - 'configure'
+      - '.github/workflows/fea-multiphysics.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g -fopenmp'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+      CFLAGS: ${{ matrix.cflags }}
+      LDFLAGS: ${{ matrix.ldflags }}
+      FLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg $FLAGS
+          make -j2
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS -Wall -Wextra -Werror examples/fea_quickstart/fea_multiphysics.c src/liblis.la $LDFLAGS -lm -o examples/fea_quickstart/fea_multiphysics
+      - name: Multiphysics regression
+        run: python3 examples/fea_quickstart/test_multiphysics.py
+      - name: Four-thread multiphysics regression
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          python3 examples/fea_quickstart/test_multiphysics.py
+      - name: Export multiphysics results
+        if: matrix.mode == 'serial'
+        run: |
+          mkdir -p p2-results
+          git rev-parse HEAD > p2-results/git-sha.txt
+          cc --version > p2-results/compiler.txt
+          python3 examples/fea_quickstart/test_multiphysics.py --out p2-results
+      - uses: actions/upload-artifact@v4
+        if: matrix.mode == 'serial' && always()
+        with:
+          name: fea-multiphysics-results
+          path: p2-results/
+          if-no-files-found: warn
+          retention-days: 30
