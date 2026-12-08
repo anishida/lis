@@ -166,7 +166,7 @@ LIS_INT LIS_USE_AT_TYPE[] = {
 	0,
 	LIS_MATRIX_CSC,LIS_MATRIX_CSR
 	};
-#define LIS_SOLVER_OPTION_LEN		48
+#define LIS_SOLVER_OPTION_LEN		49
 #define LIS_PRINT_LEN			4
 #define LIS_SCALE_LEN			3
 #define LIS_TRUEFALSE_LEN		2
@@ -409,7 +409,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->params[LIS_PARAMS_RATE         -LIS_OPTIONS_LEN] = 2.0;
 	solver->params[LIS_PARAMS_SAAMG_THETA  -LIS_OPTIONS_LEN] = 0.05;
         solver->params[LIS_PARAMS_ILU_PIVOT_TOL-LIS_OPTIONS_LEN] = 0.0;
-	solver->params[LIS_PARAMS_ILUTRAS_BUDGET -LIS_OPTIONS_LEN] = 0.1;
+	solver->params[LIS_PARAMS_ILUTRAS_BUDGET -LIS_OPTIONS_LEN] = 0.5;
 
 	/* reset solver->setup */
 	solver->setup = LIS_FALSE;

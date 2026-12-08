@@ -69,6 +69,7 @@ struct LIS_ILUTBLK_STRUCT
 	LIS_SCALAR *diag,tol;
 	LIS_REAL pivot_tol;
 	LIS_INT n,nprocs,nmax,lfil;
+	LIS_INT bad;
 	LIS_INT *perm,*pos,*bptr,*bpos;
 	struct LIS_ILUTBLK_ARENA *la,*ua;
 	LIS_SCALAR *w,*wn;
@@ -468,6 +469,15 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 			tw[l] = lis_precon_regularize_ilu_pivot(tw[l],row_scale,pivot_tol);
 		}
 		diag[ro+l] = 1.0 / tw[l];
+		rt = fabs(diag[ro+l]);
+		if( !(rt>0.0) || !isfinite((double)rt) || !isfinite((double)fabs(tw[l])) )
+		{
+			#ifdef _OPENMP
+			#pragma omp critical(lis_ilutblk_bad)
+			#endif
+			if( f->bad<0 || g<f->bad ) f->bad = g;
+			return LIS_BREAKDOWN;
+		}
 
 		len = _min(lfil,lenl);
 		for(j=0;j<lenl;j++)
@@ -541,6 +551,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		nprocs = 1;
 	#endif
 	f.nprocs = nprocs;
+	f.bad    = -1;
 	f.lfil   = lfil;
 
 	perm = (LIS_INT *)lis_malloc(2*n*sizeof(LIS_INT),"lis_precon_create_ilutblk::perm");
@@ -713,7 +724,14 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	#endif
 	for(p=0;p<nprocs;p++)
 	{
-		if( lis_ilutblk_factor(&f,p) ) err = LIS_OUT_OF_MEMORY;
+		LIS_INT e = lis_ilutblk_factor(&f,p);
+		if( e )
+		{
+			#ifdef _OPENMP
+			#pragma omp critical(lis_ilutblk_err)
+			#endif
+			if( err==LIS_SUCCESS || e==LIS_BREAKDOWN ) err = e;
+		}
 	}
 	lis_free(f.w);
 
@@ -722,7 +740,14 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	lis_free(f.la);
 	if( err )
 	{
-		LIS_SETERR(LIS_ERR_OUT_OF_MEMORY,"ILUT: out of memory while factorizing the blocks\n");
+		if( err==LIS_BREAKDOWN )
+		{
+			LIS_SETERR1(LIS_BREAKDOWN,"ILUT: zero or non-finite pivot at row %D (0-based)\n",f.bad);
+		}
+		else
+		{
+			LIS_SETERR(LIS_ERR_OUT_OF_MEMORY,"ILUT: out of memory while factorizing the blocks\n");
+		}
 		lis_matrix_ilu_destroy(L);
 		lis_matrix_ilu_destroy(U);
 		lis_vector_destroy(D);
