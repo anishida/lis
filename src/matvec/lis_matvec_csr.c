@@ -52,6 +52,92 @@
 #endif
 #include "lislib.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_OPENCL_CSR_ENABLED
+#include "lis_matvec_opencl.h"
+
+/* A solve owns one thread-local scope; nested solves restore their parent.
+ * An idle context/program cache retains no mutable solve resources.
+ */
+typedef struct lis_opencl_scope {
+    lis_opencl_state state;
+    struct lis_opencl_scope *previous;
+} lis_opencl_scope;
+
+static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
+
+/* A failed nested allocation must never borrow the parent's resources.
+ * Suspension tokens require no heap allocation and nest in LIFO order. */
+static _Thread_local size_t lis_opencl_suspended;
+static _Thread_local char lis_opencl_suspended_token;
+
+static int lis_opencl_requested(void)
+{
+    const char *enabled = getenv("LIS_OPENCL");
+    return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0 &&
+        lis_opencl_generic_allowed(1,getenv("LIS_OPENCL_GENERIC_SPMV"));
+}
+
+void *lis_opencl_solve_begin(void)
+{
+    lis_opencl_scope *scope;
+    if (!lis_opencl_requested()) {
+        if (!lis_opencl_current_scope && !lis_opencl_suspended) return NULL;
+        ++lis_opencl_suspended;
+        return &lis_opencl_suspended_token;
+    }
+#ifdef LIS_OPENCL_TEST_CPU_DEVICE
+    {
+        const char *fail=getenv("LIS_OPENCL_TEST_SCOPE_FAIL");
+        scope=fail && !strcmp(fail,"1")?NULL:calloc(1,sizeof(*scope));
+    }
+#else
+    scope=calloc(1,sizeof(*scope));
+#endif
+    if (!scope) {
+        ++lis_opencl_suspended;
+        return &lis_opencl_suspended_token;
+    }
+    scope->previous = lis_opencl_current_scope;
+    lis_opencl_current_scope = scope;
+    return scope;
+}
+
+static void lis_opencl_report_spmv(const lis_opencl_state *state)
+{
+    if(lis_opencl_verbose() && state->spmv_scalar_calls)
+        fprintf(stderr,"LIS OpenCL: scalar CSR SpMV launches=%zu, CSR uploads=%zu\n",
+            state->spmv_scalar_calls,state->matrix_uploads);
+}
+
+void lis_opencl_solve_end(void *token)
+{
+    lis_opencl_scope *scope;
+    if(token==&lis_opencl_suspended_token) {
+        if(lis_opencl_suspended) --lis_opencl_suspended;
+        return;
+    }
+    scope=token;
+    if (lis_opencl_suspended || !scope || scope != lis_opencl_current_scope) return;
+    lis_opencl_current_scope = scope->previous;
+    lis_opencl_report_spmv(&scope->state);
+    lis_opencl_state_release(&scope->state,1);
+    free(scope);
+}
+void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); }
+
+static int lis_opencl_dispatch_csr(LIS_MATRIX A,const LIS_SCALAR *x,LIS_SCALAR *y)
+{
+    lis_opencl_scope *scope=lis_opencl_current_scope;
+    if (!lis_opencl_requested() || A->is_splited || A->np!=A->n ||
+        !lis_opencl_generic_allowed(scope!=NULL,getenv("LIS_OPENCL_GENERIC_SPMV")))
+        return 0;
+    return lis_opencl_csr_spmv_cached(&scope->state,A->n,A->nnz,A->ptr,A->index,A->value,x,y);
+}
+#endif
+
 void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 {
 	LIS_INT	i,j;
@@ -63,6 +149,9 @@ void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	LIS_SCALAR t0;
 
 	n     = A->n;
+#ifdef LIS_OPENCL_CSR_ENABLED
+	if (lis_opencl_dispatch_csr(A, x, y)) return;
+#endif
 	if( A->is_splited )
 	{
 		#ifdef _OPENMP

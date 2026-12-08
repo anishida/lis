@@ -767,3 +767,7 @@ EXTRA_DIST += tools/differential_schur_stdlib.py \
               doc/ilutp-symbolic.md test/testilutp_symbolic.c \
               test/testilutp_level_alloc.c test/testilutp_direct_fp32.c \
               test/test_native_nd.c test/test_native_nd_solver.c test/test_native_nd_alloc.c test/test_nd_unsplit.c test/test_native_nd_quality.c test/test_native_nd_guard_alloc.c
+
+EXTRA_DIST += doc/opencl-loader.md
+
+EXTRA_DIST += configure-opencl.sh doc/opencl-spmv.md

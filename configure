@@ -657,6 +657,8 @@ am__EXEEXT_TRUE
 LTLIBOBJS
 LIBOBJS
 FILECMD
+ENABLE_OPENCL_FALSE
+ENABLE_OPENCL_TRUE
 FCLDFLAGS
 SIZEOF_VOID_P
 AMDEFS
@@ -853,6 +855,7 @@ enable_longlong
 enable_longdouble
 enable_complex
 enable_test
+enable_opencl
 enable_oom_tests
 with_library_suffix
 enable_dependency_tracking
@@ -1538,6 +1541,8 @@ Optional Features:
   --enable-longdouble     enable long double support [[default=no]]
   --enable-complex        enable complex scalar support [[default=no]]
   --enable-test           enable test programs [[default=yes]]
+  --enable-opencl         enable experimental OpenCL FP64 CSR backend
+                          [[default=no]]
   --enable-oom-tests      enable native out-of-memory fault injection tests
                           [[default=no]]
   --enable-dependency-tracking
@@ -4345,6 +4350,20 @@ then :
   enableval=$enable_test;
 fi
 
+# Check whether --enable-opencl was given.
+if test ${enable_opencl+y}
+then :
+  enableval=$enable_opencl;
+else case e in #(
+  e) enable_opencl=no ;;
+esac
+fi
+
+# Reject an explicit MPI request before LIS can downgrade it to a non-MPI build.
+if test "x$enable_opencl" = xyes && test "x$enable_mpi" = xyes
+then :
+  as_fn_error $? "OpenCL scalar CSR backend does not support MPI builds" "$LINENO" 5
+fi
 
 # Opt-in allocation-failure injection for native C regression tests.
 # Check whether --enable-oom-tests was given.
@@ -6045,7 +6064,7 @@ _ACEOF
 	# flags.
 	ac_save_CFLAGS=$CFLAGS
 	CFLAGS="$CFLAGS $ac_verb"
-	(eval echo $as_me:6048: \"$ac_link\") >&5
+	(eval echo $as_me:6067: \"$ac_link\") >&5
 	ac_c_v_output=`eval $ac_link 5>&1 2>&1 | grep -v 'Driving:'`
 	echo "$ac_c_v_output" >&5
 	CFLAGS=$ac_save_CFLAGS
@@ -6121,7 +6140,7 @@ _ACEOF
 	# flags.
 	ac_save_CFLAGS=$CFLAGS
 	CFLAGS="$CFLAGS $ac_cv_prog_c_v"
-	(eval echo $as_me:6124: \"$ac_link\") >&5
+	(eval echo $as_me:6143: \"$ac_link\") >&5
 	ac_c_v_output=`eval $ac_link 5>&1 2>&1 | grep -v 'Driving:'`
 	echo "$ac_c_v_output" >&5
 	CFLAGS=$ac_save_CFLAGS
@@ -23528,6 +23547,162 @@ fi
 
 # Configurations for Library Functions
 
+# Experimental OpenCL backend (real double, 32-bit indices).
+# Also reject MPI enabled indirectly by compiler or platform detection.
+if test "x$enable_opencl" = xyes && test "x$enable_mpi" = xyes
+then :
+  as_fn_error $? "OpenCL scalar CSR backend does not support MPI builds" "$LINENO" 5
+fi
+if test "x$enable_opencl" = xyes
+then :
+
+  if test "x$enable_complex" = xyes ||
+         test "x$enable_longdouble" = xyes || test "x$enable_longlong" = xyes
+then :
+  as_fn_error $? "OpenCL currently requires a real double, 32-bit index build" "$LINENO" 5
+fi
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for C11 thread-local storage and atomic flag" >&5
+printf %s "checking for C11 thread-local storage and atomic flag... " >&6; }
+  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+#include <stdatomic.h>
+    static atomic_flag lis_lock = ATOMIC_FLAG_INIT;
+    static _Thread_local int lis_tls;
+#ifdef F77_DUMMY_MAIN
+
+#  ifdef __cplusplus
+     extern "C"
+#  endif
+   int F77_DUMMY_MAIN() { return 1; }
+
+#endif
+int
+main (void)
+{
+lis_tls = 1; atomic_flag_test_and_set(&lis_lock); atomic_flag_clear(&lis_lock); return lis_tls - 1;
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf "%s\n" "yes" >&6; }
+else case e in #(
+  e) { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+     as_fn_error $? "OpenCL solve scopes require C11 thread-local storage and atomic flag" "$LINENO" 5 ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+  # No SDK or libOpenCL link required. POSIX dlopen may live in libc or libdl.
+  case "$host_os" in
+    mingw*|msys*) ;;
+    *)
+      ac_fn_c_check_header_compile "$LINENO" "dlfcn.h" "ac_cv_header_dlfcn_h" "$ac_includes_default"
+if test "x$ac_cv_header_dlfcn_h" = xyes
+then :
+
+else case e in #(
+  e) as_fn_error $? "dynamic loader header unavailable" "$LINENO" 5 ;;
+esac
+fi
+
+      { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for library containing dlopen" >&5
+printf %s "checking for library containing dlopen... " >&6; }
+if test ${ac_cv_search_dlopen+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) ac_func_search_save_LIBS=$LIBS
+cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+/* Override any GCC internal prototype to avoid an error.
+   Use char because int might match the return type of a GCC
+   builtin and then its argument prototype would still apply.
+   The 'extern "C"' is for builds by C++ compilers;
+   although this is not generally supported in C code supporting it here
+   has little cost and some practical benefit (sr 110532).  */
+#ifdef __cplusplus
+extern "C"
+#endif
+char dlopen (void);
+#ifdef F77_DUMMY_MAIN
+
+#  ifdef __cplusplus
+     extern "C"
+#  endif
+   int F77_DUMMY_MAIN() { return 1; }
+
+#endif
+int
+main (void)
+{
+return dlopen ();
+  ;
+  return 0;
+}
+_ACEOF
+for ac_lib in '' dl
+do
+  if test -z "$ac_lib"; then
+    ac_res="none required"
+  else
+    ac_res=-l$ac_lib
+    LIBS="-l$ac_lib  $ac_func_search_save_LIBS"
+  fi
+  if ac_fn_c_try_link "$LINENO"
+then :
+  ac_cv_search_dlopen=$ac_res
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext
+  if test ${ac_cv_search_dlopen+y}
+then :
+  break
+fi
+done
+if test ${ac_cv_search_dlopen+y}
+then :
+
+else case e in #(
+  e) ac_cv_search_dlopen=no ;;
+esac
+fi
+rm conftest.$ac_ext
+LIBS=$ac_func_search_save_LIBS ;;
+esac
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $ac_cv_search_dlopen" >&5
+printf "%s\n" "$ac_cv_search_dlopen" >&6; }
+ac_res=$ac_cv_search_dlopen
+if test "$ac_res" != no
+then :
+  test "$ac_res" = "none required" || LIBS="$ac_res $LIBS"
+
+else case e in #(
+  e) as_fn_error $? "dynamic loader unavailable" "$LINENO" 5 ;;
+esac
+fi
+
+      ;;
+  esac
+
+printf "%s\n" "#define LIS_ENABLE_OPENCL 1" >>confdefs.h
+
+
+fi
+ if test "x$enable_opencl" = xyes; then
+  ENABLE_OPENCL_TRUE=
+  ENABLE_OPENCL_FALSE='#'
+else
+  ENABLE_OPENCL_TRUE='#'
+  ENABLE_OPENCL_FALSE=
+fi
+
+
 LIBS="-lm $LIBS"
 
 # Automake 1.18.1 templates reference @FILECMD@.
@@ -23731,6 +23906,10 @@ Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${ENABLE_OOM_TESTS_TRUE}" && test -z "${ENABLE_OOM_TESTS_FALSE}"; then
   as_fn_error $? "conditional \"ENABLE_OOM_TESTS\" was never defined.
+Usually this means the macro was only invoked conditionally." "$LINENO" 5
+fi
+if test -z "${ENABLE_OPENCL_TRUE}" && test -z "${ENABLE_OPENCL_FALSE}"; then
+  as_fn_error $? "conditional \"ENABLE_OPENCL\" was never defined.
 Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 
@@ -26404,6 +26583,7 @@ fi
 
 
 echo
+echo "  Build with OpenCL library                  = $enable_opencl"
 echo "  Build with OpenMP library                  = $enable_omp"
 echo "  Build with MPI library                     = $enable_mpi"
 echo "  Enable FORTRAN 77 compatible interface     = $enable_fortran"

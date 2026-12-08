@@ -1911,7 +1911,9 @@ EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	../examples/fea_quickstart/test_block_pcg.c \
 	../examples/fea_quickstart/test_kkt_dense.c \
 	../examples/fea_quickstart/fea_dof_scale.h \
-	../examples/fea_quickstart/test_ilutp_tri_levels.c
+	../examples/fea_quickstart/test_ilutp_tri_levels.c \
+	test_opencl_loader.c test_opencl_spmv.c \
+	test_opencl_spmv_native.c
 testdir = ${prefix}/share/examples/lis
 test_DATA = testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx
 test_SCRIPTS = defs test.sh

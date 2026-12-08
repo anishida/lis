@@ -5660,9 +5660,33 @@ residual_done:
 	return LIS_SUCCESS;
 }
 
+/* Keep resource lifetime outside the implementation, which has multiple
+ * early returns. The public solver and callback ABI stays unchanged.
+ */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+extern void *lis_opencl_solve_begin(void);
+extern void lis_opencl_solve_end(void *token);
+#define LIS_OPENCL_SOLVE_SCOPE
+#endif
+
+static LIS_INT lis_solve_kernel_scoped(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_SOLVER solver,LIS_PRECON precon,LIS_FGMRES_STOP stop,void *data)
+{
+#ifdef LIS_OPENCL_SOLVE_SCOPE
+    void *token = lis_opencl_solve_begin();
+    LIS_INT err = lis_solve_kernel_impl(A,b,x,solver,precon,stop,data);
+    lis_opencl_solve_end(token);
+    return err;
+#else
+    return lis_solve_kernel_impl(A,b,x,solver,precon,stop,data);
+#endif
+}
+
 LIS_INT lis_solve_kernel(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER solver,LIS_PRECON precon)
 {
-    return lis_solve_kernel_impl(A,b,x,solver,precon,NULL,NULL);
+    return lis_solve_kernel_scoped(A,b,x,solver,precon,NULL,NULL);
 }
 
 /* Internal FGMRES execution hook. Each call owns its callback; callers
@@ -5675,7 +5699,7 @@ LIS_INT lis_solve_kernel_fgmres_stop(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
        solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
        solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE)
         return LIS_ERR_ILL_ARG;
-    return lis_solve_kernel_impl(A,b,x,solver,precon,stop,data);
+    return lis_solve_kernel_scoped(A,b,x,solver,precon,stop,data);
 }
 
 #undef __FUNC__

@@ -26,3 +26,15 @@ COMPILE = $(CC) $(AMDEFS) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS)
 LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) \
 	$(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) \
 	$(AM_CFLAGS) $(CFLAGS)
+
+# Private OpenCL declarations and runtime discovery; no compiled LIS objects.
+EXTRA_DIST = lis_opencl_loader.h lis_opencl_device.h \
+             opencl_headers/CL/cl.h opencl_headers/CL/cl_platform.h \
+             opencl_headers/CL/cl_version.h opencl_headers/CL/cl_function_types.h \
+             opencl_headers/LICENSE
+
+EXTRA_DIST += lis_matvec_opencl.h
+if ENABLE_OPENCL
+AM_CPPFLAGS = -I$(srcdir)/opencl_headers
+lis_matvec_csr.lo: $(EXTRA_DIST)
+endif
