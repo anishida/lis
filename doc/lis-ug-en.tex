@@ -44,7 +44,7 @@
 \vspace*{4cm}
 \begin{flushleft}
 {\Large Lis User Guide}\\
-Version 2.1.26
+Version 2.1.27
 \end{flushleft}
 
 \vspace*{2cm}
@@ -2926,6 +2926,137 @@ numerically singular, MFAMG falls back to the weighted-Jacobi correction
 for that block when its scalar diagonal entries remain usable.
 When the existing MFAMG numeric-update path reuses a hierarchy, the
 block factors are refreshed from the updated matrix values.
+
+\subsubsection{Optional native preconditioning extensions}
+The following opt-in extensions are available from the C and Fortran
+interfaces. Existing default preconditioning behavior is unchanged.
+The initial configurations are real-double, non-MPI CSR, with the
+feature-specific restrictions below.
+
+\paragraph{Mixed-precision ILUTP.}
+Use \verb|-p ilut -ilutp 2| to store strictly triangular L/U
+coefficients in IEEE binary32 while retaining binary64 factorization,
+inverse diagonals and arithmetic. The existing values 0 (off) and 1
+(binary64) are unchanged. This mode requires one active OpenMP thread
+and excludes symbolic refactorization, RAS, ADDS and FP16 storage.
+The coefficient payload is halved, not total or peak memory.
+
+\paragraph{KKT Schur preconditioner.}
+For a saddle-point matrix with contiguous primal and constraint
+unknowns, use \verb|-p kkt -kkt_primal NP -scale none| with
+GMRES, FGMRES, GCRO-DR or FGCRO-DR. The option
+\verb|-kkt_triangular 0| (default) selects a positive block-diagonal
+approximation, and 1 selects a lower-triangular approximation.
+The split must satisfy $0<NP<n$. With
+$A=\left(\begin{array}{cc}K&G^T\\G&-C\end{array}\right)$,
+the approximation uses $D=\mathrm{diag}(K)$ and
+$S=\mathrm{diag}(C+GD^{-1}G^T)$; positive finite $D$ and $S$ are
+required. It does not certify full operator symmetry or rank.
+
+\paragraph{Adaptive MFAMG sequence reuse.}
+Set an explicit application coarse basis and AUTO sequence policy,
+then configure positive maximum hierarchy age and iteration budget.
+A stale hierarchy is rebuilt at age exhaustion or after an
+unsatisfactory solve, with at most one recovery solve. The budget
+is a rebuild trigger rather than a hard iteration limit. The final
+certificate is the physical residual relative to the RHS norm (or
+absolute for zero RHS), independent of the kernel convergence
+normalization. Use \verb|(0,0)| to disable the adaptive policy.
+This mode requires standalone MFAMG with FGMRES and unscaled CSR.
+
+\paragraph{Balanced near-nullspace correction.}
+For a real SPD matrix, positive Jacobi inverse and a full-rank basis
+$Z$, set the near-nullspace basis and enable balanced correction.
+With $Q=Z(Z^TAZ)^{-1}Z^T$, the correction is
+$(I-QA)M^{-1}(I-AQ)+Q$. It uses normalized modes, Cholesky coarse
+solves and an operator-scale roundoff floor. Use CG or FGMRES,
+Jacobi and unscaled CSR. The caller is responsible for SPD.
+Disabling the setting restores the existing one-sided correction.
+
+\paragraph{Fortran interface.}
+The generated header \verb|lisf.h| defines
+\verb|LIS_PRECON_TYPE_KKT| (14) and
+\verb|LIS_PRECON_TYPE_USERDEF| (15), as well as the AUTO and MANUAL
+sequence policy constants. Fortran uses the existing integer
+handles and an additional \verb|ierr| output for each subroutine.
+For example, the following fixed-form Fortran calls configure
+balanced correction, with \verb|modes| an array of initialized vector
+handles:
+\begin{verbatim}
+      call lis_solver_set_option('-i cg -p jacobi -scale none',
+     &     solver,ierr)
+      call lis_solver_set_near_nullspace(solver,nmodes,modes,ierr)
+      call lis_solver_set_near_nullspace_balanced(
+     &     solver,LIS_TRUE,ierr)
+      call lis_solve(A,b,x,solver,ierr)
+\end{verbatim}
+For a separate MFAMG solver, use:
+\begin{verbatim}
+      call lis_solver_set_option('-i fgmres -p mfamg -scale none',
+     &     solver,ierr)
+      call lis_solver_set_amg_coarse_basis(solver,nmodes,modes,ierr)
+      call lis_solver_set_sequence_policy(
+     &     solver,LIS_SEQUENCE_POLICY_AUTO,ierr)
+      call lis_solver_set_sequence_mfamg_adaptive(
+     &     solver,2,40,ierr)
+      call lis_matrix_mark_values_changed(A,ierr)
+      call lis_solve_sequence(A,b,x,solver,ierr)
+      call lis_solver_get_sequence_precon_age(solver,age,ierr)
+\end{verbatim}
+These examples omit error checks for brevity. In applications check
+every return code and final iterative status. The basis setters copy
+their vectors; count zero clears the basis. Mark numerical matrix
+changes before the next sequence solve.
+
+\paragraph{Compatibility.}
+The public C solver and preconditioner structures grow. Rebuild Lis
+and dependent applications together. The first USERDEF preconditioner
+identifier changes from 14 to 15; use symbolic constants and
+registration rather than hard-coded values. No additional
+dependencies are introduced. See the feature-specific documentation
+in \verb|doc/ilutp-fp32.md|, \verb|doc/kkt-schur.md|,
+\verb|doc/mfamg-adaptive-sequence.md| and
+\verb|doc/balanced-near-nullspace.md| for complete restrictions.
+
+\subsubsection{Native block Krylov solvers}
+The typed block CG and restarted flexible block GMRES interfaces solve
+multiple right-hand sides with a common assembled real-double,
+unscaled, unsplit CSR operator in non-MPI builds. Block CG requires
+an SPD operator and supports up to 16 right-hand sides. Flexible block
+GMRES supports nonsymmetric operators and up to 8 right-hand sides,
+with restart between the block width and 64. All input solution
+vectors must be initialized, and solution storage must not overlap
+any right-hand side or other solution vector.
+Each native API independently certifies the physical residual,
+relative to the right-hand side norm (absolute for zero RHS).
+The final iterative status is returned directly, without a solver
+object. A zero iteration budget checks the initial solution.
+
+Fortran uses arrays of vector handles, \verb|LIS_INTEGER| counts
+and \verb|LIS_REAL| tolerances and residuals. With the generated
+header \verb|lisf.h|, fixed-form Fortran calls include:
+\begin{verbatim}
+      call lis_solve_block_cg(A,nrhs,b,x,maxiter,tol,
+     &     block_steps,scalar_steps,residuals,ierr)
+      call lis_solve_block_fgmres(A,nrhs,b,x,maxdirs,
+     &     restart,tol,directions,batches,residuals,ierr)
+\end{verbatim}
+These are alternative solvers; check the return code after each call.
+The scalar-step and residual arrays have one entry per RHS.
+The ordinary Fortran FGMRES entry point uses identity preconditioning.
+For a flexible callback, declare an external subroutine and call
+\begin{verbatim}
+      call lis_solve_block_fgmres_with_precon(
+     &     A,nrhs,b,x,maxdirs,restart,tol,precon,user_data,
+     &     directions,batches,residuals,ierr)
+\end{verbatim}
+The callback receives a zero-based direction index, borrowed vector
+handles \verb|v| and \verb|z|, caller-owned integer array
+\verb|user_data|, and an error output \verb|ierr|. It must write the
+correction into \verb|z| and set the error code without modifying
+\verb|v| or destroying or retaining the borrowed handles.
+See the block solver C and Fortran manual pages for complete
+signatures, budgets and compatibility restrictions.
 
 \subsubsection{Native FEAST eigensolver}
 The native FEAST eigensolver computes eigenpairs inside the real interval

@@ -5,6 +5,9 @@
 #include "lis_solver_options.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <float.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -30,7 +33,160 @@ static const LIS_SCALAR a[N][N] = {
 };
 static const LIS_SCALAR truth[N] = {1.25,-0.5,2.0,0.75};
 
-static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full)
+
+/* FP32 factor-storage reference for the existing native ILUTP factor.
+ * This intentionally keeps D, scaling and arithmetic in double.
+ * The test copies a complete independent snapshot (including pivot maps);
+ * production memory savings require integrating this storage lifecycle
+ * into LIS, which is deliberately outside this reference patch. */
+typedef struct {
+    LIS_INT n,*lp,*up,*li,*ui,*perm,*col;
+    float *lv,*uv;
+    double *diag,*row_scale,*col_scale,*work;
+} ilutp_fp32_ref;
+static void fp32_ref_free(ilutp_fp32_ref *f){
+    free(f->lp);free(f->up);free(f->li);free(f->ui);
+    free(f->perm);free(f->col);free(f->lv);free(f->uv);
+    free(f->diag);free(f->row_scale);free(f->col_scale);free(f->work);
+    memset(f,0,sizeof(*f));
+}
+static int fp32_copy_rows(LIS_MATRIX_ILU a,LIS_INT n,LIS_INT **ptr,
+                           LIS_INT **idx,float **val,int lower){
+    size_t i,k,total=0;
+    *ptr=(LIS_INT*)calloc((size_t)n+1,sizeof(**ptr));
+    if(!*ptr)return 1;
+    for(i=0;i<(size_t)n;i++){
+        /* This reference is bounded to at most 32 test rows. */
+        if(a->nnz[i]<0 || a->nnz[i]>=n)return 1;
+        total+=(size_t)a->nnz[i];
+        (*ptr)[i+1]=(LIS_INT)total;
+    }
+    *idx=(LIS_INT*)malloc((total?total:1)*sizeof(**idx));
+    *val=(float*)malloc((total?total:1)*sizeof(**val));
+    if(!*idx || !*val)return 1;
+    total=0;
+    for(i=0;i<(size_t)n;i++)for(k=0;k<(size_t)a->nnz[i];k++){
+        LIS_INT j=a->index[i][k];
+        double d=(double)a->value[i][k];
+        float v;
+        if(j<0 || j>=n || (lower?j>=(LIS_INT)i:j<=(LIS_INT)i) ||
+           !isfinite(d) || fabs(d)>FLT_MAX)return 1;
+        v=(float)d;
+        if(!isfinite((double)v) || (d!=0 && v==0))return 1;
+        (*idx)[total]=j;(*val)[total++]=v;
+    }
+    return 0;
+}
+static int fp32_ref_pack(LIS_PRECON pc,LIS_INT n,ilutp_fp32_ref *f){
+    LIS_INT i;
+    if(n<=0 || n>32 || !pc || !pc->L || !pc->U || !pc->D ||
+       !pc->ilut_perm || !pc->ilutp_colperm || !pc->ilut_row_scale)return 1;
+    f->n=n;
+    if(fp32_copy_rows(pc->L,n,&f->lp,&f->li,&f->lv,1) ||
+       fp32_copy_rows(pc->U,n,&f->up,&f->ui,&f->uv,0))goto fail;
+    f->perm=malloc((size_t)n*sizeof(*f->perm));
+    f->col=malloc((size_t)n*sizeof(*f->col));
+    f->diag=malloc((size_t)n*sizeof(*f->diag));
+    f->row_scale=malloc((size_t)n*sizeof(*f->row_scale));
+    f->col_scale=malloc((size_t)n*sizeof(*f->col_scale));
+    f->work=malloc((size_t)n*sizeof(*f->work));
+    if(!f->perm || !f->col || !f->diag || !f->row_scale ||
+       !f->col_scale || !f->work)goto fail;
+    for(i=0;i<n;i++){
+        f->perm[i]=pc->ilut_perm[i];f->col[i]=pc->ilutp_colperm[i];
+        f->diag[i]=(double)pc->D->value[i];
+        f->row_scale[i]=(double)pc->ilut_row_scale[i];
+        f->col_scale[i]=pc->ilut_col_scale?(double)pc->ilut_col_scale[i]:1.0;
+        if(f->perm[i]<0 || f->perm[i]>=n || f->col[i]<0 || f->col[i]>=n ||
+           !isfinite(f->diag[i]) || f->diag[i]==0 ||
+           !isfinite(f->row_scale[i]) || f->row_scale[i]==0 ||
+           !isfinite(f->col_scale[i]) || f->col_scale[i]==0)goto fail;
+    }
+    return 0;
+fail:
+    fp32_ref_free(f);
+    return 1;
+}
+static int fp32_ref_apply(ilutp_fp32_ref *f,LIS_VECTOR b,LIS_VECTOR x,int adj){
+    LIS_INT i,j,k,n=f->n;
+    double *w=f->work,v;
+    for(i=0;i<n;i++){
+        j=adj?f->col[i]:i;
+        w[i]=(double)b->value[f->perm[j]]*(adj?f->col_scale[j]:f->row_scale[i]);
+    }
+    if(!adj){
+        for(i=0;i<n;i++){
+            v=w[i];
+            for(k=f->lp[i];k<f->lp[i+1];k++)v-=(double)f->lv[k]*w[f->li[k]];
+            w[i]=v;
+        }
+        for(i=n;i-->0;){
+            v=w[i];
+            for(k=f->up[i];k<f->up[i+1];k++)v-=(double)f->uv[k]*w[f->ui[k]];
+            w[i]=f->diag[i]*v;
+        }
+    }else{
+        for(i=0;i<n;i++){
+            w[i]*=f->diag[i];
+            for(k=f->up[i];k<f->up[i+1];k++)w[f->ui[k]]-=(double)f->uv[k]*w[i];
+        }
+        for(i=n;i-->0;)
+            for(k=f->lp[i];k<f->lp[i+1];k++)w[f->li[k]]-=(double)f->lv[k]*w[i];
+    }
+    for(i=0;i<n;i++){
+        j=adj?i:f->col[i];
+        v=w[i]*(adj?f->row_scale[i]:f->col_scale[j]);
+        if(!isfinite(v))return 1;
+        x->value[f->perm[j]]=(LIS_SCALAR)v;
+    }
+    return 0;
+}
+static int check_fp32_snapshot(LIS_SOLVER solver,LIS_PRECON pc,
+                               LIS_VECTOR b,LIS_VECTOR bt,int exact_case){
+    ilutp_fp32_ref f={0};
+    LIS_VECTOR native=NULL,packed=NULL;
+    LIS_PRECON saved=solver->precon;
+    LIS_INT i,err,n=b->n;
+    double dn,nn,v;
+    size_t coefficients;
+    int adj,failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(fp32_ref_pack(pc,n,&f) ||
+       lis_vector_duplicate(solver->A,&native) ||
+       lis_vector_duplicate(solver->A,&packed))goto done;
+    solver->precon=pc;
+    for(adj=0;adj<2;adj++){
+        LIS_VECTOR input=adj?bt:b;
+        err=adj?lis_psolveh_ilut_csr(solver,input,native):
+                lis_psolve_ilut_csr(solver,input,native);
+        if(err || fp32_ref_apply(&f,input,packed,adj))goto done;
+        dn=nn=0;
+        for(i=0;i<n;i++){
+            v=(double)packed->value[i];
+            if(!isfinite(v) || !isfinite((double)native->value[i]))goto done;
+            dn=hypot(dn,v-(double)native->value[i]);
+            nn=hypot(nn,(double)native->value[i]);
+            if(exact_case && fabs(v-(double)truth[i])>2e-6)goto done;
+        }
+        /* The native incomplete factor is the oracle, not the exact
+         * solution of A. Compare relative 2-norm defects. */
+        if(!isfinite(dn) || !isfinite(nn) || dn>2e-6*fmax(nn,1e-30))goto done;
+    }
+    coefficients=(size_t)f.lp[n]+(size_t)f.up[n];
+    if(!coefficients || sizeof(float)>=sizeof(double))goto done;
+    printf("FP32 snapshot (%d rows): L/U coefficient payload %zu vs %zu bytes; native factors retained\n",
+           (int)n,coefficients*sizeof(float),coefficients*sizeof(double));
+    failed=0;
+done:
+    solver->precon=saved;
+    if(packed)lis_vector_destroy(packed);
+    if(native)lis_vector_destroy(native);
+    fp32_ref_free(&f);
+    if(failed)fprintf(stderr,"FP32 ILUTP factor snapshot failed\n");
+    return failed;
+}
+
+static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full, LIS_INT mode)
 {
     LIS_MATRIX A=NULL;
     LIS_SOLVER solver=NULL;
@@ -68,12 +224,12 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full)
     err=lis_solver_create(&solver);if(err)goto cleanup;
     solver->A=A;
     snprintf(options,sizeof(options),
-        "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 1 "
+        "-i fgmres -p ilut -ilutp %d -ilutp_threshold 1 "
         "-ilut_rcm %d -ilut_row_scale %d -ilut_equil %d "
         "-ilutp_full %d -ilutp_full_limit 2000 "
         "-ilut_drop 0 -ilut_rate 100 "
         "-ilu_pivot_tol 0 -scale none -omp_num_threads 1",
-        (int)rcm,(int)scale,(int)equil,(int)full);
+        (int)mode,(int)rcm,(int)scale,(int)equil,(int)full);
     err=lis_solver_set_option(options,solver);if(err)goto cleanup;
     err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto cleanup;}
     if(!pc->ilutp_colperm || !pc->ilut_perm || !pc->D)
@@ -88,12 +244,20 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full)
     if(!rcm && !scale && pc->ilutp_swap_count<=0)
         goto cleanup;
 
+    if(mode==2)
+    {
+        if(!pc->ilutp_fp32_l || !pc->ilutp_fp32_u)goto cleanup;
+        for(i=0;i<N;i++)
+            if(pc->L->value[i] || pc->U->value[i])goto cleanup;
+    }
+    else if(pc->ilutp_fp32_l || pc->ilutp_fp32_u)goto cleanup;
+
     solver->precon=pc;
     err=lis_psolve_ilut_csr(solver,b,x);if(err)goto cleanup;
     for(i=0;i<N;i++)
     {
         diff=fabs(x->value[i]-truth[i]);
-        if(!isfinite((double)diff) || diff>1e-9)
+        if(!isfinite((double)diff) || diff>(mode==2?2e-6:1e-9))
         {
             fprintf(stderr,
                 "ILUTP forward mismatch rcm=%d scale=%d equil=%d full=%d i=%d diff=%g\n",
@@ -106,7 +270,7 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full)
     for(i=0;i<N;i++)
     {
         diff=fabs(x->value[i]-truth[i]);
-        if(!isfinite((double)diff) || diff>1e-9)
+        if(!isfinite((double)diff) || diff>(mode==2?2e-6:1e-9))
         {
             fprintf(stderr,
                 "ILUTP adjoint mismatch rcm=%d scale=%d equil=%d full=%d i=%d diff=%g\n",
@@ -114,6 +278,8 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full)
             goto cleanup;
         }
     }
+    /* The reference snapshot copies retained FP64 rows; mode 2 frees them. */
+    if(mode==1 && check_fp32_snapshot(solver,pc,b,bt,1))goto cleanup;
 #ifdef _OPENMP
     if(!rcm && !scale)
     {
@@ -275,6 +441,33 @@ static int check_tau_zero(int rcm,int scale,int equil,double tau)
             if(!match)goto cleanup;
         }
     }
+#if !defined(USE_MPI)
+    /* tau=0, incomplete fill uses the legacy ILUT allocator. Check its
+     * numerical row ownership and exact row-major FP32 conversion. */
+    if(tau==0.0 && sizeof(LIS_SCALAR)==8)
+    {
+        size_t lp=0,up=0;
+        lis_precon_destroy(ppivot);ppivot=NULL;
+        err=lis_solver_set_option("-ilutp 2",pivot);if(err)goto cleanup;
+        err=lis_precon_create(pivot,&ppivot);
+        if(err){ppivot=NULL;goto cleanup;}
+        if(!ppivot->ilutp_fp32_l || !ppivot->ilutp_fp32_u)goto cleanup;
+        for(i=0;i<REG_N;i++)
+        {
+            if(ppivot->L->value[i] || ppivot->U->value[i] ||
+               ppivot->L->nnz[i]!=pbase->L->nnz[i] ||
+               ppivot->U->nnz[i]!=pbase->U->nnz[i])goto cleanup;
+            for(k=0;k<pbase->L->nnz[i];k++)
+                if(ppivot->L->index[i][k]!=pbase->L->index[i][k] ||
+                   ppivot->ilutp_fp32_l[lp++]!=(float)pbase->L->value[i][k])
+                    goto cleanup;
+            for(k=0;k<pbase->U->nnz[i];k++)
+                if(ppivot->U->index[i][k]!=pbase->U->index[i][k] ||
+                   ppivot->ilutp_fp32_u[up++]!=(float)pbase->U->value[i][k])
+                    goto cleanup;
+        }
+    }
+#endif
     failed=0;
 cleanup:
     if(failed)fprintf(stderr,
@@ -300,6 +493,323 @@ static int solution_close(LIS_VECTOR x,LIS_VECTOR truth)
 
 /* True FGMRES solve, limited L/U fill, tau in (0,1), automatic sequence
  * reuse and option-change invalidation (not just direct psolve). */
+/* Exercise the actual compressed factor in the public sequence solve,
+ * including numeric storage ownership and cache invalidation on a mode
+ * change. The FP64 oracle uses the same incomplete pivoted factor. */
+#if !defined(USE_MPI)
+static int check_native_fp32(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,reference=NULL,work=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT i,k,step,mode,status,err;
+    LIS_UNSIGNED_INT sg,vg,old_sg,old_vg;
+    LIS_REAL bn,rn;
+    size_t count=0;
+    int adj,failed=1;
+    double diff,refnorm;
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    if(make_sparse_matrix(&A,1) || lis_solver_create(&solver) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
+       lis_vector_duplicate(A,&truth) || lis_vector_duplicate(A,&reference) ||
+       lis_vector_duplicate(A,&work))goto done;
+    for(i=0;i<REG_N;i++)truth->value[i]=(LIS_SCALAR)(0.75+0.01*i);
+    if(lis_matvec(A,truth,b) ||
+       lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 "
+           "-ilut_rcm 1 -ilut_row_scale 1 -ilut_equil 1 -ilut_drop 0.02 "
+           "-ilut_rate 1.1 -ilu_pivot_tol 1e-9 -scale none "
+           "-omp_num_threads 1 -restart 24 -maxiter 300 -tol 1e-10",solver) ||
+       lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO))goto done;
+    for(mode=1;mode<=2;mode++)
+    {
+        if(lis_solver_set_option(mode==1?"-ilutp 1":"-ilutp 2",solver) ||
+           lis_vector_set_all(0,x) || lis_solve_sequence(A,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           lis_matvec(A,x,work) || lis_vector_axpy(-1.0,b,work) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(work,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-9)goto done;
+        pc=solver->sequence_precon;
+        if(!pc || !pc->L || !pc->U)goto done;
+        if(mode==1)
+        {
+            if(pc->ilutp_fp32_l || pc->ilutp_fp32_u)goto done;
+            continue;
+        }
+        if(!pc->ilutp_fp32_l || !pc->ilutp_fp32_u)goto done;
+        for(i=0;i<REG_N;i++)
+        {
+            count+=(size_t)pc->L->nnz[i]+(size_t)pc->U->nnz[i];
+            if(pc->L->value[i] || pc->U->value[i])goto done;
+        }
+    }
+    if(!count)goto done;
+    /* Both SAFE and FROZEN_PATTERN must rebuild the compressed factor
+     * after numeric edits rather than write into released FP64 rows. */
+    for(step=0;step<2;step++)
+    {
+        if(lis_solver_set_sequence_precon_refresh_policy(solver,
+            step?LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN:
+                 LIS_SEQUENCE_PRECON_REFRESH_SAFE) ||
+           lis_matrix_get_generation(A,&old_sg,&old_vg))goto done;
+        for(k=A->ptr[10];k<A->ptr[11];k++)
+            if(A->index[k]==10){A->value[k]*=1.15;break;}
+        if(k==A->ptr[11] || lis_matrix_mark_values_changed(A) ||
+           lis_matrix_get_generation(A,&sg,&vg) ||
+           sg!=old_sg || vg==old_vg)goto done;
+        /* A direct frozen update must refuse without destroying the
+         * borrowed cached factor; the sequence manager owns teardown. */
+        if(step && (lis_precon_update_ilut_frozen(solver,pc)!=LIS_ERR_NOT_IMPLEMENTED ||
+           !pc->ilutp_fp32_l || !pc->ilutp_fp32_u ||
+           solver->sequence_precon!=pc))goto done;
+        if(lis_matvec(A,truth,b) || lis_vector_set_all(0,x) ||
+           lis_solve_sequence(A,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           lis_matvec(A,x,work) || lis_vector_axpy(-1.0,b,work) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(work,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-9)goto done;
+        pc=solver->sequence_precon;
+        if(!pc || !pc->ilutp_fp32_l || !pc->ilutp_fp32_u ||
+           solver->sequence_precon_value_generation!=vg ||
+           solver->sequence_precon_structure_generation!=sg)goto done;
+        for(i=0;i<REG_N;i++)
+            if(pc->L->value[i] || pc->U->value[i])goto done;
+    }
+    puts("NATIVE_ILUTP_FP32 numeric refresh SAFE/FROZEN_PATTERN PASS");
+
+    /* Nonfinite physical output is diagnosed by the ordered apply,
+     * including the inverse permutation and output scaling. */
+    {
+        LIS_SCALAR saved=b->value[0];
+        LIS_PRECON saved_pc=solver->precon;
+        b->value[0]=(LIS_SCALAR)NAN;
+        solver->precon=pc;
+        err=lis_psolve_ilut_csr(solver,b,x);
+        b->value[0]=saved;
+        solver->precon=saved_pc;
+        if(err!=LIS_BREAKDOWN)goto done;
+        puts("NATIVE_ILUTP_FP32 nonfinite output rejected PASS");
+    }
+
+    /* Compare both native action paths with separately rebuilt factors. */
+    for(adj=0;adj<2;adj++)
+    {
+        LIS_PRECON full=NULL;
+        if(lis_solver_set_option("-ilutp 1",solver))goto done;
+        /* Setting the text option must not be used to keep a borrowed
+         * preconditioner alive: reset and construct each action fresh. */
+        if(lis_solver_reset_sequence(solver) ||
+           lis_solver_set_matrix(A,solver))goto done;
+        err=lis_precon_create(solver,&full);
+        if(err)goto done;
+        solver->precon=full;
+        err=adj?lis_psolveh_ilut_csr(solver,b,reference):
+                lis_psolve_ilut_csr(solver,b,reference);
+        solver->precon=NULL;
+        lis_precon_destroy(full);
+        if(err || lis_solver_set_option("-ilutp 2",solver))goto done;
+        err=lis_precon_create(solver,&full);
+        if(err)goto done;
+        solver->precon=full;
+        err=adj?lis_psolveh_ilut_csr(solver,b,x):
+                lis_psolve_ilut_csr(solver,b,x);
+        solver->precon=NULL;
+        lis_precon_destroy(full);
+        if(err)goto done;
+        diff=refnorm=0;
+        for(i=0;i<REG_N;i++)
+        {
+            diff=hypot(diff,(double)(x->value[i]-reference->value[i]));
+            refnorm=hypot(refnorm,(double)reference->value[i]);
+        }
+        /* Allow binary32 rounding amplified by these small factors;
+         * this is a fixture tolerance, not a general error bound. */
+        if(!isfinite(diff) || !isfinite(refnorm) ||
+           diff>2e-6*fmax(refnorm,1e-30))goto done;
+    }
+    printf("NATIVE_ILUTP_FP32 PASS: %zu coefficients, %zu instead of %zu bytes\n",
+           count,count*sizeof(float),count*sizeof(LIS_SCALAR));
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_ILUTP_FP32 FAIL\n");
+    if(solver)lis_solver_destroy(solver);
+    if(work)lis_vector_destroy(work);
+    if(reference)lis_vector_destroy(reference);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+
+/* A full 2x2 triangular factor with an exactly controlled off-diagonal:
+ * no scaling, no dropping, and diagonal-preferred pivoting. */
+static int check_fp32_range_and_guards(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT err,k,trial;
+    int failed=1;
+    const double values[]={1e-46,1e40};
+    const char *rejected[]={
+        "-p ilut -ilut_ras_overlap 1",
+        "-p ilut -adds true",
+        "-p hybrid",
+        "-p mfamg_ilutp",
+        "-p ilut -ilutp_symbolic 1"
+    };
+    const char *base="-i fgmres -p ilut -ilutp 2 -ilutp_threshold 0 "
+        "-ilutp_full 1 -ilutp_full_limit 32 -ilut_drop 0 "
+        "-ilu_pivot_tol 0 -scale none -omp_num_threads 1";
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    for(trial=0;trial<2;trial++)
+    {
+        if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+           lis_matrix_set_size(A,0,2) ||
+           lis_matrix_set_value(LIS_INS_VALUE,0,0,1.0,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,1,1,1.0,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,0,1,values[trial],A) ||
+           lis_matrix_set_type(A,LIS_MATRIX_CSR) ||
+           lis_matrix_assemble(A) || lis_solver_create(&solver) ||
+           lis_solver_set_option((char*)base,solver) ||
+           lis_solver_set_matrix(A,solver))goto done;
+        err=lis_precon_create(solver,&pc);
+        if(err)pc=NULL; /* factory frees partial state */
+        if(trial==0)
+        {
+            if(err || !pc || !pc->ilutp_fp32_u ||
+               pc->U->nnz[0]!=1 || pc->ilutp_fp32_u[0]!=0.0f)
+                goto done;
+            lis_precon_destroy(pc);pc=NULL;
+#ifdef LIS_TEST_OOM
+            /* The packed L and U allocations are the last two tracked
+             * allocations in this non-symbolic setup. Test each failure,
+             * including cleanup of L when allocating U fails. */
+            {
+                size_t baseline=lis_test_oom_live(),calls,target;
+                lis_test_oom_begin(0);
+                err=lis_precon_create(solver,&pc);
+                lis_test_oom_end();
+                calls=lis_test_oom_calls();
+                if(err){pc=NULL;goto done;}
+                lis_precon_destroy(pc);pc=NULL;
+                if(calls<2 || lis_test_oom_live()!=baseline)goto done;
+                for(target=calls-1;target<=calls;target++)
+                {
+                    lis_test_oom_begin(target);
+                    err=lis_precon_create(solver,&pc);
+                    lis_test_oom_end();
+                    if(err)pc=NULL;
+                    if(err!=LIS_OUT_OF_MEMORY ||
+                       lis_test_oom_calls()!=target ||
+                       lis_test_oom_live()!=baseline)goto done;
+                }
+                puts("NATIVE_ILUTP_FP32 allocation failure cleanup PASS");
+            }
+#endif
+            for(k=0;k<(LIS_INT)(sizeof(rejected)/sizeof(rejected[0]));k++)
+            {
+                if(lis_solver_set_option_replace((char*)base,solver) ||
+                   lis_solver_set_option((char*)rejected[k],solver) ||
+                   lis_solver_set_matrix(A,solver))goto done;
+                err=lis_precon_create(solver,&pc);
+                if(err)pc=NULL;
+                if(err!=LIS_ERR_NOT_IMPLEMENTED)goto done;
+            }
+        }
+        else if(err!=LIS_BREAKDOWN)goto done;
+        lis_solver_destroy(solver);solver=NULL;
+        lis_matrix_destroy(A);A=NULL;
+    }
+    puts("NATIVE_ILUTP_FP32 underflow/overflow and unsupported options PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_ILUTP_FP32 range/guard FAIL\n");
+    if(pc)lis_precon_destroy(pc);
+    if(solver)lis_solver_destroy(solver);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+/* Exact dyadic dense fixture: all pivots are 8 and all intermediate
+ * operations are exactly representable. Compare the direct symbolic
+ * buffers to the actual existing non-symbolic FP64-then-pack path.
+ * This is a layout test, not a general numerical equivalence claim. */
+static int check_direct_symbolic_layout(void)
+{
+    enum { NR=5 };
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON legacy=NULL,direct=NULL;
+    LIS_INT i,j,k,f;
+    size_t pos;
+    LIS_SCALAR l[NR][NR]={{0}},u[NR][NR]={{0}};
+    int failed=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8 ||
+       sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24 ||
+       FLT_MAX_EXP!=128)return 0;
+    for(i=0;i<NR;i++){
+        l[i][i]=1.0;u[i][i]=8.0;
+        for(j=0;j<i;j++)l[i][j]=(i*NR+j+1)/32.0;
+        for(j=i+1;j<NR;j++)u[i][j]=(i*NR+j+1)/16.0;
+    }
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,NR))goto done;
+    for(i=0;i<NR;i++)for(j=0;j<NR;j++){
+        LIS_SCALAR v=0;
+        for(k=0;k<NR;k++)v+=l[i][k]*u[k][j];
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,v,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) ||
+       lis_matrix_assemble(A) || lis_solver_create(&s) ||
+       lis_solver_set_option("-i fgmres -p ilut -ilutp 2 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 100 -ilutp_symbolic 0 -ilutp_md 0 -ilutp_reuse 0 -scale none -omp_num_threads 1",s) ||
+       lis_solver_set_matrix(A,s))goto done;
+    if(lis_precon_create(s,&legacy))goto done;
+    if(lis_solver_set_option("-ilutp_symbolic 1",s) ||
+       lis_precon_create(s,&direct))goto done;
+    if(!legacy || !direct || legacy->ilutp_symbolic_factor ||
+       !direct->ilutp_symbolic_factor || !direct->ilutp_symbolic_valid ||
+       !legacy->ilutp_fp32_l || !legacy->ilutp_fp32_u ||
+       !direct->ilutp_fp32_l || !direct->ilutp_fp32_u)goto done;
+    for(i=0;i<NR;i++){
+        if(legacy->ilut_perm[i]!=i || direct->ilut_perm[i]!=i ||
+           legacy->ilutp_colperm[i]!=i || direct->ilutp_colperm[i]!=i ||
+           legacy->D->value[i]!=0.125 || direct->D->value[i]!=0.125)
+            goto done;
+    }
+    for(f=0;f<2;f++){
+        LIS_MATRIX_ILU a=f?legacy->U:legacy->L,b=f?direct->U:direct->L;
+        const float *av=f?legacy->ilutp_fp32_u:legacy->ilutp_fp32_l;
+        const float *bv=f?direct->ilutp_fp32_u:direct->ilutp_fp32_l;
+        pos=0;
+        for(i=0;i<NR;i++){
+            LIS_INT len=f?NR-i-1:i;
+            if(a->nnz[i]!=len || b->nnz[i]!=len ||
+               a->value[i] || b->value[i])goto done;
+            for(k=0;k<len;k++){
+                float expect;
+                j=f?i+1+k:k;
+                expect=(float)(f?u[i][j]:l[i][j]);
+                if(a->index[i][k]!=j || b->index[i][k]!=j ||
+                   memcmp(av+pos,bv+pos,sizeof(float)) ||
+                   memcmp(bv+pos,&expect,sizeof(float)))goto done;
+                pos++;
+            }
+        }
+        if(pos!=NR*(NR-1)/2)goto done;
+    }
+    puts("DIRECT_SYMBOLIC_FP32 multirow legacy pack byte equivalence PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"DIRECT_SYMBOLIC_FP32 multirow layout FAIL\n");
+    if(legacy)lis_precon_destroy(legacy);
+    if(direct)lis_precon_destroy(direct);
+    if(s)lis_solver_destroy(s);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+#endif
+
 static int check_fgmres_sequence(void)
 {
     LIS_MATRIX A=NULL;
@@ -341,6 +851,8 @@ static int check_fgmres_sequence(void)
        solver->sequence_precon->ilutp_colperm==NULL)
         goto cleanup;
     first=solver->sequence_precon;
+    /* Arbitrary RHS for both actions on an actual incomplete factor. */
+    if(check_fp32_snapshot(solver,first,b,b,0))goto cleanup;
     err=lis_vector_set_all((LIS_SCALAR)0.0,x);if(err)goto cleanup;
     err=lis_solve_sequence(A,b,x,solver);if(err)goto cleanup;
     if(solver->retcode!=LIS_SUCCESS || !solution_close(x,truth) ||
@@ -928,12 +1440,24 @@ int main(int argc,char **argv)
         for(scale=0;scale<=1;scale++)
             for(equil=0;equil<=1;equil++)
             {
-                failed|=run_one(rcm,scale,equil,0);
-                failed|=run_one(rcm,scale,equil,1);
+                failed|=run_one(rcm,scale,equil,0,1);
+                failed|=run_one(rcm,scale,equil,1,1);
+#if !defined(USE_MPI)
+                if(sizeof(LIS_SCALAR)==8)
+                {
+                    failed|=run_one(rcm,scale,equil,0,2);
+                    failed|=run_one(rcm,scale,equil,1,2);
+                }
+#endif
                 failed|=check_tau_zero(rcm,scale,equil,0.0);
                 failed|=check_tau_zero(rcm,scale,equil,1e-300);
             }
     failed|=check_fgmres_sequence();
+#if !defined(USE_MPI)
+    failed|=check_native_fp32();
+    failed|=check_fp32_range_and_guards();
+    failed|=check_direct_symbolic_layout();
+#endif
     failed|=check_no_swap_kernel();
     failed|=check_option_replace();
     failed|=check_hybrid_ilutp();

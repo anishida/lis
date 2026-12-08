@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Contact profiles: explicit A,b, exact structure guards and native reuse."""
+import csv
+import io
+import math
+import os
+import pathlib
+import struct
+import subprocess
+import tempfile
+
+root = pathlib.Path(__file__).resolve().parent
+exe = pathlib.Path(os.environ.get('FEA_CONTACT_EXE', str(root/'fea_contact'))).resolve()
+names = {'contact-symbolic','contact-symbolic-reuse','contact-symbolic-adaptive','contact-robust','contact-low-memory'}
+assert set(subprocess.check_output([str(exe),'--list'], text=True).splitlines()) == names
+
+def run(*args, expected=0):
+    p = subprocess.run([str(exe),*map(str,args)], text=True, capture_output=True, timeout=90)
+    assert p.returncode == expected,(args,p.returncode,p.stdout,p.stderr)
+    reader=csv.DictReader(io.StringIO(p.stdout))
+    rows=list(reader)
+    # Native errors must never appear as short/long CSV records.
+    assert all(None not in row and all(v is not None for v in row.values()) for row in rows),(p.stdout,p.stderr)
+    assert all(row['profile'] in names for row in rows),rows
+    if expected == 0:
+        assert rows and all(r['certified']=='1' and float(r['relative_residual'])<=1e-8 for r in rows),rows
+    return rows
+
+def write(path, n, edges, diag=4., rhs_scale=1., zero=False):
+    rows = [{i:diag+0.01*i} for i in range(n)]
+    for i,j,v in edges: rows[i][j]=v
+    ptr=[0];idx=[];val=[];rhs=[]
+    for row in rows:
+        for j,v in sorted(row.items()): idx.append(j);val.append(v)
+        ptr.append(len(idx));rhs.append(0. if zero else rhs_scale*sum(v*(1+0.01*j) for j,v in row.items()))
+    a=path.with_suffix('.csr');b=path.with_suffix('.rhs')
+    a.write_bytes(struct.pack('<2i',n,len(idx))+struct.pack(f'<{n+1}i',*ptr)+struct.pack(f'<{len(idx)}i',*idx)+struct.pack(f'<{len(val)}d',*val))
+    b.write_bytes(struct.pack(f'<{n}d',*rhs));return a,b
+
+with tempfile.TemporaryDirectory() as work:
+    p=pathlib.Path(work);n=24
+    edges=[(i,i-1,-1.2) for i in range(1,n)]+[(i-1,i,-0.6) for i in range(1,n)]
+    a=write(p/'a',n,edges);b=write(p/'b',n,edges,rhs_scale=2.)
+    c=write(p/'c',n,edges,diag=4.01);d=write(p/'d',n,edges+[(0,n-1,-.1),(n-1,0,-.2)])
+    z=write(p/'zero',n,edges,zero=True)
+    for name in sorted(names):
+        rows=run(name,*a,*b,*c,*d,*z)
+        assert [r['change'] for r in rows]==['initial','rhs','values','structure','structure'],rows
+        if name in ('contact-symbolic-reuse','contact-symbolic-adaptive'):
+            assert [int(r['session_id']) for r in rows]==[1,1,1,2,3],rows
+        print('CONTACT',name,'PASS')
+    # Real generation transitions, not a retry-rebuild count. Identical
+    # coefficients, three gentle changes, structure round trip.
+    c2=write(p/'c2',n,edges,diag=4.02);c3=write(p/'c3',n,edges,diag=4.03)
+    pairs=[a,b,c,c2,c3,d,a]
+    for name in ('contact-symbolic','contact-symbolic-reuse','contact-symbolic-adaptive'):
+        rows=run(name,*[f for pair in pairs for f in pair])
+        assert [r['change'] for r in rows]==['initial','rhs','values','values','values','structure','structure'],rows
+        assert all(r['symbolic_valid']=='1' for r in rows),rows
+        session=[int(r['session_id']) for r in rows]
+        age=[int(r['precon_age']) for r in rows]
+        matrix=[int(r['matrix_value_generation']) for r in rows]
+        factor=[int(r['factor_value_generation']) for r in rows]
+        if name=='contact-symbolic':
+            assert session==list(range(1,8)) and age==[0]*7 and matrix==factor,rows
+        else:
+            assert session==[1,1,1,1,1,2,3],rows
+            assert matrix[:5]==[matrix[0],matrix[0],matrix[0]+1,matrix[0]+2,matrix[0]+3],rows
+            if name.endswith('adaptive'):
+                assert age==[0,0,1,2,0,0,0],rows
+                assert factor[:5]==[matrix[0]]*4+[matrix[4]],rows
+            else:
+                assert age==[0]*7 and matrix==factor,rows
+            assert factor[-2:]==matrix[-2:],rows
+        print('CONTACT',name,'session and factor generation transitions PASS')
+    asym=write(p/'asym',n,[(i,i-1,-1) for i in range(1,n)])
+    run('contact-symbolic',*asym,expected=2)
+    rows=run('contact-robust',*asym);assert rows[0]['stage']=='1',rows
+    # A numerical zero pivot in a symmetric pattern is rescued by pivoting.
+    a2=p/'pivot.csr';b2=p/'pivot.rhs'
+    a2.write_bytes(struct.pack('<2i3i4i4d',2,4,0,2,4,0,1,0,1,0.,1.,1.,2.))
+    b2.write_bytes(struct.pack('<2d',2.,5.))
+    rows=run('contact-robust',a2,b2);assert rows[0]['stage']=='1',rows
+    rows=run('contact-robust','--maxiter','1',a2,b2,expected=10)
+    assert len(rows)==1 and rows[0]['stage']=='0' and rows[0]['certified']=='0',rows
+    # Singular inconsistent system: native ILUTP prints an error, but stdout
+    # must contain only the header and the failed record; no next snapshot.
+    singular=p/'singular.csr';srhs=p/'singular.rhs'
+    singular.write_bytes(struct.pack('<2i3i4i4d',2,4,0,2,4,0,1,0,1,1.,1.,1.,1.))
+    srhs.write_bytes(struct.pack('<2d',1.,2.))
+    proc=subprocess.run([str(exe),'contact-robust',str(singular),str(srhs),*map(str,a)],text=True,capture_output=True,timeout=90)
+    assert proc.returncode==10 and 'contact solve/input status' in proc.stderr and 'ILUTP found no usable pivot' in proc.stderr,proc
+    rows=list(csv.DictReader(io.StringIO(proc.stdout)))
+    assert len(rows)==1 and rows[0]['certified']=='0' and rows[0]['stage']=='1',proc
+    assert None not in rows[0] and all(v is not None for v in rows[0].values()),proc
+    print('CONTACT native error CSV isolation and bounded fallback PASS')
+    invalid=p/'bad.rhs';invalid.write_bytes(struct.pack('<d',float('nan'))*n)
+    run('contact-symbolic',a[0],invalid,expected=2)
+    invalid.write_bytes(b'bad');run('contact-symbolic',a[0],invalid,expected=2)
+    truncated=p/'bad.csr';truncated.write_bytes(a[0].read_bytes()[:-1]);run('contact-symbolic',truncated,a[1],expected=2)
+    truncated.write_bytes(struct.pack('<2i',100000000,100000000))
+    run('contact-symbolic',truncated,a[1],expected=2)
+    run('contact-symbolic','--fill-limit','0',*a,expected=2)
+    print('CONTACT pattern gate, numerical pivot fallback, zero RHS and input guards PASS')

@@ -1,0 +1,115 @@
+name: FEA arc-length continuation
+on:
+  push:
+    paths:
+      - 'examples/fea_quickstart/fea_arc_length.c'
+      - 'examples/fea_quickstart/test_arc_length.py'
+      - 'examples/fea_quickstart/test_arc_pc_guards.c'
+      - 'examples/fea_quickstart/benchmark_arc_network.py'
+      - 'examples/fea_quickstart/ARC_LENGTH.md'
+      - 'include/**'
+      - 'src/**'
+      - 'configure.ac'
+      - 'configure'
+      - '.github/workflows/fea-arc-length.yml'
+  pull_request:
+    paths:
+      - 'examples/fea_quickstart/fea_arc_length.c'
+      - 'examples/fea_quickstart/test_arc_length.py'
+      - 'examples/fea_quickstart/test_arc_pc_guards.c'
+      - 'examples/fea_quickstart/benchmark_arc_network.py'
+      - 'examples/fea_quickstart/ARC_LENGTH.md'
+      - 'include/**'
+      - 'src/**'
+      - 'configure.ac'
+      - 'configure'
+      - '.github/workflows/fea-arc-length.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g -fopenmp'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+    env:
+      FEA_ARC_REQUIRE_ARRAY: 1
+      OMP_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+      CFLAGS: ${{ matrix.cflags }}
+      LDFLAGS: ${{ matrix.ldflags }}
+      FLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg $FLAGS
+          make -j2
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS -Wall -Wextra -Werror examples/fea_quickstart/fea_arc_length.c src/liblis.la $LDFLAGS -lm -o examples/fea_quickstart/fea_arc_length
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS -Wall -Wextra -Werror examples/fea_quickstart/test_arc_pc_guards.c src/liblis.la $LDFLAGS -lm -o examples/fea_quickstart/test_arc_pc_guards
+      - name: Arc-length continuation regression
+        run: python3 examples/fea_quickstart/test_arc_length.py
+      - name: Four-thread continuation regression
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          python3 examples/fea_quickstart/test_arc_length.py
+      - name: Emulate double-only long double (GCC x86-64)
+        if: matrix.mode == 'serial' && runner.arch == 'X64'
+        env:
+          FEA_ARC_REQUIRE_ARRAY: 0
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS -mlong-double-64 -Wall -Wextra -Werror examples/fea_quickstart/fea_arc_length.c src/liblis.la $LDFLAGS -lm -o examples/fea_quickstart/fea_arc_length-ld64
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS -mlong-double-64 -Wall -Wextra -Werror examples/fea_quickstart/test_arc_pc_guards.c src/liblis.la $LDFLAGS -lm -o examples/fea_quickstart/test_arc_pc_guards-ld64
+          set -o pipefail
+          FEA_ARC_EXE=examples/fea_quickstart/fea_arc_length-ld64 python3 examples/fea_quickstart/test_arc_length.py | tee ld64.log
+          grep -q 'ARC_LENGTH SKIP: array/arrowhead' ld64.log
+          rc=0
+          examples/fea_quickstart/test_arc_pc_guards-ld64 || rc=$?
+          test "$rc" -eq 77
+      - name: Export accepted continuation paths
+        if: matrix.mode == 'serial'
+        run: |
+          mkdir -p arc-results
+          git rev-parse HEAD > arc-results/git-sha.txt
+          cc --version > arc-results/compiler.txt
+          lscpu > arc-results/cpu.txt
+          examples/fea_quickstart/fea_arc_length arc-length --constraint spherical --steps 18 > arc-results/arc-spherical.csv
+          examples/fea_quickstart/fea_arc_length arc-length --constraint plane --steps 18 > arc-results/arc-plane.csv
+          examples/fea_quickstart/fea_arc_length arc-length --start-fold --steps 4 > arc-results/arc-exact-fold.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model shallow-truss --constraint spherical --steps 24 --ds 0.06 --max-ds 0.08 > arc-results/arc-truss-spherical.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model shallow-truss --constraint plane --steps 24 --ds 0.06 --max-ds 0.08 > arc-results/arc-truss-plane.csv
+          examples/fea_quickstart/fea_arc_length arc-length --steps 4 --ds 0.5 --max-ds 0.5 --corrector-max 2 > arc-results/arc-cutback.csv 2>arc-results/arc-cutback.log
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array --precon none --size 64 --steps 24 --ds 0.06 --max-ds 0.08 > arc-results/arc-array-none.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array --precon arrowhead --size 64 --steps 24 --ds 0.06 --max-ds 0.08 > arc-results/arc-array-arrowhead.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array-imperfect --precon arrowhead --size 256 --steps 24 --ds 0.06 --max-ds 0.08 > arc-results/arc-array-imperfect.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array --precon arrowhead --start-fold --size 8192 --steps 4 --ds 0.04 --max-ds 0.06 > arc-results/arc-array-8193-fold.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array --precon arrowhead --start-fold --size 32768 --steps 4 --ds 0.04 --max-ds 0.06 > arc-results/arc-array-32769-fold.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array-network --precon none --size 64 --steps 24 --ds 0.06 --max-ds 0.08 > arc-results/arc-network-none.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array-network --precon arrowhead --size 64 --steps 24 --ds 0.06 --max-ds 0.08 > arc-results/arc-network-arrowhead.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array-network --precon arrowhead --size 8192 --steps 24 --ds 0.06 --max-ds 0.08 > arc-results/arc-network-8193.csv
+          python3 examples/fea_quickstart/benchmark_arc_network.py --out arc-results/network-timing
+      - uses: actions/upload-artifact@v4
+        if: matrix.mode == 'serial' && always()
+        with:
+          name: fea-arc-length-results
+          path: arc-results/
+          if-no-files-found: warn
+          retention-days: 30

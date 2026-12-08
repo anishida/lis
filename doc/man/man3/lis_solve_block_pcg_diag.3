@@ -1,0 +1,43 @@
+.TH lis_solve_block_pcg_diag 3 "Lis Library Functions"
+.SH NAME
+lis_solve_block_pcg_diag \- solve multiple real SPD systems by diagonally preconditioned block CG
+.SH SYNOPSIS
+.nf
+#include "lis.h"
+LIS_INT lis_solve_block_pcg_diag(LIS_MATRIX A, LIS_INT nrhs,
+    LIS_VECTOR b[], LIS_VECTOR x[], LIS_VECTOR invdiag,
+    LIS_INT maxiter, LIS_REAL tol, LIS_INT *block_steps,
+    LIS_INT scalar_steps[], LIS_REAL relative_residual[]);
+.fi
+.SH DESCRIPTION
+The caller supplies a symmetric positive definite A and a fixed positive
+inverse diagonal invdiag representing M^{-1}. The vector must have the
+same layout as A, contain finite strictly positive entries and remain
+unchanged throughout the solve. For Jacobi, supply 1/A_ii.
+Neither A, b nor invdiag is modified.
+.PP
+nrhs must be between 1 and LIS_BLOCK_CG_MAX_RHS (16).
+The initial solution vectors must be initialized. Right-hand sides may
+be dependent, but solution storage must not overlap any right-hand side,
+another solution or invdiag. maxiter is nonnegative, tol is finite and
+positive, and all diagnostic outputs are required.
+scalar_steps and relative_residual each have nrhs entries.
+The sum of block_steps and scalar_steps(j) is bounded by maxiter for each RHS.
+Scalar PCG recovery handles rank loss or partial convergence.
+The physical certificate is ||b-Ax||/||b|| for nonzero b and ||Ax|| for
+zero b. A zero budget checks only the initial iterate.
+.PP
+Supported configurations are assembled, unscaled, unsplit, real-double
+CSR in non-MPI builds. The Gram products use ordinary FP64 arithmetic;
+extreme scales may cause numerical breakdown. The caller guarantees SPD.
+This initial API is C-only, with no arbitrary preconditioner callback.
+.SH RETURN STATUS
+LIS_SUCCESS (0) means all physical residuals meet tol.
+LIS_MAXITER (4) means the budget was exhausted without certification.
+LIS_BREAKDOWN (2) means numerical failure.
+Invalid arguments return LIS_ERR_ILL_ARG (1); unsupported configurations
+return LIS_ERR_NOT_IMPLEMENTED (5). Allocation and operation errors are
+propagated. Errors may leave partial solutions and diagnostics.
+.SH SEE ALSO
+.BR lis_solve_block_cg (3),
+.BR lis_solve (3)

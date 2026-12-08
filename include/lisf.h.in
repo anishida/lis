@@ -77,6 +77,32 @@
 #define LIS_TRUE 1
 #define LIS_FALSE 0
 
+#define LIS_PRECON_TYPE_NONE 0
+#define LIS_PRECON_TYPE_JACOBI 1
+#define LIS_PRECON_TYPE_ILU 2
+#define LIS_PRECON_TYPE_SSOR 3
+#define LIS_PRECON_TYPE_HYBRID 4
+#define LIS_PRECON_TYPE_IS 5
+#define LIS_PRECON_TYPE_SAI 6
+#define LIS_PRECON_TYPE_SAAMG 7
+#define LIS_PRECON_TYPE_ILUC 8
+#define LIS_PRECON_TYPE_ILUT 9
+#define LIS_PRECON_TYPE_BJACOBI 10
+#define LIS_PRECON_TYPE_ADDS 11
+#define LIS_PRECON_TYPE_MFAMG 12
+#define LIS_PRECON_TYPE_MFAMG_ILUTP 13
+#define LIS_PRECON_TYPE_KKT 14
+#define LIS_PRECON_TYPE_LEN 15
+#define LIS_PRECON_TYPE_USERDEF LIS_PRECON_TYPE_LEN
+
+#define LIS_SEQUENCE_POLICY_MANUAL 0
+#define LIS_SEQUENCE_POLICY_AUTO 1
+#define LIS_SEQUENCE_PRECON_REFRESH_SAFE 0
+#define LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN 1
+#define LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC 2
+#define LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP 3
+
+
 #define LIS_INS_VALUE 0
 #define LIS_ADD_VALUE 1
 #define LIS_SUB_VALUE 2      
@@ -152,6 +178,18 @@
 
 #define lis_matrix_get_nnz lis_matrix_get_nnz_f
 #define LIS_MATRIX_GET_NNZ lis_matrix_get_nnz_f
+#define LIS_SINGULAR_ZERO_ROW 1
+#define LIS_SINGULAR_ZERO_COLUMN 2
+#define LIS_SINGULAR_MISSING_DIAG 4
+#define LIS_SINGULAR_ZERO_DIAG 8
+#define LIS_SINGULAR_SMALL_ROW 16
+#define LIS_SINGULAR_SMALL_DIAG 32
+#define LIS_SINGULAR_INDICATOR_OTHER 0
+#define LIS_SINGULAR_INDICATOR_EXACT 1
+#define LIS_SINGULAR_INDICATOR_NEAR 2
+#define LIS_SINGULAR_REPORT_COUNTS_V1 10
+#define lis_matrix_diagnose_singularity_v1 lis_matrix_diagnose_singularity_v1_f
+#define LIS_MATRIX_DIAGNOSE_SINGULARITY_V1 lis_matrix_diagnose_singularity_v1_f
 
 #define lis_matrix_set_value lis_matrix_set_value_f
 #define LIS_MATRIX_SET_VALUE lis_matrix_set_value_f
@@ -159,6 +197,9 @@
 /*NEH support for extended "solve_kernel" workflow*/
 #define lis_matrix_psd_set_value lis_matrix_psd_set_value_f
 #define LIS_MATRIX_PSD_SET_VALUE lis_matrix_psd_set_value_f
+
+#define lis_matrix_mark_values_changed lis_matrix_mark_values_changed_f
+#define LIS_MATRIX_MARK_VALUES_CHANGED lis_matrix_mark_values_changed_f
 
 #define lis_matrix_get_type lis_matrix_get_type_f
 #define LIS_MATRIX_GET_TYPE lis_matrix_get_type_f
@@ -397,8 +438,50 @@
 #define lis_solver_set_matrix lis_solver_set_matrix_f
 #define LIS_SOLVER_SET_MATRIX lis_solver_set_matrix_f
 
+#define lis_solver_set_near_nullspace lis_solver_set_near_nullspace_f
+#define LIS_SOLVER_SET_NEAR_NULLSPACE lis_solver_set_near_nullspace_f
+
+#define lis_solver_set_near_nullspace_balanced lis_solver_set_near_nullspace_balanced_f
+#define LIS_SOLVER_SET_NEAR_NULLSPACE_BALANCED lis_solver_set_near_nullspace_balanced_f
+
+#define lis_solver_set_amg_coarse_basis lis_solver_set_amg_coarse_basis_f
+#define LIS_SOLVER_SET_AMG_COARSE_BASIS lis_solver_set_amg_coarse_basis_f
+
+#define lis_solver_set_sequence_policy lis_solver_set_sequence_policy_f
+#define LIS_SOLVER_SET_SEQUENCE_POLICY lis_solver_set_sequence_policy_f
+#define lis_solver_set_sequence_precon_refresh_policy lis_solver_set_sequence_precon_refresh_policy_f
+#define LIS_SOLVER_SET_SEQUENCE_PRECON_REFRESH_POLICY lis_solver_set_sequence_precon_refresh_policy_f
+#define lis_solver_get_sequence_precon_refresh_policy lis_solver_get_sequence_precon_refresh_policy_f
+#define LIS_SOLVER_GET_SEQUENCE_PRECON_REFRESH_POLICY lis_solver_get_sequence_precon_refresh_policy_f
+#define lis_solver_set_sequence_precon_max_age lis_solver_set_sequence_precon_max_age_f
+#define LIS_SOLVER_SET_SEQUENCE_PRECON_MAX_AGE lis_solver_set_sequence_precon_max_age_f
+#define lis_solver_get_sequence_precon_max_age lis_solver_get_sequence_precon_max_age_f
+#define LIS_SOLVER_GET_SEQUENCE_PRECON_MAX_AGE lis_solver_get_sequence_precon_max_age_f
+
+#define lis_solver_set_sequence_mfamg_adaptive lis_solver_set_sequence_mfamg_adaptive_f
+#define LIS_SOLVER_SET_SEQUENCE_MFAMG_ADAPTIVE lis_solver_set_sequence_mfamg_adaptive_f
+
+#define lis_solver_get_sequence_precon_age lis_solver_get_sequence_precon_age_f
+#define LIS_SOLVER_GET_SEQUENCE_PRECON_AGE lis_solver_get_sequence_precon_age_f
+
+#define lis_solve_sequence lis_solve_sequence_f
+#define LIS_SOLVE_SEQUENCE lis_solve_sequence_f
+
 #define lis_solve lis_solve_f
 #define LIS_SOLVE lis_solve_f
+
+#define LIS_BLOCK_CG_MAX_RHS 16
+#define LIS_BLOCK_FGMRES_MAX_RHS 8
+#define LIS_BLOCK_FGMRES_MAX_RESTART 64
+
+#define lis_solve_block_cg lis_solve_block_cg_f
+#define LIS_SOLVE_BLOCK_CG lis_solve_block_cg_f
+
+#define lis_solve_block_fgmres lis_solve_block_fgmres_f
+#define LIS_SOLVE_BLOCK_FGMRES lis_solve_block_fgmres_f
+
+#define lis_solve_block_fgmres_with_precon lis_solve_block_fgmres_with_precon_f
+#define LIS_SOLVE_BLOCK_FGMRES_WITH_PRECON lis_solve_block_fgmres_with_precon_f
 
 #define lis_solve_kernel lis_solve_kernel_f
 #define LIS_SOLVE_KERNEL lis_solve_kernel_f
@@ -467,6 +550,15 @@
 
 #define lis_gesolve lis_gesolve_f
 #define LIS_GESOLVE lis_gesolve_f
+#define LIS_LOBPCG_MAX_MODES 8
+#define lis_gesolve_lobpcg lis_gesolve_lobpcg_f
+#define LIS_GESOLVE_LOBPCG lis_gesolve_lobpcg_f
+#define lis_gesolve_lobpcg_ex lis_gesolve_lobpcg_ex_f
+#define LIS_GESOLVE_LOBPCG_EX lis_gesolve_lobpcg_ex_f
+#define lis_gesolve_lobpcg_with_precon lis_gesolve_lobpcg_with_precon_f
+#define LIS_GESOLVE_LOBPCG_WITH_PRECON lis_gesolve_lobpcg_with_precon_f
+#define lis_gesolve_lobpcg_ex_with_precon lis_gesolve_lobpcg_ex_with_precon_f
+#define LIS_GESOLVE_LOBPCG_EX_WITH_PRECON lis_gesolve_lobpcg_ex_with_precon_f
 
 #define lis_esolver_set_option lis_esolver_set_option_f
 #define LIS_ESOLVER_SET_OPTION lis_esolver_set_option_f

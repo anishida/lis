@@ -1,0 +1,454 @@
+/* Native, opt-in diagonal/triangular Schur approximation for
+ * real symmetric saddle-point systems [K G^T; G -C].
+ * Included by lis_precon.c; no registration or application callbacks.
+ * The context owns all numerical data used by the apply functions. */
+#include <float.h>
+
+struct LIS_KKT_STRUCT
+{
+    LIS_INT n,np,triangular;
+    LIS_SCALAR *inv;
+    LIS_INT *ptr,*index;
+    LIS_SCALAR *value;
+    /* Mode 2: strict lower K, dense Schur Cholesky, primal scratch. */
+    LIS_INT *lptr,*lindex;
+    LIS_SCALAR *lvalue,*chol,*work;
+};
+
+static void lis_kkt_destroy(struct LIS_KKT_STRUCT *ctx)
+{
+    if(!ctx)return;
+    lis_free(ctx->inv);
+    lis_free(ctx->ptr);
+    lis_free(ctx->index);
+    lis_free(ctx->value);
+    lis_free(ctx->lptr);lis_free(ctx->lindex);lis_free(ctx->lvalue);
+    lis_free(ctx->chol);lis_free(ctx->work);
+    lis_free(ctx);
+}
+
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+#define LIS_KKT_DENSE_MAX 64
+/* Q=(D+L)^-T D (D+L)^-1; in-place forward and backward sweeps.
+ * Lower K is owned by the snapshot; no reads of the current A. */
+static void lis_kkt_sgs(const struct LIS_KKT_STRUCT *ctx,LIS_SCALAR *v)
+{
+    LIS_INT i,k,j;
+    for(i=0;i<ctx->np;i++)
+    {
+        for(k=ctx->lptr[i];k<ctx->lptr[i+1];k++)
+            v[i]-=ctx->lvalue[k]*v[ctx->lindex[k]];
+        v[i]*=ctx->inv[i];
+    }
+    for(i=ctx->np;i-->0;)
+        for(k=ctx->lptr[i];k<ctx->lptr[i+1];k++)
+        {
+            j=ctx->lindex[k];
+            v[j]-=ctx->inv[j]*ctx->lvalue[k]*v[i];
+        }
+}
+
+/* Check the supplied symmetric block matrix without sorting or changing
+ * caller CSR. Incoming adjacency lists and reusable row-position markers
+ * give O(n+nnz) work, including unsorted input. A missing counterpart is
+ * equivalent to zero. Use a local coefficient-relative tolerance. */
+static LIS_INT lis_kkt_check_symmetry(LIS_MATRIX a,LIS_INT *seen)
+{
+    LIS_INT i,j,k,p,err=LIS_SUCCESS;
+    LIS_INT *head=NULL,*next=NULL,*source=NULL;
+    const double tol=64.0*DBL_EPSILON;
+    if((size_t)a->nnz>SIZE_MAX/sizeof(LIS_INT))return LIS_OUT_OF_MEMORY;
+    head=lis_malloc((size_t)a->n*sizeof(*head),"KKT symmetry column heads");
+    if(!head){err=LIS_OUT_OF_MEMORY;goto done;}
+    if(a->nnz){
+        next=lis_malloc((size_t)a->nnz*sizeof(*next),"KKT symmetry links");
+        if(!next){err=LIS_OUT_OF_MEMORY;goto done;}
+        source=lis_malloc((size_t)a->nnz*sizeof(*source),"KKT symmetry rows");
+        if(!source){err=LIS_OUT_OF_MEMORY;goto done;}
+    }
+    for(i=0;i<a->n;i++)head[i]=seen[i]=-1;
+    for(i=0;i<a->n;i++)for(k=a->ptr[i];k<a->ptr[i+1];k++)
+    {
+        j=a->index[k];source[k]=i;next[k]=head[j];head[j]=k;
+    }
+    for(i=0;i<a->n;i++)
+    {
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)seen[a->index[k]]=k;
+        for(k=head[i];k>=0;k=next[k])
+        {
+            double u=a->value[k],v,scale;
+            p=seen[source[k]];v=p<0?0.0:a->value[p];
+            scale=fmax(fabs(u),fabs(v));
+            if(scale>0 && fabs(u/scale-v/scale)>tol){err=LIS_ERR_ILL_ARG;goto done;}
+        }
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)seen[a->index[k]]=-1;
+    }
+done:
+    lis_free(head);lis_free(next);lis_free(source);
+    return err;
+}
+
+/* Build and factor S=C+G Q G^T, for bounded constraint count.
+ * Assumes symmetric K and C; reject inconsistent Schur symmetry and
+ * nonpositive/numerically rank-deficient Schur pivots. */
+static LIS_INT lis_kkt_dense_setup(struct LIS_KKT_STRUCT *ctx,LIS_MATRIX a)
+{
+    LIS_INT i,j,k,m=ctx->n-ctx->np,np=ctx->np,nl=0,p=0;
+    LIS_SCALAR *s,*v;
+    double d,tol,diagonal[LIS_KKT_DENSE_MAX],root[LIS_KKT_DENSE_MAX];
+    for(i=0;i<np;i++)
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)
+            if(a->index[k]<i)nl++;
+    if((size_t)nl>SIZE_MAX/sizeof(LIS_INT) ||
+       (size_t)nl>SIZE_MAX/sizeof(LIS_SCALAR))return LIS_OUT_OF_MEMORY;
+    /* Stop at the first allocation failure; the caller owns cleanup
+     * of the partially initialized context. */
+    ctx->lptr=lis_malloc(((size_t)np+1)*sizeof(*ctx->lptr),"KKT SGS row pointers");
+    if(!ctx->lptr)return LIS_OUT_OF_MEMORY;
+    if(nl)
+    {
+        ctx->lindex=lis_malloc((size_t)nl*sizeof(*ctx->lindex),"KKT SGS indices");
+        if(!ctx->lindex)return LIS_OUT_OF_MEMORY;
+        ctx->lvalue=lis_malloc((size_t)nl*sizeof(*ctx->lvalue),"KKT SGS values");
+        if(!ctx->lvalue)return LIS_OUT_OF_MEMORY;
+    }
+    ctx->chol=lis_malloc((size_t)m*m*sizeof(*ctx->chol),"KKT dense Schur");
+    if(!ctx->chol)return LIS_OUT_OF_MEMORY;
+    ctx->work=lis_malloc((size_t)np*sizeof(*ctx->work),"KKT SGS scratch");
+    if(!ctx->work)return LIS_OUT_OF_MEMORY;
+    ctx->lptr[0]=0;
+    for(i=0;i<np;i++)
+    {
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)
+            if(a->index[k]<i)
+            {
+                ctx->lindex[p]=a->index[k];
+                ctx->lvalue[p++]=a->value[k];
+            }
+        ctx->lptr[i+1]=p;
+    }
+    s=ctx->chol;v=ctx->work;
+    memset(s,0,(size_t)m*m*sizeof(*s));
+    for(i=0;i<m;i++)
+        for(k=a->ptr[np+i];k<a->ptr[np+i+1];k++)
+            if(a->index[k]>=np)s[i*m+a->index[k]-np]=-a->value[k];
+    for(j=0;j<m;j++)
+    {
+        memset(v,0,(size_t)np*sizeof(*v));
+        for(k=ctx->ptr[j];k<ctx->ptr[j+1];k++)
+            v[ctx->index[k]]=ctx->value[k];
+        lis_kkt_sgs(ctx,v);
+        for(i=0;i<m;i++)
+            for(k=ctx->ptr[i];k<ctx->ptr[i+1];k++)
+                s[i*m+j]+=ctx->value[k]*v[ctx->index[k]];
+    }
+    tol=64.0*DBL_EPSILON*m;
+    for(i=0;i<m*m;i++)if(!isfinite((double)s[i]))return LIS_BREAKDOWN;
+    for(i=0;i<m;i++)
+    {
+        diagonal[i]=s[i*m+i];
+        if(!(diagonal[i]>0.0))return LIS_BREAKDOWN;
+        root[i]=sqrt(diagonal[i]);
+    }
+    /* Test symmetry before overwriting either triangle. Normalize by
+     * sqrt(S_ii S_jj), dividing by the larger root first to avoid
+     * avoidable overflow in the product or the first quotient. */
+    for(i=0;i<m;i++)for(j=0;j<i;j++)
+    {
+        double hi=fmax(root[i],root[j]),lo=fmin(root[i],root[j]);
+        double u=(s[i*m+j]/hi)/lo,vv=(s[j*m+i]/hi)/lo;
+        if(!isfinite(u)||!isfinite(vv)||fabs(u-vv)>tol)return LIS_BREAKDOWN;
+    }
+    for(i=0;i<m;i++)
+        for(j=0;j<=i;j++)
+        {
+            d=0.5*s[i*m+j]+0.5*s[j*m+i];
+            for(k=0;k<j;k++)d-=s[i*m+k]*s[j*m+k];
+            if(i==j)
+            {
+                if(!isfinite(d) || !(d/diagonal[i]>tol))return LIS_BREAKDOWN;
+                s[i*m+j]=sqrt(d);
+            }
+            else
+            {
+                d/=s[j*m+j];
+                if(!isfinite(d))return LIS_BREAKDOWN;
+                s[i*m+j]=d;
+            }
+        }
+    return LIS_SUCCESS;
+}
+
+static void lis_kkt_dense_apply(const struct LIS_KKT_STRUCT *ctx,LIS_SCALAR *v)
+{
+    LIS_INT i,j,k,np=ctx->np,m=ctx->n-np;
+    LIS_SCALAR *s=ctx->chol,*w=ctx->work,*lambda=v+np;
+    lis_kkt_sgs(ctx,v);
+    for(i=0;i<m;i++)
+    {
+        lambda[i]=-lambda[i];
+        for(k=ctx->ptr[i];k<ctx->ptr[i+1];k++)
+            lambda[i]+=ctx->value[k]*v[ctx->index[k]];
+    }
+    for(i=0;i<m;i++)
+    {
+        for(j=0;j<i;j++)lambda[i]-=s[i*m+j]*lambda[j];
+        lambda[i]/=s[i*m+i];
+    }
+    for(i=m;i-->0;)
+    {
+        for(j=i+1;j<m;j++)lambda[i]-=s[j*m+i]*lambda[j];
+        lambda[i]/=s[i*m+i];
+    }
+    memset(w,0,(size_t)np*sizeof(*w));
+    for(i=0;i<m;i++)
+        for(k=ctx->ptr[i];k<ctx->ptr[i+1];k++)
+            w[ctx->index[k]]+=ctx->value[k]*lambda[i];
+    lis_kkt_sgs(ctx,w);
+    for(i=0;i<np;i++)v[i]-=w[i];
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_precon_create_kkt"
+static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
+{
+#if defined(USE_MPI) || defined(USE_COMPLEX) || defined(_COMPLEX)
+    (void)solver;(void)pc;
+    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"KKT Schur requires a non-MPI real build");
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX a=solver->A;
+    struct LIS_KKT_STRUCT *ctx=NULL;
+    LIS_INT i,j,k,n,np,ng=0,pos=0,mode,method,err=LIS_ERR_ILL_ARG;
+    LIS_INT *seen=NULL;
+    const char *reason="invalid CSR";
+    double d,g,s,c,w;
+
+    if(!a || pc->kkt)return LIS_ERR_ILL_ARG;
+    n=a->n; np=solver->kkt_primal; mode=solver->kkt_triangular;
+    method=solver->options[LIS_OPTIONS_SOLVER];
+    if(sizeof(LIS_SCALAR)!=8 || a->nprocs!=1 || a->gn!=n || a->is!=0 ||
+       a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+       solver->options[LIS_OPTIONS_ADDS] ||
+       solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       (method!=LIS_SOLVER_GMRES && method!=LIS_SOLVER_FGMRES &&
+        method!=LIS_SOLVER_GCRODR && method!=LIS_SOLVER_FGCRODR))
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "KKT Schur requires unscaled real-double serial CSR, GMRES/FGMRES/GCRODR/FGCRODR and no ADDS/FP16");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+    if(a->status<=LIS_MATRIX_ASSEMBLING)
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"KKT Schur requires an assembled matrix");
+        return LIS_ERR_ILL_ARG;
+    }
+    if(np<=0 || np>=n || (mode!=0 && mode!=1 && mode!=2) ||
+       !a->ptr || !a->index || !a->value || a->nnz<0 ||
+       a->ptr[0]!=0 || a->ptr[n]!=a->nnz)
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"KKT Schur requires 0 < -kkt_primal < n and valid CSR");
+        return LIS_ERR_ILL_ARG;
+    }
+    if((size_t)n>SIZE_MAX/sizeof(LIS_INT) ||
+       (size_t)n>SIZE_MAX/sizeof(LIS_SCALAR))
+    {
+        LIS_SETERR(LIS_OUT_OF_MEMORY,"KKT Schur allocation size overflow");
+        return LIS_OUT_OF_MEMORY;
+    }
+
+    if(mode==2 && n-np>LIS_KKT_DENSE_MAX)
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"KKT SGS/dense Schur supports at most 64 constraints");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+
+    /* Validate CSR, including duplicates (which would alter squared G
+     * entries), and count the strict lower-left block before allocation. */
+    seen=(LIS_INT*)lis_malloc((size_t)n*sizeof(*seen),"KKT row markers");
+    if(!seen)
+    {
+        LIS_SETERR(LIS_OUT_OF_MEMORY,"KKT Schur row marker allocation failed");
+        return LIS_OUT_OF_MEMORY;
+    }
+    for(i=0;i<n;i++)seen[i]=-1;
+    for(i=0;i<n;i++)
+    {
+        if(a->ptr[i]<0 || a->ptr[i+1]<a->ptr[i] || a->ptr[i+1]>a->nnz)
+        {reason="invalid row pointers";goto done;}
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)
+        {
+            j=a->index[k];
+            if(j<0 || j>=n){reason="column index out of range";goto done;}
+            if(seen[j]==i){reason="duplicate CSR column";goto done;}
+            if(!isfinite((double)a->value[k])){reason="nonfinite matrix coefficient";goto done;}
+            seen[j]=i;
+            if(i>=np && j<np)ng++;
+        }
+    }
+    if(mode==2)
+    {
+        err=lis_kkt_check_symmetry(a,seen);
+        if(err){reason="mode 2 requires symmetric K, C and matching G transpose";goto done;}
+        /* Subsequent validation errors must retain the invalid-argument code. */
+        err=LIS_ERR_ILL_ARG;
+    }
+    if((size_t)ng>SIZE_MAX/sizeof(LIS_INT) ||
+       (size_t)ng>SIZE_MAX/sizeof(LIS_SCALAR))
+    {err=LIS_OUT_OF_MEMORY;goto done;}
+    ctx=(struct LIS_KKT_STRUCT*)lis_malloc(sizeof(*ctx),"KKT context");
+    if(!ctx){err=LIS_OUT_OF_MEMORY;goto done;}
+    memset(ctx,0,sizeof(*ctx));
+    ctx->n=n;ctx->np=np;ctx->triangular=mode;
+    ctx->inv=(LIS_SCALAR*)lis_malloc((size_t)n*sizeof(*ctx->inv),"KKT inverse diagonal");
+    if(!ctx->inv){err=LIS_OUT_OF_MEMORY;goto done;}
+    if(mode)
+    {
+        ctx->ptr=(LIS_INT*)lis_malloc(((size_t)(n-np)+1)*sizeof(*ctx->ptr),"KKT G row pointers");
+        if(!ctx->ptr){err=LIS_OUT_OF_MEMORY;goto done;}
+        if(ng)
+        {
+            ctx->index=(LIS_INT*)lis_malloc((size_t)ng*sizeof(*ctx->index),"KKT G indices");
+            if(!ctx->index){err=LIS_OUT_OF_MEMORY;goto done;}
+            ctx->value=(LIS_SCALAR*)lis_malloc((size_t)ng*sizeof(*ctx->value),"KKT G values");
+            if(!ctx->value){err=LIS_OUT_OF_MEMORY;goto done;}
+        }
+        ctx->ptr[0]=0;
+    }
+    for(i=0;i<np;i++)
+    {
+        d=0.0;
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)
+            if(a->index[k]==i)d=(double)a->value[k];
+        if(!(d>0.0) || !isfinite(d))
+        {reason="missing or nonpositive primal diagonal";goto done;}
+        d=1.0/d;
+        if(!(d>0.0) || !isfinite(d))
+        {reason="unrepresentable inverse primal diagonal";goto done;}
+        ctx->inv[i]=(LIS_SCALAR)d;
+    }
+    for(i=np;i<n;i++)
+    {
+        s=0.0;c=0.0;
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)
+        {
+            j=a->index[k];g=(double)a->value[k];
+            if(j<np)
+            {
+                /* Scale before squaring to avoid avoidable g*g overflow. */
+                if(mode!=2){w=g*sqrt((double)ctx->inv[j]);s+=w*w;}
+                if(mode)
+                {
+                    ctx->index[pos]=j;
+                    ctx->value[pos++]=(LIS_SCALAR)g;
+                }
+            }
+            else if(j==i)c=-g;
+        }
+        /* Do not silently clamp a negative C diagonal: the caller's
+         * sign convention and Schur approximation would be altered. */
+        if(c<0.0 || !isfinite(c))
+        {reason="negative or nonfinite C diagonal";goto done;}
+        if(mode==2){ctx->ptr[i-np+1]=pos;continue;}
+        s+=c;
+        if(!(s>0.0) || !isfinite(s))
+        {reason="nonpositive or nonfinite Schur diagonal";goto done;}
+        s=1.0/s;
+        if(!(s>0.0) || !isfinite(s))
+        {reason="unrepresentable inverse Schur diagonal";goto done;}
+        ctx->inv[i]=(LIS_SCALAR)s;
+        if(mode)ctx->ptr[i-np+1]=pos;
+    }
+    if(mode==2)
+    {
+        err=lis_kkt_dense_setup(ctx,a);
+        if(err)goto done;
+    }
+    pc->kkt=ctx;ctx=NULL;err=LIS_SUCCESS;
+done:
+    lis_free(seen);
+    lis_kkt_destroy(ctx);
+    if(err==LIS_ERR_ILL_ARG)
+        LIS_SETERR2(err,"KKT Schur row %D: %s\n",i,reason);
+    else if(err==LIS_OUT_OF_MEMORY)
+        LIS_SETERR(err,"KKT Schur snapshot allocation failed or size overflow\n");
+    else if(err==LIS_BREAKDOWN)
+        LIS_SETERR(err,"KKT dense Schur is nonfinite, nonsymmetric or not numerically SPD\n");
+    return err;
+#endif
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_kkt_apply"
+static LIS_INT lis_kkt_apply(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x,LIS_INT transpose)
+{
+#if defined(USE_MPI) || defined(USE_COMPLEX) || defined(_COMPLEX)
+    (void)solver;(void)b;(void)x;(void)transpose;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    const struct LIS_KKT_STRUCT *ctx;
+    LIS_INT i,k,n,np;
+    LIS_SCALAR *v,t;
+    if(!solver || !solver->precon || !solver->A || !b || !x)
+        return LIS_ERR_ILL_ARG;
+    ctx=solver->precon->kkt;
+    if(!ctx || !b->value || !x->value || b->n!=ctx->n || x->n!=ctx->n ||
+       solver->A->n!=ctx->n || b->precision!=LIS_PRECISION_DEFAULT ||
+       x->precision!=LIS_PRECISION_DEFAULT)
+        return LIS_ERR_ILL_ARG;
+    n=ctx->n;np=ctx->np;v=x->value;
+    /* Exact in-place input/output is supported. No borrowed A values
+     * are used, so bounded manual stale-factor reuse is coherent. */
+    memmove(v,b->value,(size_t)n*sizeof(*v));
+    if(ctx->triangular==2)
+    {
+        /* Symmetric factorized inverse: identical transpose action. */
+        lis_kkt_dense_apply(ctx,v);
+    }
+    else if(!ctx->triangular)
+    {
+        for(i=0;i<n;i++)v[i]*=ctx->inv[i];
+    }
+    else if(!transpose)
+    {
+        for(i=0;i<np;i++)v[i]*=ctx->inv[i];
+        for(i=np;i<n;i++)
+        {
+            t=-v[i];
+            for(k=ctx->ptr[i-np];k<ctx->ptr[i-np+1];k++)
+                t+=ctx->value[k]*v[ctx->index[k]];
+            v[i]=ctx->inv[i]*t;
+        }
+    }
+    else
+    {
+        for(i=np;i<n;i++)
+        {
+            v[i]*=-ctx->inv[i];
+            for(k=ctx->ptr[i-np];k<ctx->ptr[i-np+1];k++)
+                v[ctx->index[k]]-=ctx->value[k]*v[i];
+        }
+        for(i=0;i<np;i++)v[i]*=ctx->inv[i];
+    }
+    for(i=0;i<n;i++)
+        if(!isfinite((double)v[i]))
+        {
+            LIS_SETERR(LIS_BREAKDOWN,"KKT Schur produced a nonfinite output");
+            return LIS_BREAKDOWN;
+        }
+    return LIS_SUCCESS;
+#endif
+}
+
+static LIS_INT lis_psolve_kkt(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
+{
+    return lis_kkt_apply(solver,b,x,0);
+}
+
+static LIS_INT lis_psolveh_kkt(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
+{
+    return lis_kkt_apply(solver,b,x,1);
+}

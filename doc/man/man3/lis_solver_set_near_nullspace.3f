@@ -1,0 +1,14 @@
+.TH lis_solver_set_near_nullspace 3f "Lis Library Functions"
+.SH NAME
+lis_solver_set_near_nullspace \- set the solver-owned near-nullspace basis
+.SH SYNOPSIS
+\fBsubroutine lis_solver_set_near_nullspace\fR(solver, nvec, vectors, ierr)
+.PP
+LIS_SOLVER solver; LIS_INTEGER nvec, ierr; LIS_VECTOR vectors(nvec).
+.SH DESCRIPTION
+Copies the nvec input vector handles' contents into solver-owned storage. Count zero clears the basis. Supply compatible initialized vectors; retire caller-owned preconditioners before changing the basis.
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)

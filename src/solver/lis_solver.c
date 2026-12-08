@@ -65,7 +65,6 @@
  ************************************************/
 
 #define LIS_SOLVERS_LEN                 27
-#define LIS_PRECON_TYPE_LEN            14
 
 
 LIS_SOLVER_CHECK_PARAMS lis_solver_check_params[] = {
@@ -202,7 +201,7 @@ LIS_INT LIS_SOLVER_OPTACT[] = {
 };
 
 char *lis_solver_atoi[]    = {"cg", "bicg", "cgs", "bicgstab", "bicgstabl", "gpbicg", "tfqmr","orthomin", "gmres", "jacobi", "gs", "sor", "bicgsafe", "cr", "bicr", "crs", "bicrstab", "gpbicr", "bicrsafe", "fgmres", "idrs", "idr1", "minres", "cocg", "cocr", "gcrodr", "fgcrodr"};
-char *lis_precon_atoi[]    = {"none", "jacobi", "ilu", "ssor", "hybrid", "is", "sainv", "saamg", "iluc", "ilut", "bjacobi", "", "mfamg", "mfamg_ilutp"};
+char *lis_precon_atoi[]    = {"none", "jacobi", "ilu", "ssor", "hybrid", "is", "sainv", "saamg", "iluc", "ilut", "bjacobi", "", "mfamg", "mfamg_ilutp", "kkt"};
 char *lis_storage_atoi[]   = {"csr", "csc", "msr", "dia", "ell", "jad", "bsr", "bsc", "vbr", "coo", "dns"};
 char *lis_print_atoi[]     = {"none", "mem", "out", "all"};
 char *lis_scale_atoi[]     = {"none", "jacobi", "symm_diag"};
@@ -211,7 +210,7 @@ char *lis_precision_atoi[] = {"double", "quad", "switch"};
 char *lis_conv_cond_atoi[] = {"nrm2_r", "nrm2_b", "nrm1_b"};
 
 char *lis_solvername[] = {"", "CG", "BiCG", "CGS", "BiCGSTAB", "BiCGSTAB(l)", "GPBiCG", "TFQMR", "Orthomin", "GMRES", "Jacobi",	"Gauss-Seidel", "SOR", "BiCGSafe", "CR", "BiCR", "CRS", "BiCRSTAB", "GPBiCR", "BiCRSafe", "FGMRES", "IDR(s)", "IDR(1)", "MINRES", "COCG", "COCR", "GCRO-DR", "FGCRO-DR"};
-char *lis_preconname[] = {"none", "Jacobi", "ILU", "SSOR", "Hybrid", "I+S", "SAINV", "SAAMG", "Crout ILU", "ILUT", "Block Jacobi", "", "MFAMG", "MFAMG+P"};
+char *lis_preconname[] = {"none", "Jacobi", "ILU", "SSOR", "Hybrid", "I+S", "SAINV", "SAAMG", "Crout ILU", "ILUT", "Block Jacobi", "", "MFAMG", "MFAMG+P", "KKT Schur"};
 
 char *lis_returncode[] = {"LIS_SUCCESS", "LIS_ILL_OPTION", "LIS_BREAKDOWN", "LIS_OUT_OF_MEMORY", "LIS_MAXITER", "LIS_NOT_IMPLEMENTED", "LIS_ERR_FILE_IO"};
 char *lis_precisionname[] = {"double", "quad", "switch"};
@@ -251,6 +250,8 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->sequence_precon_is_scaled = LIS_FALSE;
 	solver->sequence_precon_type = LIS_PRECON_TYPE_NONE;
 	solver->sequence_precon_max_age = 0;
+	solver->sequence_mfamg_max_age = 0;
+	solver->sequence_mfamg_iteration_budget = 0;
 	solver->sequence_precon_age = 0;
 	solver->precon_half_mode = LIS_PRECON_HALF_OFF;
 	solver->ilut_rcm = 0;
@@ -319,11 +320,14 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_contact_partition = NULL;
 	solver->mfamg_contact_partition_n = 0;
 	solver->sequence_precon_mfamg_contact_aware = 0;
+	solver->kkt_primal = solver->kkt_triangular = 0;
+	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
 	solver->sequence_precon_mfamg_block_size = 1;
 	solver->sequence_precon_mfamg_fine_agg_factor = 0;
 	solver->sequence_precon_mfamg_vcycle_smooth_steps = 1;
 	solver->sequence_precon_mfamg_deep_sibling_merge = 0;
 	solver->near_nullspace_coarse = NULL;
+	solver->near_nullspace_balanced = LIS_FALSE;
 	solver->recycle_u = NULL;
 	solver->recycle_zu = NULL;
 	solver->recycle_c = NULL;
@@ -2215,6 +2219,20 @@ LIS_INT lis_solver_set_near_nullspace(
 }
 
 
+#undef __FUNC__
+#define __FUNC__ "lis_solver_set_near_nullspace_balanced"
+LIS_INT lis_solver_set_near_nullspace_balanced(LIS_SOLVER solver,LIS_INT enabled)
+{
+    LIS_INT err;
+    if(!solver || (enabled!=LIS_FALSE && enabled!=LIS_TRUE))
+        return LIS_ERR_ILL_ARG;
+    if(solver->near_nullspace_balanced==enabled)return LIS_SUCCESS;
+    err=lis_solver_near_nullspace_coarse_destroy(solver);
+    if(err)return err;
+    solver->near_nullspace_balanced=enabled;
+    return LIS_SUCCESS;
+}
+
 /* The explicit basis is independent of the near-nullspace coarse state. */
 static void lis_solver_free_amg_basis(LIS_VECTOR *basis,LIS_INT n)
 {
@@ -2831,6 +2849,10 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 		return LIS_FALSE;
 	}
 
+	if(solver->sequence_precon_kkt_primal!=solver->kkt_primal ||
+	   solver->sequence_precon_kkt_triangular!=solver->kkt_triangular)
+		return LIS_FALSE;
+
 	if(solver->sequence_precon_ilut_rcm!=solver->ilut_rcm ||
 	   solver->sequence_precon_ilut_row_scale!=solver->ilut_row_scale ||
 	   solver->sequence_precon_ilutp_enabled!=solver->ilutp_enabled ||
@@ -2882,6 +2904,8 @@ static void lis_solver_sequence_precon_snapshot(
 
 	solver->sequence_precon_mfamg_contact_aware =
 		solver->mfamg_contact_aware;
+	solver->sequence_precon_kkt_primal=solver->kkt_primal;
+	solver->sequence_precon_kkt_triangular=solver->kkt_triangular;
 	solver->sequence_precon_mfamg_block_size=solver->mfamg_block_size;
 	solver->sequence_precon_mfamg_fine_agg_factor=solver->mfamg_fine_agg_factor;
 	solver->sequence_precon_mfamg_vcycle_smooth_steps=solver->mfamg_vcycle_smooth_steps;
@@ -2935,6 +2959,7 @@ LIS_INT lis_solver_sequence_precon_destroy(LIS_SOLVER solver)
 	solver->sequence_precon_matrix_type = LIS_MATRIX_NULL;
 	solver->sequence_precon_is_scaled = LIS_FALSE;
 	solver->sequence_precon_type = LIS_PRECON_TYPE_NONE;
+	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
 	solver->sequence_precon_age = 0;
 	solver->sequence_precon_half_mode =
 		LIS_PRECON_HALF_OFF;
@@ -3041,12 +3066,47 @@ LIS_INT lis_solver_sequence_prepare_precon(
                    return LIS_SUCCESS;
            }
 
+           /* Opt-in AUTO symbolic ILUTP: retain numerical factors for
+            * bounded-age probes, then take the frozen refresh path. */
+           if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP &&
+              solver->sequence_policy==LIS_SEQUENCE_POLICY_AUTO &&
+              precon_type==LIS_PRECON_TYPE_ILUT &&
+              solver->sequence_precon->ilutp_reuse &&
+              solver->sequence_precon->ilutp_symbolic_valid &&
+              solver->sequence_precon_age<solver->sequence_precon_max_age)
+           {
+               solver->sequence_precon_age++;
+               solver->precon=solver->sequence_precon;
+               *precon=solver->sequence_precon;
+               return LIS_SUCCESS;
+           }
+
+           /* Adaptive AUTO is restricted to native standalone MFAMG.
+            * The finest operator is borrowed, while coarse levels and
+            * transfer data may remain stale for a bounded number of solves. */
+           if(solver->sequence_mfamg_max_age>0 &&
+              solver->sequence_policy==LIS_SEQUENCE_POLICY_AUTO &&
+              precon_type==LIS_PRECON_TYPE_MFAMG)
+           {
+               if(solver->sequence_precon_age<solver->sequence_mfamg_max_age)
+               {
+                   solver->sequence_precon_age++;
+                   solver->precon=solver->sequence_precon;
+                   *precon=solver->sequence_precon;
+                   return LIS_SUCCESS;
+               }
+               /* Force new aggregation, not only a frozen numeric update. */
+               goto rebuild_precon;
+           }
+
            /*
             * Refresh only numerical preconditioner state.
             */
            frozen_update =
-               solver->sequence_precon_refresh_policy==
-                   LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN &&
+               (solver->sequence_precon_refresh_policy==
+                   LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN ||
+                solver->sequence_precon_refresh_policy==
+                   LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP) &&
                precon_type==LIS_PRECON_TYPE_ILUT;
            jacobi_update =
                solver->sequence_precon_refresh_policy==
@@ -3116,6 +3176,7 @@ LIS_INT lis_solver_sequence_prepare_precon(
                    LIS_PRECON_TYPE_NONE;
    }
 
+rebuild_precon:
    if( solver->sequence_precon!=NULL )
    {
            err = lis_solver_sequence_precon_destroy(solver);
@@ -3241,6 +3302,12 @@ LIS_INT lis_solver_set_sequence_policy(
         return LIS_ERR_ILL_ARG;
     }
 
+    /* Do not transfer a factor cache across the adaptive AUTO boundary. */
+    if(solver->sequence_policy!=policy &&
+       solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP) {
+        LIS_INT err=lis_solver_sequence_precon_destroy(solver);
+        if(err)return err;
+    }
     solver->sequence_policy = policy;
 
     LIS_DEBUG_FUNC_OUT;
@@ -3339,7 +3406,8 @@ LIS_INT lis_solver_set_sequence_precon_refresh_policy(
     if( solver==NULL ||
         (policy!=LIS_SEQUENCE_PRECON_REFRESH_SAFE &&
          policy!=LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN &&
-         policy!=LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC) )
+         policy!=LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC &&
+         policy!=LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP) )
     {
         LIS_SETERR(
             LIS_ERR_ILL_ARG,
@@ -3347,6 +3415,14 @@ LIS_INT lis_solver_set_sequence_precon_refresh_policy(
         return LIS_ERR_ILL_ARG;
     }
 
+    /* The shared age belongs to the old policy. Retire the cache rather
+     * than resetting age on potentially stale numerical factors. */
+    if(solver->sequence_precon_refresh_policy!=policy &&
+       (solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP ||
+        policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP)) {
+        LIS_INT err=lis_solver_sequence_precon_destroy(solver);
+        if(err)return err;
+    }
     solver->sequence_precon_refresh_policy = policy;
     return LIS_SUCCESS;
 }
@@ -3372,6 +3448,29 @@ LIS_INT lis_solver_get_sequence_precon_refresh_policy(
 
 
 #undef __FUNC__
+#define __FUNC__ "lis_solver_set_sequence_mfamg_adaptive"
+LIS_INT lis_solver_set_sequence_mfamg_adaptive(
+    LIS_SOLVER solver,LIS_INT max_age,LIS_INT iteration_budget)
+{
+    LIS_INT err;
+    if(!solver || max_age<0 || iteration_budget<0 ||
+       ((max_age==0)!=(iteration_budget==0)))
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,
+            "adaptive MFAMG requires (0,0) or positive age and iteration budget");
+        return LIS_ERR_ILL_ARG;
+    }
+    if(solver->sequence_mfamg_max_age==max_age &&
+       solver->sequence_mfamg_iteration_budget==iteration_budget)
+        return LIS_SUCCESS;
+    err=lis_solver_sequence_precon_destroy(solver);
+    if(err)return err;
+    solver->sequence_mfamg_max_age=max_age;
+    solver->sequence_mfamg_iteration_budget=iteration_budget;
+    return LIS_SUCCESS;
+}
+
+#undef __FUNC__
 #define __FUNC__ "lis_solver_set_sequence_precon_max_age"
 LIS_INT lis_solver_set_sequence_precon_max_age(
     LIS_SOLVER solver,
@@ -3388,7 +3487,9 @@ LIS_INT lis_solver_set_sequence_precon_max_age(
     }
 
     solver->sequence_precon_max_age = max_age;
-    solver->sequence_precon_age = 0;
+    if(!solver->sequence_mfamg_max_age &&
+       solver->sequence_precon_refresh_policy!=LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP)
+        solver->sequence_precon_age = 0;
 
     LIS_DEBUG_FUNC_OUT;
     return LIS_SUCCESS;
@@ -3725,6 +3826,15 @@ static LIS_INT lis_solver_sequence_warm_start_keep(
 	return LIS_FALSE;
 }
 
+typedef struct { LIS_REAL r4; } LIS_ILUTP_SEQUENCE_PILOT;
+static LIS_INT lis_sequence_ilutp_pilot_stop(LIS_INT it,LIS_REAL res,void *arg)
+{
+    LIS_ILUTP_SEQUENCE_PILOT *p=arg;
+    if(it==4)p->r4=res;
+    return it==8 && (!isfinite((double)res)||!isfinite((double)p->r4)||
+                     p->r4<=0||res>0.25*p->r4);
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solver_sequence_attempt"
 static LIS_INT lis_solver_sequence_attempt(
@@ -3796,8 +3906,13 @@ static LIS_INT lis_solver_sequence_attempt(
 	solver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		keep_warm_start ? LIS_FALSE : LIS_TRUE;
 
-	err = lis_solve_kernel(
-		A,b,x,solver,precon);
+    if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP &&
+       solver->sequence_precon_age>0) {
+        LIS_ILUTP_SEQUENCE_PILOT pilot={0.0};
+        err=lis_solve_kernel_fgmres_stop(A,b,x,solver,precon,
+                                       lis_sequence_ilutp_pilot_stop,&pilot);
+    } else
+        err = lis_solve_kernel(A,b,x,solver,precon);
 
 	solver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		saved_initguess_zeros;
@@ -3939,6 +4054,50 @@ lis_solver_sequence_clear_active_recycle(
 }
 
 
+/* Adaptive ILUTP must not turn an unrelated hard solver error into a
+ * successful solve or retry it. Numerical stopping statuses alone are
+ * eligible for independent physical certification. */
+static LIS_INT lis_sequence_ilutp_certify(LIS_SOLVER solver)
+{
+    LIS_REAL tol=solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
+    if(solver->retcode!=LIS_SUCCESS && solver->retcode!=LIS_MAXITER &&
+       solver->retcode!=LIS_BREAKDOWN)return LIS_FALSE;
+    if(!solver->sequence_true_residual_valid ||
+       !isfinite((double)solver->sequence_true_residual) ||
+       !isfinite((double)solver->sequence_true_relative_residual)) {
+        solver->retcode=LIS_BREAKDOWN;
+        return LIS_TRUE;
+    }
+    if(solver->sequence_true_relative_residual<=tol) {
+        solver->retcode=LIS_SUCCESS;
+        solver->resid=solver->sequence_true_relative_residual;
+        return LIS_FALSE;
+    }
+    if(solver->retcode==LIS_SUCCESS)solver->retcode=LIS_MAXITER;
+    return LIS_TRUE;
+}
+
+/* Adaptive policy uses the existing independently computed physical
+ * residual. The iteration budget is a rebuild trigger only for stale
+ * hierarchies, never a new stopping tolerance for a fresh solve. */
+static LIS_INT lis_sequence_mfamg_adaptive_retry(LIS_SOLVER solver)
+{
+    if(!solver->sequence_true_residual_valid ||
+       !isfinite((double)solver->sequence_true_relative_residual))
+    {
+        solver->retcode=LIS_BREAKDOWN;
+        return LIS_TRUE;
+    }
+    if(solver->sequence_true_relative_residual>
+       fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]))
+    {
+        if(solver->retcode==LIS_SUCCESS)solver->retcode=LIS_MAXITER;
+        return LIS_TRUE;
+    }
+    return solver->sequence_precon_age>0 &&
+           solver->iter>solver->sequence_mfamg_iteration_budget;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solve_sequence_with_precon_matrix"
 LIS_INT lis_solve_sequence_with_precon_matrix(
@@ -3952,6 +4111,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     LIS_INT nsolver;
     LIS_INT had_sequence_precon;
     LIS_INT recycling_solver;
+    LIS_INT adaptive, adaptive_ilutp, retry;
 
     LIS_INT saved_num_threads;
     LIS_INT thread_scope_changed;
@@ -3965,6 +4125,67 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
             LIS_ERR_ILL_ARG,
             "invalid sequence solve arguments\n");
         return LIS_ERR_ILL_ARG;
+    }
+
+    adaptive_ilutp=(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP);
+    if(adaptive_ilutp)
+    {
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+        solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+        return LIS_ERR_NOT_IMPLEMENTED;
+#else
+        if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8 || A!=precon_A ||
+           A->matrix_type!=LIS_MATRIX_CSR || A->nprocs!=1 || A->is_scaled || A->is_splited ||
+           solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO || solver->sequence_precon_max_age<=0 ||
+           solver->sequence_mfamg_max_age || solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_ILUT ||
+           solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+           solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+           solver->options[LIS_OPTIONS_ADDS] || solver->nullspace_dim ||
+           solver->near_nullspace_dim || solver->near_nullspace_balanced ||
+           solver->setup || solver->convergence || solver->monitor ||
+           solver->ilutp_enabled!=LIS_ILUTP_FP64 || !solver->ilutp_full ||
+           !solver->ilutp_symbolic || !solver->ilutp_md || !solver->ilutp_reuse ||
+           solver->ilutp_threshold!=0.0 || solver->ilut_rcm || solver->ilut_row_scale ||
+           solver->ilut_equil || solver->ilut_ras_overlap>=0 || solver->ilut_schur ||
+           solver->precon_half_mode!=LIS_PRECON_HALF_OFF)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"adaptive symbolic ILUTP requires AUTO FGMRES/full MD reuse, unscaled real-double serial CSR and positive max age");
+            solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
+        if(!isfinite((double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]) ||
+           solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]<=0) {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"adaptive symbolic ILUTP requires a finite positive tolerance\n");
+            solver->retcode=LIS_ERR_ILL_ARG;
+            return LIS_ERR_ILL_ARG;
+        }
+#endif
+    }
+    adaptive=(solver->sequence_mfamg_max_age>0);
+    if(adaptive)
+    {
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+        solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+        return LIS_ERR_NOT_IMPLEMENTED;
+#else
+        if(sizeof(LIS_SCALAR)!=8 || A!=precon_A ||
+           A->matrix_type!=LIS_MATRIX_CSR || A->nprocs!=1 ||
+           A->is_scaled || A->is_splited ||
+           solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+           solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+           solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+           solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+           solver->options[LIS_OPTIONS_ADDS] || solver->nullspace_dim ||
+           solver->setup || solver->convergence || solver->monitor)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+                "adaptive MFAMG requires AUTO standalone FGMRES/MFAMG, unscaled real-double serial CSR and default convergence");
+            solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
+#endif
     }
 
     err = lis_solver_thread_scope_begin(
@@ -4079,7 +4300,35 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
         return err;
     }
 
-    if( !lis_solver_sequence_retryable(solver) )
+    if(adaptive_ilutp)
+    {
+        retry=lis_sequence_ilutp_certify(solver);
+        solver->sequence_diag_first_retcode=solver->retcode;
+        if(retry && solver->sequence_precon_age>0) {
+            /* Force exactly one eager refresh/rebuild, starting from zero.
+             * The existing prepare path destroys invalid factors on failure. */
+            solver->sequence_precon_age=solver->sequence_precon_max_age;
+            solver->sequence_diag_retries++;
+            solver->sequence_diag_total_retries++;
+            solver->sequence_diag_attempts++;
+            solver->sequence_diag_total_attempts++;
+            err=lis_vector_set_all(0,x);
+            if(!err)err=lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver);
+            if(err)solver->retcode=err;
+            else (void)lis_sequence_ilutp_certify(solver);
+        }
+        solver->sequence_diag_final_retcode=solver->retcode;
+        if(projected_b)lis_vector_destroy(projected_b);
+        lis_solver_thread_scope_end(saved_num_threads,thread_scope_changed);
+        return err;
+    }
+    retry=lis_solver_sequence_retryable(solver);
+    if(adaptive)
+    {
+        had_sequence_precon=(solver->sequence_precon_age>0);
+        if(lis_sequence_mfamg_adaptive_retry(solver))retry=LIS_TRUE;
+    }
+    if(!retry)
     {
         solver->sequence_diag_first_retcode = solver->retcode;
         solver->sequence_diag_final_retcode = solver->retcode;
@@ -4238,6 +4487,11 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
         (solver->retcode==LIS_MAXITER || solver->retcode==LIS_BREAKDOWN) )
         (void)lis_solver_sequence_retryable(solver);
 
+    if(!err && adaptive)
+    {
+        (void)lis_solver_sequence_retryable(solver);
+        (void)lis_sequence_mfamg_adaptive_retry(solver);
+    }
     solver->sequence_diag_final_retcode = solver->retcode;
 
     if( err )
@@ -4594,7 +4848,7 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
         if(null_issues & LIS_NULLSPACE_CONFIG_NEAR_COMBINATION)
         {
             LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-                "near-nullspace two-level correction currently requires FGMRES, FGCRO-DR or MFAMG\n");
+                "near-nullspace correction requires FGMRES, FGCRO-DR or MFAMG; balanced mode requires CG/FGMRES with unscaled Jacobi and a basis\n");
             solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
             return LIS_ERR_NOT_IMPLEMENTED;
         }
@@ -4993,11 +5247,16 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
 	      solver->options[LIS_OPTIONS_PPRECON]==
 	          LIS_PRECON_TYPE_MFAMG) )
 	{
+            /* Balanced setup validates the actual Jacobi factor. The
+             * solve kernel does not publish precon until later. */
+            LIS_PRECON saved_precon=solver->precon;
+            if(solver->near_nullspace_balanced)solver->precon=precon;
 	        err =
 	                lis_solver_near_nullspace_coarse_setup(
 	                        solver,
 	                        solver->A,
 	                        scale);
+            solver->precon=saved_precon;
 
 	        if( err )
 	        {
@@ -5820,18 +6079,50 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	if(strcmp(arg1,"-ilutp_symbolic")==0 || strcmp(arg1,"-ilutp_md")==0 ||
 	   strcmp(arg1,"-ilutp_reuse")==0)
 	{
-		LIS_INT enabled;
-		if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1")))
+		LIS_INT enabled, maxmode=1;
+		if(!strcmp(arg1,"-ilutp_md")) maxmode=2;
+		else if(!strcmp(arg1,"-ilutp_reuse")) maxmode=4;
+		if(!arg2 || arg2[0]<'0' || arg2[0]>'0'+maxmode || arg2[1]!='\0')
 		{
-			LIS_SETERR(LIS_ERR_ILL_ARG,"symbolic ILUTP options expect 0 or 1");
+			LIS_SETERR(LIS_ERR_ILL_ARG,"symbolic ILUTP options expect 0 or 1 (md: 0-2, reuse: 0-4)");
 			return LIS_ERR_ILL_ARG;
 		}
-		enabled=(arg2[0]=='1');
+		enabled=arg2[0]-'0';
 		if(!strcmp(arg1,"-ilutp_symbolic")) solver->ilutp_symbolic=enabled;
 		else if(!strcmp(arg1,"-ilutp_md")) solver->ilutp_md=enabled;
 		else solver->ilutp_reuse=enabled;
 		return LIS_SUCCESS;
 	}
+    if(strcmp(arg1,"-kkt_primal")==0)
+    {
+        char *end=NULL;
+        unsigned long long parsed,maxval =
+            sizeof(LIS_INT)==4 ? INT32_MAX : INT64_MAX;
+        if(!arg2 || arg2[0]<'0' || arg2[0]>'9')
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_primal requires a positive integer");
+            return LIS_ERR_ILL_ARG;
+        }
+        errno=0;
+        parsed=strtoull(arg2,&end,10);
+        if(errno==ERANGE || end==arg2 || *end!='\0' || !parsed || parsed>maxval)
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_primal is out of LIS_INT range");
+            return LIS_ERR_ILL_ARG;
+        }
+        solver->kkt_primal=(LIS_INT)parsed;
+        return LIS_SUCCESS;
+    }
+    if(strcmp(arg1,"-kkt_triangular")==0)
+    {
+        if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1") && strcmp(arg2,"2")))
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_triangular expects 0, 1 or 2");
+            return LIS_ERR_ILL_ARG;
+        }
+        solver->kkt_triangular=(LIS_INT)(arg2[0]-'0');
+        return LIS_SUCCESS;
+    }
 	if(strcmp(arg1,"-ilutp_full_limit")==0)
 	{
 		char *end=NULL;
@@ -5869,12 +6160,14 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	if(strcmp(arg1,"-ilutp")==0)
 	{
 		if(arg2!=NULL && strcmp(arg2,"1")==0)
-			solver->ilutp_enabled=1;
+			solver->ilutp_enabled=LIS_ILUTP_FP64;
+		else if(arg2!=NULL && strcmp(arg2,"2")==0)
+			solver->ilutp_enabled=LIS_ILUTP_FP32;
 		else if(arg2!=NULL && strcmp(arg2,"0")==0)
-			solver->ilutp_enabled=0;
+			solver->ilutp_enabled=LIS_ILUTP_OFF;
 		else
 		{
-			LIS_SETERR(LIS_ERR_ILL_ARG,"-ilutp expects 0 or 1\n");
+			LIS_SETERR(LIS_ERR_ILL_ARG,"-ilutp expects 0, 1 (FP64), or 2 (FP32 L/U)\n");
 			return LIS_ERR_ILL_ARG;
 		}
 		return LIS_SUCCESS;

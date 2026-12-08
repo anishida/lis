@@ -1905,8 +1905,13 @@ AM_LDFLAGS = $(AMDEFS)
 EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx \
 	testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
+	testmatrixgeneration.c testsplitviewreal64.c testsequence.c \
 	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh
+	testcondense_differential.sh \
+	../examples/fea_quickstart/test_block_pcg.c \
+	../examples/fea_quickstart/test_kkt_dense.c \
+	../examples/fea_quickstart/fea_dof_scale.h \
+	../examples/fea_quickstart/test_ilutp_tri_levels.c
 testdir = ${prefix}/share/examples/lis
 test_DATA = testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx
 test_SCRIPTS = defs test.sh
@@ -2071,7 +2076,9 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) $(DEFAULT
 @ENABLE_SAAMG_TRUE@F77LINK = $(LIBTOOL) --mode=link $(FC) \
 @ENABLE_SAAMG_TRUE@	$(AM_LDFLAGS) $(LDFLAGS) -o $@ $(LIBS) $(CLIBS)
 
-CLEANFILES = *.il
+CLEANFILES = *.il test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
+	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
+	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT)
 TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \
                     enable_f90=$(enable_f90) \
                     enable_fortran=$(enable_fortran) \
@@ -2114,6 +2121,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testexternalstorage$(EXEEXT) testmatrixmaterialize$(EXEEXT) \
 	testmatrixpolicysolve$(EXEEXT) testfrozenilut$(EXEEXT) \
 	testsplitview$(EXEEXT) testsplitviewi64$(EXEEXT) \
+	testsplitviewreal64$(EXEEXT) \
 	testmatrixoperatorlifecycle$(EXEEXT) testsequence$(EXEEXT) \
 	testmatrixgeneration$(EXEEXT) testexternalstorage$(EXEEXT) \
 	testmatrixmaterialize$(EXEEXT) testfrozenilut$(EXEEXT) \
@@ -4134,6 +4142,13 @@ testsplitviewi64.log: testsplitviewi64$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testsplitviewreal64.log: testsplitviewreal64$(EXEEXT)
+	@p='testsplitviewreal64$(EXEEXT)'; \
+	b='testsplitviewreal64'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testmatrixoperatorlifecycle.log: testmatrixoperatorlifecycle$(EXEEXT)
 	@p='testmatrixoperatorlifecycle$(EXEEXT)'; \
 	b='testmatrixoperatorlifecycle'; \
@@ -4849,7 +4864,7 @@ distdir-am: $(DISTFILES)
 	done
 check-am: all-am
 	$(MAKE) $(AM_MAKEFLAGS) $(check_PROGRAMS)
-	$(MAKE) $(AM_MAKEFLAGS) check-TESTS
+	$(MAKE) $(AM_MAKEFLAGS) check-TESTS check-local
 check: check-am
 all-am: Makefile $(PROGRAMS) $(SCRIPTS) $(DATA)
 installdirs:
@@ -5344,17 +5359,18 @@ uninstall-am: uninstall-binPROGRAMS uninstall-testDATA \
 .MAKE: check-am install-am install-strip
 
 .PHONY: CTAGS GTAGS TAGS all all-am am--depfiles check check-TESTS \
-	check-am clean clean-binPROGRAMS clean-checkPROGRAMS \
-	clean-generic clean-libtool clean-testPROGRAMS cscopelist-am \
-	ctags ctags-am distclean distclean-compile distclean-generic \
-	distclean-libtool distclean-tags distdir dvi dvi-am html \
-	html-am info info-am install install-am install-binPROGRAMS \
-	install-data install-data-am install-dvi install-dvi-am \
-	install-exec install-exec-am install-html install-html-am \
-	install-info install-info-am install-man install-pdf \
-	install-pdf-am install-ps install-ps-am install-strip \
-	install-testDATA install-testPROGRAMS install-testSCRIPTS \
-	installcheck installcheck-am installdirs maintainer-clean \
+	check-am check-local clean clean-binPROGRAMS \
+	clean-checkPROGRAMS clean-generic clean-libtool \
+	clean-testPROGRAMS cscopelist-am ctags ctags-am distclean \
+	distclean-compile distclean-generic distclean-libtool \
+	distclean-tags distdir dvi dvi-am html html-am info info-am \
+	install install-am install-binPROGRAMS install-data \
+	install-data-am install-dvi install-dvi-am install-exec \
+	install-exec-am install-html install-html-am install-info \
+	install-info-am install-man install-pdf install-pdf-am \
+	install-ps install-ps-am install-strip install-testDATA \
+	install-testPROGRAMS install-testSCRIPTS installcheck \
+	installcheck-am installdirs maintainer-clean \
 	maintainer-clean-generic mostlyclean mostlyclean-compile \
 	mostlyclean-generic mostlyclean-libtool pdf pdf-am ps ps-am \
 	recheck tags tags-am uninstall uninstall-am \
@@ -5370,6 +5386,33 @@ installcheck:
 	    exit; \
 	fi; \
 	$(TESTS_ENVIRONMENT) $(testdir)/test.sh
+
+# Native focused regressions (pcg-kkt); part of make check, not installed.
+check-local: check-fea-pcg-kkt
+.PHONY: check-fea-pcg-kkt test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT)
+check-fea-pcg-kkt: test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT)
+	@set -e; for t in test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT); do \
+	  rc=0; ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac; \
+	done
+test_block_pcg$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_block_pcg.c -o test_block_pcg.$(OBJEXT)
+	$(LINK) test_block_pcg.$(OBJEXT) $(LDADD) $(LIBS)
+test_kkt_dense$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_kkt_dense.c -o test_kkt_dense.$(OBJEXT)
+	$(LINK) test_kkt_dense.$(OBJEXT) $(LDADD) $(LIBS)
+
+# Native focused regressions (ilutp); part of make check, not installed.
+check-local: check-fea-ilutp
+.PHONY: check-fea-ilutp test_ilutp_tri_levels$(EXEEXT)
+check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
+	@set -e; for t in test_ilutp_tri_levels$(EXEEXT); do \
+	  rc=0; ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac; \
+	done
+test_ilutp_tri_levels$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
+	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.

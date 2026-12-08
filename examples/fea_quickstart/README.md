@@ -1,0 +1,470 @@
+# FEA quickstart (experimental, application-side)
+ 
+These opt-in examples use existing develop APIs without modifying the
+installed library, public ABI, default solver settings or build system.
+They are intended for real-double non-MPI CSR problems. The catalogue
+is deliberately algebraic, not tied to an FE package. Start with one
+OpenMP thread. They are not a contact algorithm or a Newton solver.
+
+## Build and regression
+
+From the repository root, after configuring and building LIS:
+
+```sh
+cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm
+/tmp/test_rbm
+./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
+  examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
+```
+
+See the adjacent reference driver for configuration and sanitizer flags.
+
+## Profiles
+
+| Name | Algorithm | Assumptions |
+|---|---|---|
+| spd | CG / Jacobi | SPD, positive diagonal |
+| general | FGMRES / Jacobi | Nonsingular, usable diagonal |
+| ilutp | FGMRES / column-pivoted ILUT | Real serial CSR; limited fill |
+| ilutp-light / ilutp-strong / ilutp-max | FGMRES / ILUTP | Explicit alternative fill/drop tiers |
+| elasticity | FGMRES / MFAMG | Geometry map; suitable AMG problem |
+| balanced | CG / balanced Jacobi near-nullspace | SPD and positive coarse energies |
+| sequence | FGMRES / adaptive MFAMG | Geometry; adaptive hierarchy sequence |
+| contact-penalty | FGMRES / MFAMG+ILUTP | Geometry; experimental composite |
+| spd-ssor | CG / SSOR | SPD; symmetric positive preconditioner |
+| spd-amg | FGMRES / MFAMG | Suitable SPD scalar operator, explicit constant basis |
+| symmetric-indefinite | MINRES / identity | Real symmetric, nonsingular; no SPD claim |
+| indefinite-robust | FGMRES / stronger ILUTP | Indefinite or nonsymmetric; usable pivots |
+| general-low-memory | BiCGSTAB / Jacobi | General; usable diagonal; bounded Krylov storage |
+| general-fp32 | FGMRES / packed FP32 ILUTP | Real double arithmetic, reduced coefficient storage, one thread |
+| sequence-jacobi | FGMRES / Jacobi numeric refresh | Fixed-pattern numerical changes, usable diagonal |
+| sequence-recycle | FGCRO-DR / ILUTP, AUTO SAFE | Related general systems; recycle state |
+| sequence-amg | FGMRES / adaptive MFAMG | Suitable scalar operator; explicit constant basis |
+| sequence-symbolic | FGMRES / full symbolic ND ILUTP | Structurally symmetric sorted CSR, no dynamic pivoting, bounded fill |
+| sequence-symbolic-adaptive | FGMRES / adaptive symbolic ILUTP | Same, stale age max 3 with physical acceptance gate |
+| saddle-point | FGMRES / lower KKT | Explicit contiguous split, positive primal/Schur diagonals |
+| saddle-point-small | FGMRES / SGS + dense Schur | Same split; <=64 multiplier equations, numerically SPD Schur |
+
+Profiles are starting points, not automatic classification or a guarantee
+of convergence. The benchmark never assumes SPD just from Matrix Market
+symmetry metadata. The user must choose the appropriate profile. There is
+no automatic fallback within fea_bench; all API failures and failed
+certificates produce a nonzero exit code. The optional fea_auto.py launcher
+implements bounded fallback separately. Each sequence profile now solves three related systems on the same
+owned CSR matrix. Existing diagonal entries are perturbed slightly and
+nonuniformly, the value generation is marked changed, and the manufactured
+RHS varies. The CSV schema is unchanged: three consecutive rows in step
+order, one header. A previous solution is supplied as a warm-start
+candidate; native sequence policy decides whether to retain it. These
+are synthetic fixed-pattern changes, not actual nonlinear FE iterations.
+No automatic classification, structural-change policy or application
+nonlinear convergence criterion is implied.
+
+## Translational rigid body modes
+
+The independent helper fea_rbm_build constructs an orthonormal basis
+from coordinates and explicit equation mappings: 3 possible modes in
+2D and 6 in 3D. It centers/scales the coordinates, performs two-pass
+modified Gram-Schmidt and removes rank-dependent candidates. It rejects
+duplicate or out-of-range equation indices and nonfinite coordinates.
+The output is a near-nullspace/interpolation candidate basis, **not**
+a verified exact nullspace. A free disconnected body may require
+additional component-wise modes. Eliminating constrained DOFs by
+omitting rows is suitable for simple Dirichlet constraints, not
+general MPC transformations. Shell/beam rotational DOFs require a
+different physical basis; multiplier/unmapped equations receive zero.
+
+Geometry file, whitespace-separated, with zero-based equation numbers.
+The first line gives dimension and node count. Each remaining line has
+dim coordinates followed by dim equation indices. Use -1 for eliminated
+DOFs. For a two-node planar model with four equations:
+
+```text
+2 2
+0 0 0 1
+1 0 2 3
+```
+
+The benchmark copies the candidates into LIS vectors and calls either
+the MFAMG interpolation setter or the balanced near-nullspace setter,
+not both. The native setters own copies, so temporary vectors are freed.
+Scalar AMG profiles explicitly install a constant interpolation vector.
+The geometry-based MFAMG profiles request fine aggregate target 2 times
+the basis rank via -mfamg_fine_agg_factor 2, rather than the historical
+pairwise target. Coarsening is still not guaranteed for every graph.
+To integrate the helper into an application, use the same procedure
+with your own coordinates and DOF map.
+
+## Performance baseline
+
+Use extracted Matrix Market files from the
+[SuiteSparse Matrix Collection](https://sparse.tamu.edu/). Start with
+smaller models, then af_shell3, audikw_1, ldoor and af_shell10 if memory
+permits. These public matrices need not include compatible node/DOF
+maps; do not invent geometry from matrix indices. Compare general and
+ilutp without geometry; add spd only for confirmed SPD cases. The
+geometry-dependent profiles require a genuine matching map.
+
+```sh
+OMP_NUM_THREADS=1 /usr/bin/time -v \
+  examples/fea_quickstart/fea_bench /path/to/ldoor.mtx general > general.csv
+OMP_NUM_THREADS=1 /usr/bin/time -v \
+  examples/fea_quickstart/fea_bench /path/to/ldoor.mtx ilutp > ilutp.csv
+```
+
+Run each profile in a separate process, repeat at least three times,
+record the exact LIS SHA, compiler, hardware and thread count. Use
+an external timeout and memory limit for unknown matrices; the
+program does not impose a factor-memory budget. GNU time reports peak
+RSS including matrix loading, basis construction and the process.
+The CSV reports wall time around solve (includes preconditioner setup),
+LIS internal timing components, iterations, independent relative
+residual, and relative error against a manufactured nonconstant
+solution. Only success with finite residual <= 1e-8 is certified.
+Relative forward error is informative, not a certificate for singular
+or ill-conditioned problems. Real-matrix symbolic ILUTP timings are reported separately below.
+
+Next steps: real Newton matrix sequences with the same sparsity
+pattern, measured setup reuse, separate physical residual and
+application-side equilibrium checks, then MPI/Fortran coverage.
+
+## Bounded numerical fallback (Linux)
+
+```sh
+python3 examples/fea_quickstart/fea_auto.py /path/to/ldoor.mtx \
+  --memory-mib 4096 --timeout 120 --max-attempts 5 > result.csv
+```
+
+With a genuine geometry map, pass --geometry geometry.txt. The launcher
+tries elasticity then contact-penalty instead of general. Without a
+map, it never invents geometry or assumes SPD. Subsequent tiers:
+
+| Tier | ILUT drop | ILUT rate |
+|---|---:|---:|
+| ilutp-light | 0.05 | 1 |
+| ilutp | 0.02 | 2 |
+| ilutp-strong | 0.001 | 4 |
+| ilutp-max | 0.0001 | 8 |
+
+These are heuristic settings, not measured optimums or guaranteed
+monotonic improvements. No full-fill LU is attempted. Each attempt starts
+a fresh process (cold factors, zero initial iterate, one OpenMP thread),
+which also avoids sharing corrupted state or holding multiple factors
+at once. It stops at the first independently certified result. Only
+numerical breakdown, iteration exhaustion or failed residual
+certification (fea_bench exit 10) trigger escalation. API, input,
+allocation and unsupported-configuration errors, signals and timeout
+stop the policy rather than retrying. No attempt is counted as a speedup
+until its complete elapsed time is included.
+
+--memory-mib is a Linux RLIMIT_AS ceiling per child, covering its
+virtual address space, including matrix and factors; it is not a
+guaranteed RSS or total system memory bound. Allocation may fail earlier,
+and externally imposed limits are never increased. --timeout covers
+all attempts cumulatively (process startup/cleanup may add overhead).
+Each attempt and its return code are reported on stderr; only the
+successful child's output is sent to stdout. Exit 0 = success,
+10 = numerical attempts exhausted, 11 = time budget, 12 = fatal/launch
+failure, 2 = invalid launcher arguments. The launcher uses Python's
+standard library and does not change installed LIS dependencies.
+
+Policy tests: `python3 examples/fea_quickstart/test_auto.py`.
+This is a cold-solve adaptive tier selector, not persistent tuning of
+ILUTP parameters across Newton steps, and not a production solver policy.
+
+## Native diagonal Block PCG and DOF classes
+
+The opt-in native C entry point lis_solve_block_pcg_diag accepts a
+fixed positive inverse diagonal, supporting standard Jacobi or
+group-wise preconditioning without forming a scaled CSR copy.
+See [Block CG documentation](../../doc/block-cg.md) for its API.
+The application-side fea_dof_scale.h helper computes one reciprocal
+maximum diagonal per caller-supplied DOF class (e.g. translations
+versus rotations), up to 16 classes. This changes neither the
+physical RHS nor the physical solution. It requires finite positive
+diagonal entries; it is not intended for multiplier/KKT rows.
+There is no automatic inference of field or rotational DOF labels.
+
+```sh
+./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
+  examples/fea_quickstart/test_block_pcg.c src/liblis.la -lm -o examples/fea_quickstart/test_block_pcg
+examples/fea_quickstart/test_block_pcg
+```
+
+The regression compares unpreconditioned block CG, point Jacobi PCG
+and class-scaled PCG on a manufactured diagonal SPD problem, then
+exercises multiple block iterations on a coupled SPD operator. It
+also verifies physical residuals, solution errors, repeated RHS,
+zero budget, exact warm start, and invalid inverse diagonal rejection.
+These synthetic fixtures do not establish large-mesh performance.
+
+## Real structural matrix ILUTP level benchmark
+
+The optional OpenMP driver bench_ilutp_levels.c separates cold factor
+setup, first apply (including lazy level scheduling), average warm
+apply, numeric refresh and total time of three FGMRES sequence solves.
+The sequence changes only existing diagonal coefficients, by small
+nonuniform positive factors. It uses a manufactured known solution on
+the actual downloaded stiffness matrix, not an actual nonlinear FE load
+history. The physical residual is independently certified (<=1e-8);
+forward error is separately recorded and is not assumed to be small
+on ill-conditioned systems. Complete-fill symbolic LU has no dynamic
+pivoting; failures are retained, not repaired by silently changing A.
+
+After configuring with --enable-omp and building LIS:
+
+```sh
+./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O3 -g -Wall -Wextra \
+  examples/fea_quickstart/bench_ilutp_levels.c src/liblis.la -lm -o examples/fea_quickstart/bench_ilutp_levels
+python3 examples/fea_quickstart/bench_ilutp_matrix.py /path/to/bcsstk14.mtx \
+  --bench examples/fea_quickstart/bench_ilutp_levels --out benchmark-results \
+  --threads 1 2 4 8 --md 2 --reps 3 --applies 50 \
+  --fill-limit 10000000 --memory-mib 4096 --timeout 40
+```
+
+All configurations use the same ordering (MD=1 or ND=2) and factor
+entry limit. Modes 1, 2 and 3 differ in refresh and apply scheduling
+only. Mode 3 first apply includes schedule construction; its warm
+apply metric excludes it, whereas complete sequence includes setup and
+reuse costs. A single benchmark process also includes a separate
+microbenchmark factorization, so process wall time and peak RSS are
+not interchangeable with sequence solve time. Peak RSS is measured
+using GNU time. The launcher imposes RLIMIT_AS and per-process-group
+timeout; neither is an exact physical memory limit. A result exceeding
+the fill cap, timing out, failing allocation or failing certification
+is logged as a failure. No median is produced for incomplete groups.
+
+The launcher randomizes configuration order with a fixed seed, records
+SHA256 of each input, exact git SHA, CPU information, compiler, affinity
+and parameters, and stores raw CSV, median/min/max summary and all logs.
+The GitHub workflow fea-ilutp-benchmark.yml runs the original public
+NIST Matrix Market stiffness matrices bcsstk14, bcsstk24 and bcsstk25
+on independent hosted runners, one runner per matrix. Compare modes
+only within a matrix; do not aggregate different runners into a single
+speedup. Check affinity and CPU count before interpreting 8-thread
+measurements (oversubscription may occur). ND may fall back to MD;
+the requested ordering is recorded, not proof of actual separator
+selection. No performance threshold or speedup claim is built into CI.
+
+Source metadata:
+- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc2/bcsstk14.html
+- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc3/bcsstk24.html
+- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc3/bcsstk25.html
+
+## Extended profile usage and typed solvers
+
+```sh
+examples/fea_quickstart/fea_bench --list
+examples/fea_quickstart/fea_bench A.mtx symmetric-indefinite
+examples/fea_quickstart/fea_bench A.mtx sequence-symbolic-adaptive
+examples/fea_quickstart/fea_bench A.mtx saddle-point-small 240
+```
+
+The optional fourth argument is a geometry map for the existing
+basis-based profiles or the positive count of contiguous primal
+equations for the two saddle-point profiles. No automatic split
+inference is performed. Unknown extra arguments are rejected.
+Symbolic profiles request ND (may fall back to MD), cap strict
+factor entries at 10 million, and require a structurally symmetric
+pattern, even if numerical values are nonsymmetric. The driver sorts
+owned CSR column/value pairs once before the first symbolic setup;
+Matrix Market coordinate order need not be sorted. It rejects duplicate
+columns and invalid indices/values rather than silently changing the
+operator, and the native ordering rejects a nonsymmetric pattern.
+The entry cap is not an RSS cap. The default sequence symbolic profile deliberately
+uses serial factor refresh/application pending workload-specific
+performance evidence; parallel modes remain separately benchmarkable.
+
+For multiple RHS and modal analysis, use the existing typed APIs
+rather than inventing scalar solver options:
+
+```sh
+./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
+  examples/fea_quickstart/fea_typed.c src/liblis.la -lm -o examples/fea_quickstart/fea_typed
+examples/fea_quickstart/fea_typed multi-rhs-spd K.mtx 4
+examples/fea_quickstart/fea_typed multi-rhs-general A.mtx 4
+examples/fea_quickstart/fea_typed modal-lowest K.mtx M.mtx 4
+```
+
+| Typed profile | API and restrictions |
+|---|---|
+| multi-rhs-spd | Block PCG with positive Jacobi inverse diagonal; 1–16 RHS; SPD |
+| multi-rhs-general | Block FGMRES, identity correction; 1–8 RHS; general nonsingular |
+| modal-lowest | Generalized LOBPCG, identity correction; 1–8 smallest algebraic modes; symmetric A, SPD B |
+
+Both multi-RHS profiles manufacture distinct RHS and certify each
+physical residual independently. Modal profile uses the native
+normwise certificate and reports action-relative residual separately
+(the latter is not a gate near zero modes). The eigenvalues are
+algebraic, not converted to frequencies; there is no claim to
+certify completeness of the requested spectrum. No indefinite mass
+matrix, complex harmonic system, interior eigenspectrum or outer
+buckling eigenanalysis is claimed by this profile. Native callbacks
+allow application-defined correction operators.
+
+## Selecting a profile by FE analysis
+
+This table is a generic starting-point guide informed by the
+[CalculiX CrunchiX 2.24 manual](https://www.dhondt.de/ccx_2.24.pdf),
+particularly analysis types (6.9), convergence (6.10), sparse matrix
+structure (10.6), linear/eigen solutions (10.7) and sensitivity (10.12).
+It does not require CalculiX and applies equally to other FE codes.
+The application must establish algebraic properties of its assembled
+operator; the analysis name alone is not a certificate.
+
+| Analysis or numerical situation | Candidate profile(s) | Condition / limitation |
+|---|---|---|
+| Linear elastic static, solids, shells, beams | spd-ssor, spd-amg, elasticity, balanced | Confirm SPD for CG; explicit compatible geometry for RBM |
+| Geometric/material nonlinear static | sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle | Fixed pattern in these demos; nonsymmetric tangent use general family |
+| Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty | Condensed operator is not automatically a KKT system; geometry-dependent composite optional |
+| Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
+| Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; explicit constant AMG basis |
+| Transient thermal, diffusion, implicit dynamics | sequence-amg, sequence-jacobi, sequence-symbolic | Application assembles effective tangent; fixed pattern only in demo |
+| Thermomechanical, coupled fields, flow/advection | general, general-low-memory, sequence-recycle, indefinite-robust | General nonsymmetric baseline, no automatic field split |
+| Modal vibration, free vibration | modal-lowest | Symmetric stiffness and SPD mass; zero/rigid modes may be returned |
+| Shift-invert, interior eigenvalues, buckling, implicit dynamics | symmetric-indefinite, indefinite-robust, sequence-symbolic | Linear inner solve on application-supplied effective/shifted matrix only; not outer eigensolver |
+| Real representation of harmonic or cyclic system | general, indefinite-robust | Real CSR only; complex native capabilities not exercised by these drivers |
+| Load cases and design sensitivity | multi-rhs-spd, multi-rhs-general, sequence-recycle | Same operator for block RHS; adjoint requires supplied transposed operator |
+| Memory-constrained solves | general-low-memory, general-fp32, ilutp-light | Relative memory-saving choices, not guaranteed RSS bounds |
+| Explicit time integration, local updates | No dedicated global solve profile | Often no global sparse solve is required |
+
+Changing active equations, constraints, or connectivity can invalidate
+sequence reuse; the application must use a compatible matrix update,
+reset sequence when numbering changes, or rebuild. Actual modal/buckling
+extraction, complex analysis, nonlinear control, assembly and physical
+field convergence remain application responsibilities. Profiles are
+examples and not certified production settings.
+
+### Full catalogue regression
+
+After building both drivers, run:
+
+```sh
+python3 examples/fea_quickstart/test_profiles.py
+```
+
+This tests all 23 scalar and three typed profile names advertised by
+the drivers, including six three-step sequences, physical residual
+and output contracts, a nonidentity SPD mass pencil with known
+eigenvalues, sorted and unsorted symbolic input, unsupported sparse
+patterns, and invalid input rejection. Tests run with one OpenMP
+thread, report independent failures, and are part of FEA quickstart CI.
+These manufactured fixtures validate example integration, not
+application-specific production settings or full FE analysis.
+
+
+## Optional native extensions (separate experimental library branches)
+
+The 26 profiles above remain the supported baseline of this quickstart.
+The optional `fea_next.c` driver demonstrates additional, separately
+developed native APIs; it is **not** a requirement for building LIS or
+running the baseline catalogue. The corresponding core changes are not
+included in this PR. Enable a feature only after its API is available in
+the LIS headers and linked library. With no flags the driver lists no
+experimental profiles and rejects all solve requests; there is no silent
+substitution or emulation.
+
+| Build flag | Optional command | Suitable application |
+|---|---|---|
+| FEA_NEXT_SPLIT | split-import | Application-owned split sparse arrays and repeated numeric import |
+| FEA_NEXT_STRUCTURAL | sequence-structural | Related systems with changing connectivity, same equation numbering |
+| FEA_NEXT_AFFINE | parametric-csr | Effective tangents, mass/damping combinations, shifted pencils |
+| FEA_NEXT_RUIZ | ruiz-general, ruiz-spd | Poorly scaled general or confirmed SPD operators |
+| FEA_NEXT_FALLBACK | fallback-native | Bounded in-process numerical escalation |
+| FEA_NEXT_GROUPED | vector-amg-grouped | Explicit DOF groups and multivector interpolation candidates |
+
+Example, when the corresponding affine API is available:
+
+```sh
+./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g \
+  -DFEA_NEXT_AFFINE examples/fea_quickstart/fea_next.c src/liblis.la -lm \
+  -o examples/fea_quickstart/fea_next
+examples/fea_quickstart/fea_next --list
+examples/fea_quickstart/fea_next parametric-csr 10000000 K.mtx M.mtx C.mtx 1 4 2 1 8 3
+```
+
+The other optional commands, compiled with the corresponding flag(s):
+
+```sh
+fea_next split-import
+fea_next sequence-structural 10000000 A0.mtx A1.mtx A2.mtx A3.mtx
+fea_next ruiz-general A.mtx
+fea_next ruiz-spd K.mtx
+fea_next fallback-native A.mtx 401 1
+fea_next vector-amg-grouped K.mtx groups-basis.txt
+```
+
+Use the actual binary path if it is not on PATH. The split example uses a
+small manufactured one-based lower-column topology, independent lower and
+upper coefficients, and three numerical updates. Structural reuse reads
+separate Matrix Market snapshots in caller-supplied order and requires
+unchanged physical equation numbering and dimensions; it uses a bounded
+stale Jacobi snapshot, not an unchanged union pattern. The affine example
+takes three distinct operands and successive coefficient triples. The
+first numeric argument in the structural/affine commands is a CSR entry
+cap, not an RSS cap. The driver uses a fresh or native Jacobi-refresh
+sequence solver as appropriate. The Ruiz SPD choice is an explicit caller
+assumption, never inferred from Matrix Market symmetry. Fallback arguments
+are the total iteration reservation and first-stage reservation. Native
+fallback does not replace the process-isolated launcher for hard time or
+virtual-memory budgets.
+
+The grouped AMG input format is whitespace-separated: header
+`n group_count mode_count`, then one zero-based group label and
+`mode_count` finite interpolation-candidate values for each equation, in
+matrix order. Labels are dense, with 1..16 rows per group; 2..8 modes are
+accepted by this example. Groups need not be contiguous. The application
+must provide meaningful candidates (e.g. translations/rotations for
+elasticity or field-wise constants for a suitable vector diffusion
+problem). The separately developed grouped AMG API uses variable-width block smoothing
+when the complete vector MFAMG extension is available. The example does not
+claim production-ready performance. It does not
+infer a mesh, constraints, or physical fields.
+
+All optional commands target non-MPI real-double int32 CSR and report a
+separate CSV schema with independent physical relative residual,
+manufactured forward error and elapsed time. The action column is
+profile-specific: split/affine 0 setup or 1 update; structural 0 rebuild,
+1 retain or 2 retry; Ruiz sweep count; fallback zero-based accepted stage;
+grouped AMG 0. Failed certificates give nonzero exit; a successful
+manufactured linear solve is not an FE equilibrium certificate.
+Timings include different setup/update work and are not directly
+comparable across profiles. No speedup or production readiness is claimed.
+
+### Optional API integration in CI
+
+The quickstart workflow independently detects advertised API declarations in the headers, compiles all available optional features and checks the exact profile set with `test_next.py`. A declared API that fails to compile or link is a hard failure. This runs on pull requests and pushes affecting the native extensions, including after they merge into develop. The no-feature build remains a separate regression. On a fully integrated branch, run `FEA_NEXT_REQUIRE_ALL=1 bash examples/fea_quickstart/test_next_features.sh` (add `-fopenmp` for an OpenMP build). The expected all-seven check fails if any extension is missing.
+
+The drivers retain their documented native stopping policies: base scalar profiles require native SUCCESS plus the physical certificate; optional Ruiz/fallback accept the native API's independent certificate even after numerical stopping statuses, while structural/grouped and other optional native solves check solver status. The application driver independently checks physical residual at 1e-8; forward error is reported and the manufactured regression imposes a separate 1e-6 threshold. Do not equate example-level certificates with native stopping criteria or production FE equilibrium.
+
+After the three core extensions merge (CSR operators, robust solves, then vector MFAMG), quickstart CI on `develop` requires all seven optional profiles. Standalone PR and feature-branch builds continue to test the independently detected subset; missing declarations on `develop` are then a hard failure.
+
+## Advanced analysis workflows (experimental)
+
+See [ADVANCED.md](ADVANCED.md) for the application-side profile registry,
+stateful solve sessions, time integration, nonlinear and contact fixtures,
+grouped/adaptive elasticity, block and recycled loads, and explicit
+memory/iteration policies. The 11 C workflows and one Python policy
+require the integrated native extensions (#295–297) and are tested
+separately from the existing 26 + 7 quickstart catalogue.
+
+### Contact snapshot qualification
+
+The optional `fea_contact` driver adds five explicit A/b profiles, described
+in [CONTACT.md](CONTACT.md). They bring P1 to 17 procedures; after P2 and arc-length are included,
+the complete catalogue has 59 named profiles/procedures. Symbolic LU is opt-in and limited by a caller-set fill cap;
+limited-fill failures do not imply failure of complete-fill symbolic LU.
+
+
+## Multiphysics workflows (experimental)
+
+See [MULTIPHYSICS.md](MULTIPHYSICS.md) for eight explicit field-split,
+Schur, harmonic, spectral and sensitivity procedures. The application-side
+driver requires the integrated native APIs and the shared P1 Q1 fixture.
+
+## Arc-length continuation (experimental)
+
+See [ARC_LENGTH.md](ARC_LENGTH.md) for spherical and plane pseudo-arclength
+continuation, exact-fold tests and guided truss arrays with approximate
+bordered Schur preconditioning. This independent application-side driver
+is a qualification example, not a production nonlinear FE solver.

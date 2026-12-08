@@ -1,0 +1,14 @@
+.TH lis_solver_set_sequence_policy 3f "Lis Library Functions"
+.SH NAME
+lis_solver_set_sequence_policy \- select the sequence preconditioner policy
+.SH SYNOPSIS
+\fBsubroutine lis_solver_set_sequence_policy\fR(solver, policy, ierr)
+.PP
+LIS_SOLVER solver; LIS_INTEGER policy, ierr.
+.SH DESCRIPTION
+Use LIS_SEQUENCE_POLICY_AUTO or LIS_SEQUENCE_POLICY_MANUAL. Adaptive MFAMG requires AUTO.
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)

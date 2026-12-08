@@ -6,6 +6,56 @@ endif
 SUBDIRS = include src $(MAYBE_TEST)
 
 EXTRA_DIST = doc/ilutp.md \
+             doc/parametric-csr.md \
+             doc/split-csr-import.md \
+             doc/native-fallback.md \
+             doc/ruiz-scaling.md \
+             doc/structural-reuse.md \
+             include/lis_matrix_split_view.h \
+             doc/vector-mfamg.md \
+             examples/fea_quickstart/ADVANCED.md \
+             examples/fea_quickstart/CONTACT.md \
+             examples/fea_quickstart/README.md \
+             examples/fea_quickstart/bench_ilutp_levels.c \
+             examples/fea_quickstart/bench_ilutp_matrix.py \
+             examples/fea_quickstart/benchmark_advanced.py \
+             examples/fea_quickstart/fea_advanced.c \
+             examples/fea_quickstart/fea_advanced_elasticity.h \
+             examples/fea_quickstart/fea_advanced_portfolio.h \
+             examples/fea_quickstart/fea_auto.py \
+             examples/fea_quickstart/fea_bench.c \
+             examples/fea_quickstart/fea_contact.c \
+             examples/fea_quickstart/fea_dof_scale.h \
+             examples/fea_quickstart/fea_next.c \
+             examples/fea_quickstart/fea_rbm.h \
+             examples/fea_quickstart/fea_typed.c \
+             examples/fea_quickstart/prepare_contact.py \
+             examples/fea_quickstart/test_advanced.py \
+             examples/fea_quickstart/test_auto.py \
+             examples/fea_quickstart/test_block_pcg.c \
+             examples/fea_quickstart/test_contact.py \
+             examples/fea_quickstart/test_ilutp_tri_levels.c \
+             examples/fea_quickstart/test_kkt_dense.c \
+             examples/fea_quickstart/test_memory_budget.py \
+             examples/fea_quickstart/test_next.py \
+             examples/fea_quickstart/test_next_features.sh \
+             examples/fea_quickstart/test_portfolio_guards.c \
+             examples/fea_quickstart/test_profiles.py \
+             examples/fea_quickstart/test_rbm.c \
+             examples/fea_quickstart/test_time_order.c \
+             examples/fea_vector_amg/README.md \
+             examples/fea_vector_amg/elasticity.c \
+             examples/fea_vector_amg/fea_q1.h \
+             examples/fea_quickstart/MULTIPHYSICS.md \
+             examples/fea_quickstart/fea_multiphysics.c \
+             examples/fea_quickstart/fea_multiphysics_blocks.h \
+             examples/fea_quickstart/fea_multiphysics_spectral.h \
+             examples/fea_quickstart/test_multiphysics.py \
+             examples/fea_quickstart/ARC_LENGTH.md \
+             examples/fea_quickstart/benchmark_arc_network.py \
+             examples/fea_quickstart/fea_arc_length.c \
+             examples/fea_quickstart/test_arc_length.py \
+             examples/fea_quickstart/test_arc_pc_guards.c \
              doc/ilutp_contact_ccx_v2_benchmarks.md \
              tools/run_native_ilutp_contact.py \
              tools/test_run_native_ilutp_contact.py \
@@ -271,6 +321,20 @@ EXTRA_DIST = doc/ilutp.md \
              doc/man/man3/lis_output_matrix.3f \
              doc/man/man3/lis_output_vector.3f \
              doc/man/man3/lis_solve.3f \
+             doc/man/man3/lis_gesolve_lobpcg.3f \
+             doc/man/man3/lis_gesolve_lobpcg.3 \
+             doc/man/man3/lis_gesolve_lobpcg_ex.3f \
+             doc/man/man3/lis_gesolve_lobpcg_ex.3 \
+             doc/man/man3/lis_gesolve_lobpcg_with_precon.3f \
+             doc/man/man3/lis_gesolve_lobpcg_ex_with_precon.3f \
+             doc/man/man3/lis_matrix_diagnose_singularity_v1.3 \
+             doc/man/man3/lis_matrix_diagnose_singularity_v1.3f \
+             doc/man/man3/lis_solve_block_cg.3 \
+             doc/man/man3/lis_solve_block_pcg_diag.3 \
+             doc/man/man3/lis_solve_block_cg.3f \
+             doc/man/man3/lis_solve_block_fgmres.3 \
+             doc/man/man3/lis_solve_block_fgmres.3f \
+             doc/man/man3/lis_solve_block_fgmres_with_precon.3f \
              doc/man/man3/lis_solve_kernel.3f \
              doc/man/man3/lis_solver_create.3f \
              doc/man/man3/lis_solver_destroy.3f \
@@ -283,6 +347,22 @@ EXTRA_DIST = doc/ilutp.md \
              doc/man/man3/lis_solver_get_solver.3f \
              doc/man/man3/lis_solver_get_solvername.3f \
              doc/man/man3/lis_solver_get_status.3f \
+             doc/man/man3/lis_solver_set_near_nullspace_balanced.3f \
+             doc/man/man3/lis_solver_set_sequence_mfamg_adaptive.3f \
+             doc/man/man3/lis_solver_set_near_nullspace.3f \
+             doc/man/man3/lis_solver_set_amg_coarse_basis.3f \
+             doc/man/man3/lis_solver_set_sequence_policy.3f \
+             doc/man/man3/lis_solver_set_sequence_precon_refresh_policy.3 \
+             doc/man/man3/lis_solver_set_sequence_precon_refresh_policy.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_refresh_policy.3 \
+             doc/man/man3/lis_solver_get_sequence_precon_refresh_policy.3f \
+             doc/man/man3/lis_solver_set_sequence_precon_max_age.3 \
+             doc/man/man3/lis_solver_set_sequence_precon_max_age.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_max_age.3 \
+             doc/man/man3/lis_solver_get_sequence_precon_max_age.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_age.3f \
+             doc/man/man3/lis_solve_sequence.3f \
+             doc/man/man3/lis_matrix_mark_values_changed.3f \
              doc/man/man3/lis_solver_get_time.3f \
              doc/man/man3/lis_solver_get_timeex.3f \
              doc/man/man3/lis_solver_set_option.3f \
@@ -609,6 +689,20 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_output_matrix.3f \
              doc/man/man3/lis_output_vector.3f \
              doc/man/man3/lis_solve.3f \
+             doc/man/man3/lis_gesolve_lobpcg.3f \
+             doc/man/man3/lis_gesolve_lobpcg.3 \
+             doc/man/man3/lis_gesolve_lobpcg_ex.3f \
+             doc/man/man3/lis_gesolve_lobpcg_ex.3 \
+             doc/man/man3/lis_gesolve_lobpcg_with_precon.3f \
+             doc/man/man3/lis_gesolve_lobpcg_ex_with_precon.3f \
+             doc/man/man3/lis_matrix_diagnose_singularity_v1.3 \
+             doc/man/man3/lis_matrix_diagnose_singularity_v1.3f \
+             doc/man/man3/lis_solve_block_cg.3 \
+             doc/man/man3/lis_solve_block_pcg_diag.3 \
+             doc/man/man3/lis_solve_block_cg.3f \
+             doc/man/man3/lis_solve_block_fgmres.3 \
+             doc/man/man3/lis_solve_block_fgmres.3f \
+             doc/man/man3/lis_solve_block_fgmres_with_precon.3f \
              doc/man/man3/lis_solve_kernel.3f \
              doc/man/man3/lis_solver_create.3f \
              doc/man/man3/lis_solver_destroy.3f \
@@ -621,6 +715,22 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_solver_get_solver.3f \
              doc/man/man3/lis_solver_get_solvername.3f \
              doc/man/man3/lis_solver_get_status.3f \
+             doc/man/man3/lis_solver_set_near_nullspace_balanced.3f \
+             doc/man/man3/lis_solver_set_sequence_mfamg_adaptive.3f \
+             doc/man/man3/lis_solver_set_near_nullspace.3f \
+             doc/man/man3/lis_solver_set_amg_coarse_basis.3f \
+             doc/man/man3/lis_solver_set_sequence_policy.3f \
+             doc/man/man3/lis_solver_set_sequence_precon_refresh_policy.3 \
+             doc/man/man3/lis_solver_set_sequence_precon_refresh_policy.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_refresh_policy.3 \
+             doc/man/man3/lis_solver_get_sequence_precon_refresh_policy.3f \
+             doc/man/man3/lis_solver_set_sequence_precon_max_age.3 \
+             doc/man/man3/lis_solver_set_sequence_precon_max_age.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_max_age.3 \
+             doc/man/man3/lis_solver_get_sequence_precon_max_age.3f \
+             doc/man/man3/lis_solver_get_sequence_precon_age.3f \
+             doc/man/man3/lis_solve_sequence.3f \
+             doc/man/man3/lis_matrix_mark_values_changed.3f \
              doc/man/man3/lis_solver_get_time.3f \
              doc/man/man3/lis_solver_get_timeex.3f \
              doc/man/man3/lis_solver_set_option.3f \
@@ -654,4 +764,6 @@ ACLOCAL_AMFLAGS = -I m4
 AUTOMAKE_OPTIONS = dist-zip
 
 EXTRA_DIST += tools/differential_schur_stdlib.py \
-              doc/ilutp-symbolic.md test/testilutp_symbolic.c
+              doc/ilutp-symbolic.md test/testilutp_symbolic.c \
+              test/testilutp_level_alloc.c test/testilutp_direct_fp32.c \
+              test/test_native_nd.c test/test_native_nd_solver.c test/test_native_nd_alloc.c test/test_nd_unsplit.c test/test_native_nd_quality.c test/test_native_nd_guard_alloc.c

@@ -43,7 +43,7 @@
 \vspace*{4cm}
 \begin{flushleft}
 {\Large Lis ユーザガイド}\\
-バージョン 2.1.26
+バージョン 2.1.27
 \end{flushleft}
 
 \vspace*{2cm}
@@ -2615,6 +2615,61 @@ MPI環境においては、現時点ではCSR行列が必須である。また�
 オプション \verb=-mfamg_block_size= は、局所平滑化のブロックサイズを制御する。デフォルト値の 1 は、従来の重み付きヤコビ平滑化を維持する。2 から 16 までの値は、連続するローカルな未知数を用いたブロックヤコビ法を有効にする。ブロックがプロセス境界をまたぐことはなく、最後のローカルブロックに含まれる未知数の数は、要求されたブロックサイズよりも少なくなることがある。
 利用可能な各対角ブロックに対しては、ピボッティングを伴う行列分解が行われる。ブロックが数値的に特異である場合、そのスカラ対角成分が利用可能であれば、MFAMGはそのブロックに対して重み付きヤコビ補正へと切り替える。
 既存のMFAMG数値更新パスが階層構造を再利用する場合、分解されたブロックの行列は更新された行列の値に基づいて再計算される。
+
+\subsubsection{組み込み前処理の拡張オプション}
+以下のオプトイン拡張機能は，CおよびFortranのインタフェースから利用可能である．既存の既定の前処理の挙動に変更はない．初期実装の対応構成は，各機能固有の制限事項に従う実数倍精度・非MPIのCSR形式である．
+\paragraph{混合精度ILUTP} \verb|-p ilut -ilutp 2| を指定すると，倍精度（IEEE binary64）での行列分解・逆対角成分・演算を維持したまま，狭義三角部分であるLおよびUの係数を単精度（IEEE binary32）で格納する．既存の値である 0（無効）および 1（倍精度）に変更はない．このモードではOpenMPのスレッド数を1とする必要があり，シンボリック再行列分解，RAS，ADDS，およびFP16格納とは併用できない．半減するのは係数のデータサイズであり，総メモリ量やピークメモリ使用量が半減するわけではない．
+\paragraph{KKT Schur前処理}
+主変数と拘束条件の未知数が連続して配置された鞍点行列に対しては，GMRES，FGMRES，GCRO-DR，またはFGCRO-DRとともに \verb|-p kkt -kkt_primal NP -scale none| を使用する．オプション \verb|-kkt_triangular 0|（既定値）は正定値ブロック対角近似を選択し，1 は下三角近似を選択する．分割数 \(NP\) は \(0<NP<n\) を満たす必要がある．
+\(A=\left(\begin{array}{cc}K&G^T\\G&-C\end{array}\right)\) とすると，この近似は \(D=\mathrm{diag}(K)\) および \(S=\mathrm{diag}(C+GD^{-1}G^T)\) を用いるため，正かつ有限の \(D\) と \(S\) が必要となる．なお，作用素全体の対称性やランクを保証するものではない．
+\paragraph{適応的MFAMGシーケンス再利用}
+アプリケーション側で粗格子基底を明示的に設定し，シーケンスポリシーをAUTOにしたうえで，階層の最大経過回数（age）と反復予算（iteration budget）に正の値を設定する．古くなった階層は，最大経過回数に達した際，または満足のいく収束が得られなかった求解の後に再構築され，リカバリ求解は最大1回まで実行される．ここでの反復予算は厳密な反復上限ではなく，再構築のトリガーとして機能する．最終的な収束判定には，カーネルの収束正規化には依存せず，右辺ベクトルノルムに対する物理残差の相対値（ゼロ右辺の場合は絶対値）が用いられる．適応的ポリシーを無効にするには \verb|(0,0)| を指定する．このモードは，FGMRESおよびスケーリングなしのCSRを用いた単体のMFAMGを必要とする．
+\paragraph{対称化近傍零空間補正（Balanced near-nullspace correction）}
+実対称正定値行列，正のヤコビ逆行列，およびフルランクの基底 \(Z\) に対して，近傍零空間基底を設定し，対称化補正を有効にする．\(Q=Z(Z^TAZ)^{-1}Z^T\) とすると，補正は \((I-QA)M^{-1}(I-AQ)+Q\) となる．内部では正規化されたモード，コレスキー分解による粗格子求解，および作用素スケールに応じた丸め誤差の下限値が使用される．CGまたはFGMRES，ヤコビ前処理，およびスケーリングなしのCSRとともに使用する．行列が対称正定値であることは呼び出し側の責任とする．設定を無効にすると，既存の片側補正に戻る．
+\paragraph{Fortranインタフェース}
+生成されるヘッダ \verb|lisf.h| には，\verb|LIS_PRECON_TYPE_KKT| (14) および \verb|LIS_PRECON_TYPE_USERDEF| (15) に加え，AUTOおよびMANUALのシーケンスポリシー定数が定義されている．Fortranでは既存の整数型ハンドルを使用し，各サブルーチンの引数にエラーコード出力用の \verb|ierr| が追加される．たとえば，以下の固定形式Fortran用の呼び出しは対称化補正を設定する（\verb|modes| は初期化済みのベクトルハンドルの配列である）：
+\begin{verbatim}
+      call lis_solver_set_option('-i cg -p jacobi -scale none',
+     &     solver,ierr)
+      call lis_solver_set_near_nullspace(solver,nmodes,modes,ierr)
+      call lis_solver_set_near_nullspace_balanced(
+     &     solver,LIS_TRUE,ierr)
+      call lis_solve(A,b,x,solver,ierr)
+\end{verbatim}
+別のMFAMGソルバに対しては，次のように使用する：
+\begin{verbatim}
+      call lis_solver_set_option('-i fgmres -p mfamg -scale none',
+     &     solver,ierr)
+      call lis_solver_set_amg_coarse_basis(solver,nmodes,modes,ierr)
+      call lis_solver_set_sequence_policy(
+     &     solver,LIS_SEQUENCE_POLICY_AUTO,ierr)
+      call lis_solver_set_sequence_mfamg_adaptive(
+     &     solver,2,40,ierr)
+      call lis_matrix_mark_values_changed(A,ierr)
+      call lis_solve_sequence(A,b,x,solver,ierr)
+      call lis_solver_get_sequence_precon_age(solver,age,ierr)
+\end{verbatim}
+上記の例では簡潔さのためエラーチェックを省略している．実際のアプリケーションでは，すべてのリターンコードと最終的な反復ステータスを確認すること．基底設定ルーチンは入力ベクトルを内部にコピーし，モード数にゼロを指定すると基底をクリアする．次のシーケンス求解を実行する前に，行列の数値が変更されたことを明示的に通知する必要がある．
+
+\paragraph{互換性}
+公開されているC言語のソルバおよび前処理構造体のサイズが拡張される．Lis本体と依存アプリケーションをともに再ビルドすること．最初のUSERDEF前処理識別子は14から15に変更されるため，数値のハードコードではなくシンボリック定数および登録関数を使用すること．新たな外部依存ライブラリは追加されない．詳細な制限事項については，各機能のドキュメントである \verb|doc/ilutp-fp32.md|，\verb|doc/kkt-schur.md|，\verb|doc/mfamg-adaptive-sequence.md|，および \verb|doc/balanced-near-nullspace.md| を参照すること．
+\subsubsection{ネイティブブロッククリロフソルバ}
+型付きのブロックCG法およびリスタート付き柔軟ブロックGMRES法のインタフェースは，非MPIビルドにおけるアセンブル済み・スケーリングなし・非分割の実数倍精度CSR作用素を共通として，複数右辺ベクトルを持つ連立一次方程式を解く．ブロックCG法は対称正定値作用素を必要とし，最大16個の右辺をサポートする．柔軟ブロックGMRES法は非対称作用素および最大8個の右辺をサポートし，リスタート数はブロック幅から64の間で指定する．すべての入力解ベクトルはあらかじめ初期化されている必要があり，解ベクトルの格納領域はいずれの右辺ベクトルや他の解ベクトルとも重複してはならない．
+各ネイティブAPIは，右辺ベクトルノルムに対する物理残差の相対値（ゼロ右辺の場合は絶対値）を独立して検証する．最終的な反復ステータスは，ソルバオブジェクトを介さず戻り値として直接返される．反復予算にゼロを指定した場合は，初期解の残差検証のみを行う．
+Fortranでは，ベクトルハンドルの配列，\verb|LIS_INTEGER| 型のカウント変数，および \verb|LIS_REAL| 型の許容誤差と残差配列を使用する．生成されるヘッダ \verb|lisf.h| を用いた固定形式Fortran用の呼び出し例は以下の通りである：
+\begin{verbatim}
+      call lis_solve_block_cg(A,nrhs,b,x,maxiter,tol,
+     &     block_steps,scalar_steps,residuals,ierr)
+      call lis_solve_block_fgmres(A,nrhs,b,x,maxdirs,
+     &     restart,tol,directions,batches,residuals,ierr)
+\end{verbatim}
+これらは代替ソルバであり，各呼び出しの後にリターンコードを確認すること．スカラ反復数および残差の配列は，右辺ベクトルごとに1つの要素を持つ．通常のFortran用FGMRESエントリポイントでは恒等前処理が使用される．柔軟な前処理コールバックを使用するには，外部サブルーチンを宣言したうえで次を呼び出す：
+\begin{verbatim}
+      call lis_solve_block_fgmres_with_precon(
+     &     A,nrhs,b,x,maxdirs,restart,tol,precon,user_data,
+     &     directions,batches,residuals,ierr)
+\end{verbatim}
+コールバックには，0始まりの探索方向インデックス，借用されたベクトルハンドル \verb|v| と \verb|z|，呼び出し側が所有する整数配列 \verb|user_data|，およびエラー出力用の \verb|ierr| が渡される．コールバックは \verb|v| を変更したり借用ハンドルを破棄・保持したりすることなく，修正ベクトルを \verb|z| に書き込み，エラーコードを設定しなければならない．完全な引数シグネチャ，反復予算，および互換性に関する制限事項については，ブロックソルバのCおよびFortranマニュアルページを参照すること．
 
 \subsubsection{ネイティブ FEAST 固有値ソルバ}
 ネイティブ FEAST 固有値ソルバは、\verb|-feast_emin| および \verb|-feast_emax| で指定された実数区間の内部にある固有対を計算する。区間の両端の境界値はどちらも必須であり、\verb|-feast_emin < -feast_emax| を満たす必要がある。部分空間の次元は \verb|-ss| で選択する。周回積分には、\verb|-feast_points| で指定された数値積分点と、\verb|-feast_ratio| で指定された正の楕円アスペクト比が使用される。

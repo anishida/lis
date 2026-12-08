@@ -2670,6 +2670,201 @@ check_scaled_multimode(void)
 }
 
 
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+/* Two floating chains, weakly coupled and shifted by 1e-8.
+ * Their mixed constant modes have small positive energy relative to A.
+ * A coarse-relative symmetry test is inappropriate after cancellation. */
+static int check_balanced_low_energy(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR z[2]={NULL,NULL},az=NULL,x=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT i,j,k,err=0;
+    double left,right,diag;
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,TEST_N))goto done;
+    for(i=0;i<TEST_N;i++)
+    {
+        left=i==0?0.0:(i==TEST_N/2?1e-8:1.0);
+        right=i==TEST_N-1?0.0:(i==TEST_N/2-1?1e-8:1.0);
+        diag=1e-8+left+right;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,diag,A))goto done;
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-left,A))goto done;
+        if(i+1<TEST_N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-right,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&z[0]) || lis_vector_duplicate(A,&z[1]) ||
+       lis_vector_duplicate(A,&az) || lis_vector_duplicate(A,&x) ||
+       lis_solver_create(&solver))goto done;
+    for(i=0;i<TEST_N;i++)
+    {
+        z[0]->value[i]=i<TEST_N/2?1.0:0.3;
+        z[1]->value[i]=i<TEST_N/2?0.17:1.0;
+    }
+    if(lis_solver_set_option("-i cg -p jacobi -scale none",solver) ||
+       lis_solver_set_near_nullspace(solver,2,z) ||
+       lis_solver_set_near_nullspace_balanced(solver,LIS_TRUE) ||
+       lis_solver_set_matrix(A,solver))goto done;
+    err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
+    solver->precon=pc;
+    err=lis_solver_near_nullspace_coarse_setup(solver,A,LIS_SCALE_NONE);
+    if(err)goto done;
+    for(j=0;j<2;j++)
+    {
+        if(lis_matvec(A,z[j],az) || lis_psolve(solver,az,x))goto done;
+        for(i=0;i<TEST_N;i++)
+            if(!isfinite((double)x->value[i]) ||
+               fabs(x->value[i]-z[j]->value[i])>1e-6)goto done;
+    }
+    /* A one-sided perturbation is much larger than operator roundoff. */
+    i=TEST_N/2-1;
+    for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        if(A->index[k]==i+1)break;
+    if(k==A->ptr[i+1])goto done;
+    A->value[k]+=1e-6;
+    if(lis_matrix_mark_values_changed(A) ||
+       lis_solver_near_nullspace_coarse_setup(solver,A,LIS_SCALE_NONE)!=LIS_BREAKDOWN ||
+       solver->near_nullspace_coarse)goto done;
+    puts("NATIVE_BALANCED low-energy modes and coarse skew rejection PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_BALANCED low-energy FAIL err=%d\n",(int)err);
+    if(pc){if(solver)solver->precon=NULL;lis_precon_destroy(pc);}
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    if(az)lis_vector_destroy(az);
+    if(z[1])lis_vector_destroy(z[1]);
+    if(z[0])lis_vector_destroy(z[0]);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+
+static int check_balanced_multimode(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR z[2]={NULL,NULL},az=NULL,b=NULL,c=NULL,x=NULL,y=NULL,w=NULL;
+    LIS_VECTOR dependent[2];
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT i,j,k,step,status,err=0;
+    LIS_SCALAR lhs,rhs,energy;
+    LIS_REAL rel;
+    int failed=1;
+    const char *profile="-i cg -p jacobi -scale none -tol 1e-12 -maxiter 100 -print none";
+
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,TEST_N))goto done;
+    for(i=0;i<TEST_N;i++)
+    {
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,2.1+0.01*i,A))goto done;
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,A))goto done;
+        if(i+1<TEST_N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-1.0,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&z[0]) || lis_vector_duplicate(A,&z[1]) ||
+       lis_vector_duplicate(A,&az) || lis_vector_duplicate(A,&b) ||
+       lis_vector_duplicate(A,&c) || lis_vector_duplicate(A,&x) ||
+       lis_vector_duplicate(A,&y) || lis_vector_duplicate(A,&w) ||
+       lis_solver_create(&solver))goto done;
+    for(i=0;i<TEST_N;i++)
+    {
+        z[0]->value[i]=1;
+        z[1]->value[i]=1+0.05*i;
+        b->value[i]=sin(0.13*i+0.2);
+        c->value[i]=cos(0.17*i);
+    }
+    if(lis_solver_set_option((char*)profile,solver) ||
+       lis_solver_set_near_nullspace(solver,2,z) ||
+       lis_solver_set_near_nullspace_balanced(solver,LIS_TRUE) ||
+       lis_solver_set_near_nullspace_balanced(solver,2)!=LIS_ERR_ILL_ARG ||
+       lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO))goto done;
+    for(step=0;step<2;step++)
+    {
+        if(lis_solver_set_matrix(A,solver))goto done;
+        err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
+        solver->precon=pc;
+        if(lis_solver_near_nullspace_coarse_setup(solver,A,LIS_SCALE_NONE))goto done;
+        /* Both coarse modes must be exact for the balanced operator. */
+        for(j=0;j<2;j++)
+        {
+            if(lis_matvec(A,z[j],az) || lis_psolve(solver,az,x))goto done;
+            for(i=0;i<TEST_N;i++)
+                if(!isfinite((double)x->value[i]) ||
+                   fabs(x->value[i]-z[j]->value[i])>2e-10)goto done;
+        }
+        if(lis_psolve(solver,b,x) || lis_psolve(solver,c,y) ||
+           lis_vector_dot(b,y,&lhs) || lis_vector_dot(c,x,&rhs) ||
+           lis_vector_dot(b,x,&energy) ||
+           !isfinite((double)lhs) || !isfinite((double)rhs) ||
+           fabs(lhs-rhs)>1e-11*(1+fabs(lhs)) || !(energy>0))goto done;
+        if(lis_psolveh(solver,b,y))goto done;
+        for(i=0;i<TEST_N;i++)
+            if(fabs(x->value[i]-y->value[i])>1e-12)goto done;
+        if(lis_vector_copy(b,y) || lis_psolve(solver,y,y))goto done;
+        for(i=0;i<TEST_N;i++)
+            if(fabs(x->value[i]-y->value[i])>1e-12)goto done;
+        if(step==0)
+        {
+            /* The old AZ/E cannot be used after changing the matrix. */
+            for(i=0;i<TEST_N;i++)
+                for(k=A->ptr[i];k<A->ptr[i+1];k++)
+                    if(A->index[k]==i)A->value[k]+=0.2;
+            if(lis_matrix_mark_values_changed(A) ||
+               lis_psolve(solver,b,y)!=LIS_ERR_ILL_ARG)goto done;
+        }
+        solver->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+    }
+    /* Full CG and FGMRES solves use the native dispatcher. */
+    for(step=0;step<2;step++)
+    {
+        if(lis_solver_set_option(step?"-i fgmres":"-i cg",solver) ||
+           lis_vector_set_all(0,x) || lis_solve_sequence(A,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS)goto done;
+        rel=true_residual(A,b,x,w);
+        if(!isfinite((double)rel) || rel>1e-10)goto done;
+        printf("NATIVE_BALANCED solver=%s residual=%.3e PASS\n",
+               step?"FGMRES":"CG",(double)rel);
+    }
+    /* Dependent modes are rejected by relative Cholesky pivot test. */
+    dependent[0]=z[0];dependent[1]=z[0];
+    if(lis_solver_set_near_nullspace(solver,2,dependent) ||
+       lis_solver_set_matrix(A,solver))goto done;
+    err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
+    solver->precon=pc;
+    if(lis_solver_near_nullspace_coarse_setup(solver,A,LIS_SCALE_NONE)!=LIS_BREAKDOWN ||
+       solver->near_nullspace_coarse)goto done;
+    solver->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+    if(lis_solver_set_near_nullspace(solver,2,z) ||
+       lis_solver_set_near_nullspace_balanced(solver,LIS_FALSE) ||
+       lis_solver_set_option("-i fgmres",solver) ||
+       lis_vector_set_all(0,x) || lis_solve_sequence(A,b,x,solver) ||
+       lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+       !solver->near_nullspace_coarse || solver->near_nullspace_coarse->balanced)
+        goto done;
+    puts("NATIVE_BALANCED exact modes, symmetry, positivity, alias, stale guard, rank rejection and disable PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_BALANCED FAIL err=%d\n",(int)err);
+    if(pc){if(solver)solver->precon=NULL;lis_precon_destroy(pc);}
+    if(solver)lis_solver_destroy(solver);
+    if(w)lis_vector_destroy(w);
+    if(y)lis_vector_destroy(y);
+    if(x)lis_vector_destroy(x);
+    if(c)lis_vector_destroy(c);
+    if(b)lis_vector_destroy(b);
+    if(az)lis_vector_destroy(az);
+    if(z[1])lis_vector_destroy(z[1]);
+    if(z[0])lis_vector_destroy(z[0]);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+#endif
+
 int
 main(
     int argc,
@@ -2706,6 +2901,10 @@ main(
 
     failed |=
         check_scaled_multimode();
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    failed |= check_balanced_multimode();
+    failed |= check_balanced_low_energy();
+#endif
 
     if(failed)
     {

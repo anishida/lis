@@ -1,0 +1,19 @@
+.TH lis_solver_get_sequence_precon_refresh_policy 3f "Lis Library Functions"
+.SH NAME
+lis_solver_get_sequence_precon_refresh_policy \- get sequence preconditioner refresh policy
+.SH SYNOPSIS
+\fBsubroutine lis_solver_get_sequence_precon_refresh_policy\fR(solver, policy, ierr)
+.PP
+LIS_SOLVER solver; LIS_INTEGER policy, ierr.
+.SH DESCRIPTION
+Returns the configured refresh policy.
+.PP
+The default policy is SAFE (0). See
+.BR lis_solver_set_sequence_precon_refresh_policy (3)
+for policy values and solve-time restrictions.
+.SH OUTPUT
+ierr is the Lis return code. Zero indicates success.
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solve_sequence (3f),
+.BR lis_solver_get_sequence_precon_age (3f)

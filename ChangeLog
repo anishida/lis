@@ -1,3 +1,16 @@
+Version 2.1.27 (December 8, 2026)
+
+  - Fixed an uninitialized memory read in lis_text2args() and dangling output pointers on failed preconditioner creation (thanks to Rafal Brzegowy).
+  - Added opt-in FP32 storage for ILUTP triangular factors while retaining FP64 arithmetic and inverse diagonals (thanks to Rafal Brzegowy).
+  - Added native block Krylov solvers (lis_solve_block_cg, lis_solve_block_fgmres) with Fortran bindings and DOF-class diagonal scaling (thanks to Rafal Brzegowy).
+  - Added a generalized LOBPCG eigensolver (lis_gesolve_lobpcg) and sparse matrix singularity diagnostics (lis_matrix_diagnose_singularity_v1) with Fortran bindings (thanks to Rafal Brzegowy).
+  - Added native KKT Schur preconditioners (ID 14 and -kkt_triangular 2) for saddle-point systems and balanced near-nullspace deflation (thanks to Rafal Brzegowy).
+  - Added native CSR structural union, split-triangular CSR import, and persistent affine CSR operators for evolving sparsity patterns (thanks to Rafal Brzegowy).
+  - Added adaptive preconditioner reuse policies, structural preconditioner reuse, Ruiz equilibration, and bounded native solver fallback with Fortran bindings (thanks to Rafal Brzegowy).
+  - Added cached OpenMP dependency-level scheduling for parallel numerical refresh and forward triangular substitution in symbolic ILUTP (-ilutp_reuse 2, 3, 4) (thanks to Rafal Brzegowy).
+  - Added opt-in native Nested Dissection ordering (-ilutp_md 2) and experimental group-aware multivector MFAMG with variable-width block Jacobi smoothing (thanks to Rafal Brzegowy).
+  - Added finite element quickstart profiles, benchmarks, and reference workflow examples covering contact, multiphysics, spectral analysis, and arc-length continuation (thanks to Rafal Brzegowy).
+
 Version 2.1.26 (November 29, 2026)
 
   - Added opt-in symbolic full-LU factorization, minimum-degree ordering, and fixed-pattern numeric reuse (-ilutp_symbolic, -ilutp_md, -ilutp_reuse) (thanks to Rafal Brzegowy).
@@ -8,7 +21,7 @@ Version 2.1.26 (November 29, 2026)
   - Fixed BiCGSTAB(l) solution reconstruction with nonzero initial guesses and rejected zero eigenvectors during eigenpair residual certification (thanks to Rafal Brzegowy).
   - Corrected transformed Block GLI convergence checks and preconditioner ownership cleanup, and hardened cached CSR refresh and ILUC/ILUT entry selection (thanks to Rafal Brzegowy).
   - Improved solver configuration consistency, installed-header macro protection, ABI v3 checks, and serial USER contract regression coverage (thanks to Rafal Brzegowy).
-
+  - Fixed a bug where the ILUT preconditioner retained the smallest entries when dropping entries exceeding lfil (thanks to Dmitri Naumov).
 
 Version 2.1.25 (November 25, 2026)
 

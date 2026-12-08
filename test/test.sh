@@ -35,6 +35,13 @@ $MPIRUN $srcdir/etest1 $srcdir/testmat.mtx /dev/null /dev/null
 if test "$enable_fortran" = "yes" || test "$enable_f90" = "yes"; then
   echo 'checking Fortran interface...'
   $MPIRUN $srcdir/test4f
+  if test "$enable_fortran" = "yes" &&
+     test "$enable_mpi" != "yes" &&
+     test "$enable_complex" != "yes" &&
+     test "$enable_longdouble" != "yes"; then
+    echo 'checking native Fortran preconditioning interfaces...'
+    "$srcdir/test7f" || exit $?
+  fi
   echo ' '
 fi
 

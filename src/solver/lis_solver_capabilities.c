@@ -44,6 +44,12 @@ lis_solver_get_effective_preconditioner(
         return LIS_ERR_NOT_IMPLEMENTED;
     }
 
+    if(inner==LIS_PRECON_TYPE_KKT)
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"KKT Schur is not supported inside Hybrid");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+
     /* Hybrid has no independent composite option scope. Match its
      * constructor rather than advertising an unusable leaf. */
     if(inner==LIS_PRECON_TYPE_MFAMG_ILUTP)
@@ -148,7 +154,23 @@ lis_solver_check_nullspace_configuration(
             flags |= LIS_NULLSPACE_CONFIG_EXACT_PRECISION;
     }
 
-    if(solver->near_nullspace_dim>0 ||
+    if(solver->near_nullspace_balanced)
+    {
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+        flags |= LIS_NULLSPACE_CONFIG_NEAR_COMBINATION;
+#else
+        if(sizeof(LIS_SCALAR)!=8 || solver->near_nullspace_dim<=0 ||
+           solver->nullspace_dim || solver->left_nullspace_dim ||
+           (nsolver!=LIS_SOLVER_CG && nsolver!=LIS_SOLVER_FGMRES) ||
+           precon_type!=LIS_PRECON_TYPE_JACOBI || scale!=LIS_SCALE_NONE ||
+           solver->options[LIS_OPTIONS_ADDS] ||
+           solver->precon_half_mode!=LIS_PRECON_HALF_OFF)
+            flags |= LIS_NULLSPACE_CONFIG_NEAR_COMBINATION;
+#endif
+        if(precision!=LIS_PRECISION_DOUBLE)
+            flags |= LIS_NULLSPACE_CONFIG_NEAR_PRECISION;
+    }
+    else if(solver->near_nullspace_dim>0 ||
        (solver->amg_coarse_basis_dim>0 &&
         (precon_type==LIS_PRECON_TYPE_MFAMG ||
          precon_type==LIS_PRECON_TYPE_MFAMG_ILUTP ||

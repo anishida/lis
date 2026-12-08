@@ -1,0 +1,14 @@
+.TH lis_solver_set_amg_coarse_basis 3f "Lis Library Functions"
+.SH NAME
+lis_solver_set_amg_coarse_basis \- set the solver-owned explicit AMG interpolation basis
+.SH SYNOPSIS
+\fBsubroutine lis_solver_set_amg_coarse_basis\fR(solver, nvec, vectors, ierr)
+.PP
+LIS_SOLVER solver; LIS_INTEGER nvec, ierr; LIS_VECTOR vectors(nvec).
+.SH DESCRIPTION
+Copies compatible initialized vectors to solver-owned storage. Count zero clears the explicit basis. The basis is independent of mathematical near-nullspace deflation. Changes may invalidate reusable state; retire caller-owned preconditioners first.
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)

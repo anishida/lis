@@ -200,6 +200,22 @@ The drop criterion
 .IP "-ilut_rate [5.0]"
 The ration of maximum fill-in
 .RE
+.IP "-ilutp {0|1|2}"
+Select ILUTP factor storage with -p ilut: 0 disables ILUTP,
+1 retains FP64 factors and 2 stores strictly triangular L/U
+coefficients in FP32 with FP64 arithmetic. Mode 2 requires
+real-double non-MPI CSR and one active OpenMP thread.
+.IP "-p {\fIkkt\fR|14}"
+Native diagonal or lower triangular KKT Schur preconditioner for real-double
+serial unscaled CSR saddle-point systems and GMRES-family solvers.
+.RS
+.IP "-kkt_primal NP"
+Required number of contiguous primal unknowns (0 < NP < n).
+.IP "-kkt_triangular {0|1|2} [0]"
+0 applies the positive block diagonal approximation; 1 applies the
+inverse lower triangular KKT approximation. 2 uses SGS primal and dense
+Schur factorization for at most 64 multiplier equations.
+.RE
 .IP "-adds \fItrue\fR"
 Additive Schwarz
 .RS 

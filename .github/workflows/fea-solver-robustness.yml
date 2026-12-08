@@ -1,0 +1,94 @@
+name: FEA robust native solve workflows
+on:
+  push:
+    paths:
+      - 'include/lis.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'test/testsequence.c'
+      - 'test/testmatrixgeneration.c'
+      - 'Makefile.am'
+      - 'Makefile.in'
+      - 'test/Makefile.am'
+      - 'test/Makefile.in'
+      - 'doc/native-fallback.md'
+      - 'doc/ruiz-scaling.md'
+      - 'doc/structural-reuse.md'
+      - '.github/workflows/fea-solver-robustness.yml'
+  pull_request:
+    paths:
+      - 'include/lis.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'test/testsequence.c'
+      - 'test/testmatrixgeneration.c'
+      - 'Makefile.am'
+      - 'Makefile.in'
+      - 'test/Makefile.am'
+      - 'test/Makefile.in'
+      - 'doc/native-fallback.md'
+      - 'doc/ruiz-scaling.md'
+      - 'doc/structural-reuse.md'
+      - '.github/workflows/fea-solver-robustness.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+      CFLAGS: ${{ matrix.cflags }}
+      LDFLAGS: ${{ matrix.ldflags }}
+      FLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure and build
+        run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg $FLAGS
+          make -j2
+      - name: Structural reuse, Ruiz and fallback regressions
+        run: |
+          set -o pipefail
+          test/testsequence | tee sequence.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' sequence.log
+          grep -q '^STRUCTURAL_REUSE_GUARDS .*PASS$' sequence.log
+          test/testmatrixgeneration | tee matrix.log
+          grep -q '^RUIZ_SCALING .*PASS$' matrix.log
+          grep -q '^RUIZ_EDGE .*PASS$' matrix.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
+          grep -q '^FALLBACK_GUARDS .*PASS$' matrix.log
+          test/testmatrixoperatorlifecycle
+          test/testmatrixmaterialize
+      - name: Robust solve APIs with four OpenMP threads
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          set -o pipefail
+          test/testsequence | tee sequence-omp4.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' sequence-omp4.log
+          grep -q '^STRUCTURAL_REUSE_GUARDS .*PASS$' sequence-omp4.log
+          test/testmatrixgeneration | tee matrix-omp4.log
+          grep -q '^RUIZ_SCALING .*PASS$' matrix-omp4.log
+          grep -q '^RUIZ_EDGE .*PASS$' matrix-omp4.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+          grep -q '^FALLBACK_GUARDS .*PASS$' matrix-omp4.log

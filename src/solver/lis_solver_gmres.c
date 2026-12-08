@@ -40,6 +40,8 @@
 #include <string.h>
 #include <stdarg.h>
 #include <math.h>
+#include <float.h>
+#include <stdint.h>
 #ifdef _OPENMP
 	#include <omp.h>
 #endif
@@ -2183,3 +2185,296 @@ LIS_INT lis_fgmres_quad(LIS_SOLVER solver)
 	return LIS_MAXITER;
 }
 #endif
+
+
+/* Variable-width block Arnoldi with a separate flexible search basis.
+ * Existing scalar GMRES and FGMRES remain unchanged. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+#define BFG_K LIS_BLOCK_FGMRES_MAX_RHS
+#define BFG_M LIS_BLOCK_FGMRES_MAX_RESTART
+#define BFG_N (BFG_K+BFG_M)
+
+/* Scaled sum of squares preserves tiny nonzero residuals. */
+static LIS_INT lis_bfg_norm2(LIS_VECTOR v,LIS_REAL *norm)
+{
+    LIS_INT i;
+    double scale=0.0,ssq=1.0,a,q;
+    for(i=0;i<v->n;i++)
+    {
+        a=fabs(v->value[i]);
+        if(!isfinite(a))return LIS_BREAKDOWN;
+        if(a==0)continue;
+        if(a>scale){q=scale/a;ssq=1.0+ssq*q*q;scale=a;}
+        else{q=a/scale;ssq+=q*q;}
+    }
+    *norm=scale*sqrt(ssq);
+    return isfinite((double)*norm)?LIS_SUCCESS:LIS_BREAKDOWN;
+}
+
+
+/* Two-pass MGS. A dependent column contributes its projected
+ * coefficients but does not append another orthonormal direction. */
+static LIS_INT lis_bfg_orthogonalize(LIS_VECTOR w,LIS_VECTOR v[],
+    LIS_INT *nv,LIS_INT capacity,LIS_SCALAR *coeff)
+{
+    LIS_INT i,j,pass,err;
+    LIS_REAL before,after;
+    LIS_SCALAR dot;
+    memset(coeff,0,BFG_N*sizeof(*coeff));
+    err=lis_bfg_norm2(w,&before);if(err)return err;
+    if(!isfinite((double)before))return LIS_BREAKDOWN;
+    for(pass=0;pass<2;pass++)
+        for(i=0;i<*nv;i++)
+        {
+            err=lis_vector_dot(v[i],w,&dot);if(err)return err;
+            if(!isfinite((double)dot))return LIS_BREAKDOWN;
+            coeff[i]+=dot;
+            if(!isfinite((double)coeff[i]))return LIS_BREAKDOWN;
+            err=lis_vector_axpy(-dot,v[i],w);if(err)return err;
+        }
+    err=lis_bfg_norm2(w,&after);if(err)return err;
+    if(!isfinite((double)after))return LIS_BREAKDOWN;
+    if(after==0 || after<=before*(64.0*DBL_EPSILON))return LIS_SUCCESS;
+    if(*nv>=capacity || *nv>=BFG_N)return LIS_ERR_ILL_ARG;
+    coeff[*nv]=after;
+    for(j=0;j<w->n;j++)v[*nv]->value[j]=w->value[j]/after;
+    (*nv)++;
+    return LIS_SUCCESS;
+}
+
+/* Rank-revealing least squares by column-pivoted Givens QR.
+ * H and F are overwritten. Each RHS shares the same orthogonal
+ * transformations; free components of a rank-deficient solution
+ * are set to zero (a basic least-squares solution). */
+static LIS_INT lis_bfg_least_squares(LIS_INT rows,LIS_INT cols,LIS_INT k,
+    LIS_SCALAR h[BFG_N][BFG_M],LIS_SCALAR f[BFG_N][BFG_K],
+    LIS_SCALAR y[BFG_M][BFG_K],LIS_INT perm[BFG_M],LIS_INT *rank)
+{
+    LIS_INT i,j,l,p,t;
+    double best,norm,scale=0,a,b,c,s,u,w,threshold;
+    for(j=0;j<cols;j++)
+    {
+        perm[j]=j;
+        norm=0;
+        for(i=0;i<rows;i++)norm=hypot(norm,h[i][j]);
+        if(!isfinite(norm))return LIS_BREAKDOWN;
+        if(norm>scale)scale=norm;
+        for(l=0;l<k;l++)y[j][l]=0;
+    }
+    *rank=0;
+    if(scale==0)return LIS_SUCCESS;
+    threshold=64.0*DBL_EPSILON*(double)cols;
+    for(j=0;j<cols && j<rows;j++)
+    {
+        best=0;p=j;
+        for(l=j;l<cols;l++)
+        {
+            norm=0;
+            for(i=j;i<rows;i++)norm=hypot(norm,h[i][l]);
+            if(!isfinite(norm))return LIS_BREAKDOWN;
+            if(norm>best){best=norm;p=l;}
+        }
+        if(!(best/scale>threshold))break;
+        if(p!=j)
+        {
+            t=perm[j];perm[j]=perm[p];perm[p]=t;
+            for(i=0;i<rows;i++)
+            {u=h[i][j];h[i][j]=h[i][p];h[i][p]=u;}
+        }
+        for(i=rows-1;i>j;i--)
+        {
+            a=h[j][j];b=h[i][j];
+            if(b==0)continue;
+            norm=hypot(a,b);
+            if(!isfinite(norm) || norm==0)return LIS_BREAKDOWN;
+            c=a/norm;s=b/norm;
+            h[j][j]=norm;h[i][j]=0;
+            for(l=j+1;l<cols;l++)
+            {
+                u=h[j][l];w=h[i][l];
+                h[j][l]=c*u+s*w;h[i][l]=-s*u+c*w;
+            }
+            for(l=0;l<k;l++)
+            {
+                u=f[j][l];w=f[i][l];
+                f[j][l]=c*u+s*w;f[i][l]=-s*u+c*w;
+            }
+        }
+        if(!isfinite((double)h[j][j]) || fabs(h[j][j])/scale<=threshold)
+            break;
+        (*rank)++;
+    }
+    for(l=0;l<k;l++)
+        for(i=*rank;i-->0;)
+        {
+            u=f[i][l];
+            for(j=i+1;j<*rank;j++)u-=h[i][j]*y[j][l];
+            y[i][l]=u/h[i][i];
+            if(!isfinite((double)y[i][l]))return LIS_BREAKDOWN;
+        }
+    return LIS_SUCCESS;
+}
+
+static LIS_INT lis_bfg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
+    LIS_VECTOR x[],LIS_VECTOR r[],const LIS_REAL *bn,LIS_REAL *rel)
+{
+    LIS_INT i,err;
+    LIS_REAL norm;
+    err=lis_matvec_block(a,k,x,r);if(err)return err;
+    for(i=0;i<k;i++)
+    {
+        err=lis_vector_scale(-1.0,r[i]);if(err)return err;
+        err=lis_vector_axpy(1.0,b[i],r[i]);if(err)return err;
+        err=lis_bfg_norm2(r[i],&norm);if(err)return err;
+        rel[i]=bn[i]>0?norm/bn[i]:norm;
+        if(!isfinite((double)rel[i]))return LIS_BREAKDOWN;
+    }
+    return LIS_SUCCESS;
+}
+
+static LIS_INT lis_bfg_vector_ok(LIS_MATRIX a,LIS_VECTOR v)
+{
+    return v && v->label==LIS_LABEL_VECTOR && v->value &&
+        v->precision==LIS_PRECISION_DEFAULT && !v->is_scaled &&
+        v->n==a->n && v->gn==a->gn && v->np==a->np &&
+        v->is==a->is && v->ie==a->ie && v->nprocs==1 &&
+        v->comm==a->comm;
+}
+
+static LIS_INT lis_bfg_overlap(LIS_VECTOR a,LIS_VECTOR b,size_t bytes)
+{
+    uintptr_t x=(uintptr_t)a->value,y=(uintptr_t)b->value;
+    return (x>=y ? x-y : y-x)<bytes;
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_block_fgmres"
+LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
+    LIS_VECTOR x[],LIS_INT max_directions,LIS_INT restart,LIS_REAL tol,
+    LIS_BLOCK_FGMRES_PRECON precon,void *user_data,
+    LIS_INT *directions,LIS_INT *block_matvecs,LIS_REAL relative_residual[])
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)a;(void)k;(void)b;(void)x;(void)max_directions;(void)restart;
+    (void)tol;(void)precon;(void)user_data;(void)directions;
+    (void)block_matvecs;(void)relative_residual;
+    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block FGMRES requires a non-MPI real build\n");
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR v[BFG_N]={0},z[BFG_M]={0},r[BFG_K]={0},w[BFG_K]={0};
+    LIS_SCALAR h[BFG_N][BFG_M],f[BFG_N][BFG_K],y[BFG_M][BFG_K];
+    LIS_REAL bn[BFG_K],norm;
+    LIS_SCALAR projection[BFG_N];
+    LIS_INT perm[BFG_M],i,j,q,nv,used,width,cap,rank,active,err;
+    size_t bytes;
+    if(!a || !b || !x || !directions || !block_matvecs ||
+       !relative_residual || k<1 || k>BFG_K ||
+       max_directions<0 || restart<k || restart>BFG_M ||
+       !isfinite((double)tol) || !(tol>0))
+        return LIS_ERR_ILL_ARG;
+    if(sizeof(LIS_SCALAR)!=8 || a->nprocs!=1 ||
+       a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(a->label!=LIS_LABEL_MATRIX || a->status<=LIS_MATRIX_ASSEMBLING ||
+       a->n<=0 || a->n!=a->gn || (size_t)a->n>SIZE_MAX/sizeof(LIS_SCALAR))
+        return LIS_ERR_ILL_ARG;
+    bytes=(size_t)a->n*sizeof(LIS_SCALAR);
+    for(j=0;j<k;j++)
+        if(!lis_bfg_vector_ok(a,b[j]) || !lis_bfg_vector_ok(a,x[j]))
+            return LIS_ERR_ILL_ARG;
+    for(j=0;j<k;j++)
+        for(i=0;i<k;i++)
+            if(lis_bfg_overlap(x[j],b[i],bytes) ||
+               (i!=j && lis_bfg_overlap(x[j],x[i],bytes)))
+                return LIS_ERR_ILL_ARG;
+    *directions=*block_matvecs=0;
+    for(j=0;j<k;j++)relative_residual[j]=HUGE_VAL;
+    for(j=0;j<k;j++)
+    {
+        err=lis_bfg_norm2(b[j],&bn[j]);if(err)goto done;
+        if(!isfinite((double)bn[j])){err=LIS_BREAKDOWN;goto done;}
+        err=lis_vector_duplicate(a,&r[j]);if(err)goto done;
+    }
+    err=lis_bfg_residual(a,k,b,x,r,bn,relative_residual);if(err)goto done;
+    active=0;
+    for(j=0;j<k;j++)if(relative_residual[j]>tol)active++;
+    if(!active){err=LIS_SUCCESS;goto done;}
+    if(!max_directions){err=LIS_MAXITER;goto done;}
+    for(j=0;j<k;j++)
+    {err=lis_vector_duplicate(a,&w[j]);if(err)goto done;}
+    for(i=0;i<restart+k;i++)
+    {err=lis_vector_duplicate(a,&v[i]);if(err)goto done;}
+    for(i=0;i<restart;i++)
+    {err=lis_vector_duplicate(a,&z[i]);if(err)goto done;}
+    while(*directions<max_directions)
+    {
+        memset(h,0,sizeof(h));memset(f,0,sizeof(f));
+        nv=0;used=0;
+        cap=max_directions-*directions;
+        if(cap>restart)cap=restart;
+        /* Initial residual QR with dependent and converged columns
+         * deflated. F contains coordinates for all unconverged RHS. */
+        for(j=0;j<k;j++)
+        {
+            if(relative_residual[j]<=tol)continue;
+            err=lis_bfg_orthogonalize(r[j],v,&nv,restart+k,projection);
+            if(err)goto done;
+            for(i=0;i<nv;i++)f[i][j]=projection[i];
+        }
+        if(!nv){err=LIS_BREAKDOWN;goto done;}
+        /* Process the current frontier together. Its width cannot
+         * exceed the initial rank; each column appends at most one. */
+        while(used<cap && used<nv)
+        {
+            width=nv-used;
+            if(width>cap-used)width=cap-used;
+            if(width>k){err=LIS_BREAKDOWN;goto done;}
+            for(q=0;q<width;q++)
+            {
+                if(precon)
+                {
+                    err=lis_vector_set_all(0,z[used+q]);if(err)goto done;
+                    LIS_CALLBACK_INVOKE(err,precon(*directions+q,
+                        v[used+q],z[used+q],user_data));
+                }
+                else err=lis_vector_copy(v[used+q],z[used+q]);
+                if(err)goto done;
+                err=lis_bfg_norm2(z[used+q],&norm);if(err)goto done;
+                if(!isfinite((double)norm)){err=LIS_BREAKDOWN;goto done;}
+            }
+            err=lis_matvec_block(a,width,z+used,w);if(err)goto done;
+            (*block_matvecs)++;
+            for(q=0;q<width;q++)
+            {
+                err=lis_bfg_orthogonalize(w[q],v,&nv,restart+k,projection);
+                if(err)goto done;
+                for(i=0;i<nv;i++)h[i][used+q]=projection[i];
+            }
+            used+=width;*directions+=width;
+        }
+        err=lis_bfg_least_squares(nv,used,k,h,f,y,perm,&rank);if(err)goto done;
+        if(!rank){err=LIS_BREAKDOWN;goto done;}
+        for(j=0;j<k;j++)
+        {
+            if(relative_residual[j]<=tol)continue;
+            for(i=0;i<rank;i++)
+            {err=lis_vector_axpy(y[i][j],z[perm[i]],x[j]);if(err)goto done;}
+        }
+        err=lis_bfg_residual(a,k,b,x,r,bn,relative_residual);if(err)goto done;
+        active=0;
+        for(j=0;j<k;j++)if(relative_residual[j]>tol)active++;
+        if(!active){err=LIS_SUCCESS;goto done;}
+    }
+    err=LIS_MAXITER;
+done:
+    for(i=0;i<BFG_M;i++)if(z[i])lis_vector_destroy(z[i]);
+    for(i=0;i<BFG_N;i++)if(v[i])lis_vector_destroy(v[i]);
+    for(j=0;j<BFG_K;j++)
+    {
+        if(w[j])lis_vector_destroy(w[j]);
+        if(r[j])lis_vector_destroy(r[j]);
+    }
+    return err;
+#endif
+}

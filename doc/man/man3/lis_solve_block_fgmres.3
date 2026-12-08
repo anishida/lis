@@ -1,0 +1,23 @@
+.TH lis_solve_block_fgmres 3 "Lis Library Functions"
+.SH NAME
+lis_solve_block_fgmres \- solve multiple real systems by flexible block GMRES
+.SH SYNOPSIS
+.nf
+#include "lis.h"
+LIS_INT lis_solve_block_fgmres(LIS_MATRIX A, LIS_INT nrhs,
+    LIS_VECTOR b[], LIS_VECTOR x[], LIS_INT max_directions,
+    LIS_INT restart, LIS_REAL tol, LIS_BLOCK_FGMRES_PRECON precon,
+    void *user_data, LIS_INT *directions, LIS_INT *block_matvecs,
+    LIS_REAL relative_residual[]);
+.fi
+.SH DESCRIPTION
+Restarted flexible block GMRES supports nonsymmetric systems. nrhs is between 1 and LIS_BLOCK_FGMRES_MAX_RHS (8); restart is between nrhs and LIS_BLOCK_FGMRES_MAX_RESTART (64). max_directions is nonnegative and tol is finite and positive. directions counts completed Arnoldi directions; block_matvecs counts completed Arnoldi batch products, not residual verification. relative_residual has nrhs entries. Rank-deficient projected least squares uses a basic solution rather than a minimum-norm pseudoinverse.
+.PP
+The initial solution vectors must be initialized. Right-hand sides may be dependent or repeated, but solution storage must not overlap any right-hand side or another solution. The caller guarantees a fixed operator during the solve. Supported configurations are assembled, unscaled, unsplit, real-double CSR in non-MPI builds. The physical certificate is ||b-Ax||/||b|| for nonzero b, and ||Ax|| for zero b. A zero budget checks only the initial iterate. Errors can leave partially computed solutions; inspect diagnostics only when available.
+.PP
+The optional precon callback has signature LIS_INT precon(LIS_INT direction, LIS_VECTOR v, LIS_VECTOR z, void *user_data). Direction is global and zero-based. NULL selects identity. The callback writes z without changing v, matrix, vector metadata or storage ownership. A nonzero callback status is propagated unchanged. Borrowed handles must not escape the callback.
+.SH RETURN STATUS
+LIS_SUCCESS (0) means all physical residuals meet tol. LIS_MAXITER (4) means the budget was exhausted without certification. LIS_BREAKDOWN (2) means numerical failure. Invalid arguments return LIS_ERR_ILL_ARG (1); unsupported configurations return LIS_ERR_NOT_IMPLEMENTED (5). Allocation and underlying operation errors are propagated.
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solve (3)

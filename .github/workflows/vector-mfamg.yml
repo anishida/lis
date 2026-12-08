@@ -1,0 +1,73 @@
+name: Grouped vector MFAMG regression
+on:
+  push:
+    paths:
+      - 'include/lis.h'
+      - 'src/precon/lis_precon_mfamg.c'
+      - 'test/testmfamgfineagg.c'
+      - '.github/workflows/vector-mfamg.yml'
+  pull_request:
+    paths:
+      - 'include/lis.h'
+      - 'src/precon/lis_precon_mfamg.c'
+      - 'test/testmfamgfineagg.c'
+      - '.github/workflows/vector-mfamg.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+      CFLAGS: ${{ matrix.cflags }}
+      LDFLAGS: ${{ matrix.ldflags }}
+      FLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure and build
+        run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg $FLAGS
+          make -j2
+      - name: Grouped vector MFAMG and existing hierarchy regressions
+        run: |
+          set -o pipefail
+          test/testmfamgfineagg | tee vector-mfamg.log
+          grep -q '^VECTOR_MFAMG_GROUPED .*PASS$' vector-mfamg.log
+          grep -q '^VECTOR_MFAMG_BLOCK .*PASS$' vector-mfamg.log
+          grep -q '^VECTOR_MFAMG_MIXED .*PASS$' vector-mfamg.log
+          grep -q '^VECTOR_MFAMG_GUARDS .*PASS$' vector-mfamg.log
+          test/testmfamgvcycle
+          test/testmfamggalerkin
+      - name: Exercise actual parallel grouped block kernels
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+          LIS_MFAMG_OMP_MIN_ROWS: 1
+        run: |
+          set -o pipefail
+          test/testmfamgfineagg | tee vector-mfamg-omp4.log
+          grep -q '^VECTOR_MFAMG_GROUPED .*PASS$' vector-mfamg-omp4.log
+          grep -q '^VECTOR_MFAMG_BLOCK .*PASS$' vector-mfamg-omp4.log
+          grep -q '^VECTOR_MFAMG_MIXED .*PASS$' vector-mfamg-omp4.log
+          grep -q '^VECTOR_MFAMG_GUARDS .*PASS$' vector-mfamg-omp4.log

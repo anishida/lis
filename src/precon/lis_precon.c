@@ -85,6 +85,8 @@ lis_psolve_builtin_unavailable(
 }
 
 
+#include "lis_precon_kkt.inc"
+
 LIS_PRECON_CREATE_XXX lis_precon_create_xxx[] = {
         lis_precon_create_none, lis_precon_create_jacobi, lis_precon_create_iluk,
         lis_precon_create_ssor, lis_precon_create_hybrid, lis_precon_create_is,
@@ -92,7 +94,8 @@ LIS_PRECON_CREATE_XXX lis_precon_create_xxx[] = {
         lis_precon_create_ilut, lis_precon_create_bjacobi,
         lis_precon_builtin_unavailable,
         lis_precon_create_mfamg,
-        lis_precon_create_mfamg_ilutp
+        lis_precon_create_mfamg_ilutp,
+        lis_precon_create_kkt
 };
 
 /*NEH support for extended "solve_kernel" workflow*/
@@ -103,6 +106,7 @@ LIS_PRECON_PSD_CREATE_XXX lis_precon_psd_create_xxx[] = {
         NULL,                   NULL,
         lis_precon_builtin_unavailable,
         lis_precon_create_mfamg,
+        lis_precon_builtin_unavailable,
         lis_precon_builtin_unavailable
 };
 
@@ -114,6 +118,7 @@ LIS_PRECON_PSD_UPDATE_XXX lis_precon_psd_update_xxx[] = {
         NULL,                   NULL,
         lis_precon_builtin_unavailable,
         lis_precon_psd_update_mfamg,
+        lis_precon_builtin_unavailable,
         lis_precon_builtin_unavailable
 };
 
@@ -123,7 +128,8 @@ LIS_PSOLVE_XXX lis_psolve_xxx[] = {
         lis_psolve_sainv,    lis_psolve_saamg,  lis_psolve_iluc,
         lis_psolve_ilut_csr, lis_psolve_bjacobi, lis_psolve_adds,
         lis_psolve_mfamg,
-        lis_psolve_mfamg_ilutp
+        lis_psolve_mfamg_ilutp,
+        lis_psolve_kkt
 };
 
 LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
@@ -132,7 +138,8 @@ LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
         lis_psolveh_sainv,    lis_psolveh_saamg,  lis_psolveh_iluc,
         lis_psolveh_ilut_csr, lis_psolveh_bjacobi, lis_psolveh_adds,
         lis_psolve_builtin_unavailable,
-        lis_psolve_builtin_unavailable
+        lis_psolve_builtin_unavailable,
+        lis_psolveh_kkt
 };
 
 LIS_PRECON_REGISTER *precon_register_top = NULL;
@@ -861,6 +868,7 @@ LIS_INT lis_precon_init(LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_IN;
 
+	/* Initialize all owned optional contexts, including FP32 ILUTP and KKT. */
 	memset(precon,0,sizeof(struct LIS_PRECON_STRUCT));
 
 	LIS_DEBUG_FUNC_OUT;
@@ -926,6 +934,21 @@ LIS_INT lis_precon_get_user_data(LIS_PRECON precon, void **user_data)
     return LIS_SUCCESS;
 }
 
+/* Keep the FP32 option from silently selecting another preconditioner. */
+#undef __FUNC__
+#define __FUNC__ "lis_precon_validate_ilutp_mode"
+static LIS_INT lis_precon_validate_ilutp_mode(LIS_SOLVER solver,LIS_INT type)
+{
+    if(solver->ilutp_enabled==LIS_ILUTP_FP32 &&
+       (type!=LIS_PRECON_TYPE_ILUT || solver->options[LIS_OPTIONS_ADDS]))
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "-ilutp 2 requires -p ilut without additive Schwarz");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+    return LIS_SUCCESS;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_precon_create"
 LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
@@ -937,6 +960,8 @@ LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
 
 	*precon     = NULL;
 	precon_type = solver->options[LIS_OPTIONS_PRECON];
+	err=lis_precon_validate_ilutp_mode(solver,precon_type);
+	if(err)return err;
 
 	*precon = (LIS_PRECON)lis_malloc( sizeof(struct LIS_PRECON_STRUCT),"lis_precon_create::precon" );
 	if( NULL==*precon )
@@ -955,12 +980,13 @@ LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
 		LIS_CALLBACK_INVOKE(err,precon_register_top[precon_type-LIS_PRECON_TYPE_USERDEF].pcreate(solver,*precon));
 	}
 	else if( (precon_type==LIS_PRECON_TYPE_MFAMG ||
-          precon_type==LIS_PRECON_TYPE_MFAMG_ILUTP) &&
+          precon_type==LIS_PRECON_TYPE_MFAMG_ILUTP ||
+          precon_type==LIS_PRECON_TYPE_KKT) &&
          solver->options[LIS_OPTIONS_ADDS] )
     {
         LIS_SETERR(
             LIS_ERR_NOT_IMPLEMENTED,
-            "MFAMG-based preconditioners do not support additive Schwarz\n");
+            "MFAMG-based and KKT preconditioners do not support additive Schwarz\n");
 
         err =
             LIS_ERR_NOT_IMPLEMENTED;
@@ -982,6 +1008,7 @@ LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
 	if( err )
 	{
 		lis_precon_destroy(*precon);
+		*precon = NULL;
 		return err;
 	}
 
@@ -1001,6 +1028,8 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
 
 	*precon     = NULL;
 	precon_type = solver->options[LIS_OPTIONS_PRECON];
+	err=lis_precon_validate_ilutp_mode(solver,precon_type);
+	if(err)return err;
 
 	*precon = (LIS_PRECON)lis_malloc( sizeof(struct LIS_PRECON_STRUCT),"lis_precon_psd_create::precon" );
 	if( NULL==*precon )
@@ -1076,6 +1105,7 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
 	if( err )
 	{
 		lis_precon_destroy(*precon);
+		*precon = NULL;
 		return err;
 	}
 
@@ -1189,6 +1219,8 @@ LIS_INT lis_precon_destroy(LIS_PRECON precon)
 
 	if( precon )
 	{
+        lis_kkt_destroy(precon->kkt);
+        precon->kkt=NULL;
 	    if( precon->user_destroy )
 	    {
 	        err = precon->user_destroy(precon);
@@ -1216,6 +1248,8 @@ LIS_INT lis_precon_destroy(LIS_PRECON precon)
 		lis_ilutp_destroy_attached(precon);
 		lis_free(precon->ilut_perm);
 		lis_free(precon->ilutp_colperm);
+		lis_free(precon->ilutp_fp32_l);
+		lis_free(precon->ilutp_fp32_u);
 		lis_free(precon->ilut_col_scale);
 		lis_free(precon->ilut_row_scale);
 		if(precon->ilut_work_b) lis_vector_destroy(precon->ilut_work_b);
@@ -1324,6 +1358,18 @@ LIS_INT lis_psolve_dispatch(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
         }
 
 
+
+        if(solver->near_nullspace_balanced)
+        {
+                if(precon_type!=LIS_PRECON_TYPE_JACOBI ||
+                   !solver->near_nullspace_coarse ||
+                   !solver->near_nullspace_coarse->balanced)
+                {
+                        LIS_SETERR(LIS_ERR_ILL_ARG,"balanced preconditioner requires ready Jacobi coarse state\n");
+                        return LIS_ERR_ILL_ARG;
+                }
+                return lis_solver_near_nullspace_apply(solver,b,x,psolve);
+        }
 
         if(
                 (
@@ -1461,6 +1507,9 @@ LIS_INT lis_psolveh_dispatch(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
 		LIS_SETERR(LIS_ERR_ILL_ARG,"invalid built-in preconditioner type\n");
 		return LIS_ERR_ILL_ARG;
 	}
+    /* The real balanced Jacobi operator is self-adjoint. */
+    if(solver->near_nullspace_balanced)
+        return lis_psolve_dispatch(solver,b,x);
 	return lis_psolveh_xxx[precon_type](solver,b,x);
 }
 

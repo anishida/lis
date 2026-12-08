@@ -13,6 +13,7 @@
 #endif
 
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -893,4 +894,139 @@ cleanup:
     lis_free(index_lis);
     lis_free(ptr_lis);
     return err;
+}
+
+/* Direct split-topology -> owned CSR path. Reuse row_src rather than
+ * routing each row through the generic USER materialization machinery. */
+#ifndef USE_MPI
+static int split_csr_overlap(const void *a,size_t na,const void *b,size_t nb)
+{
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    if(!a || !b || !na || !nb)return 0;
+    return x<=y ? y-x<na : x-y<nb;
+}
+static LIS_INT split_csr_check_values(
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_INT i;
+    if(!t || t->refs<=0 || t->n<=0 || !diag ||
+       (t->nnz>0 && !lower))return LIS_ERR_ILL_ARG;
+    for(i=0;i<t->n;i++)if(!isfinite(diag[i]))return LIS_ERR_ILL_ARG;
+    for(i=0;i<t->nnz;i++)
+        if(!isfinite(lower[i]) || (upper && !isfinite(upper[i])))
+            return LIS_ERR_ILL_ARG;
+    return LIS_SUCCESS;
+}
+
+static void split_csr_fill_values(
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
+    const double *diag,const double *lower,const double *upper,
+    LIS_SCALAR *value)
+{
+    LIS_INT p,entries=t->row_ptr[t->n];
+    const double *u=upper?upper:lower;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(entries>=65536)
+#endif
+    for(p=0;p<entries;p++)
+    {
+        LIS_INT src=t->row_src[p];
+        value[p]=(LIS_SCALAR)(src<0?diag[-(src+1)]:
+            src<=t->nnz?lower[src-1]:u[src-t->nnz-1]);
+    }
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_create_split_triangular_csr_real64"
+LIS_INT lis_matrix_create_split_triangular_csr_real64(
+    LIS_Comm comm,LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
+    const double diag[],const double lower[],const double upper[],
+    LIS_MATRIX *A)
+{
+    if(!A)return LIS_ERR_ILL_ARG;
+    *A=NULL;
+#ifdef USE_MPI
+    (void)comm;(void)t;(void)diag;(void)lower;(void)upper;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX m=NULL;
+    LIS_INT *ptr=NULL,*index=NULL,entries,err;
+    LIS_SCALAR *value=NULL;
+    err=split_csr_check_values(t,diag,lower,upper);
+    if(err)return err;
+    entries=t->row_ptr[t->n];
+    if((uintmax_t)t->n+1>SIZE_MAX/sizeof(*ptr) ||
+       (uintmax_t)entries>SIZE_MAX/sizeof(*index) ||
+       (uintmax_t)entries>SIZE_MAX/sizeof(*value))return LIS_OUT_OF_MEMORY;
+    err=lis_matrix_create(comm,&m);if(err)goto done;
+    err=lis_matrix_set_size(m,0,t->n);if(err)goto done;
+    ptr=lis_malloc(((size_t)t->n+1)*sizeof(*ptr),"split CSR pointers");
+    if(!ptr){err=LIS_OUT_OF_MEMORY;goto done;}
+    index=lis_malloc((size_t)entries*sizeof(*index),"split CSR indices");
+    if(!index){err=LIS_OUT_OF_MEMORY;goto done;}
+    value=lis_malloc((size_t)entries*sizeof(*value),"split CSR values");
+    if(!value){err=LIS_OUT_OF_MEMORY;goto done;}
+    memcpy(ptr,t->row_ptr,((size_t)t->n+1)*sizeof(*ptr));
+    memcpy(index,t->row_col,(size_t)entries*sizeof(*index));
+    split_csr_fill_values(t,diag,lower,upper,value);
+    err=lis_matrix_set_csr(entries,ptr,index,value,m);if(err)goto done;
+    ptr=NULL;index=NULL;value=NULL;
+    err=lis_matrix_assemble(m);if(err)goto done;
+    m->is_sorted=LIS_TRUE;
+    *A=m;m=NULL;
+done:
+    if(m)lis_matrix_destroy(m);
+    lis_free(ptr);lis_free(index);lis_free(value);
+    return err;
+#endif
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_split_triangular_csr_set_values_real64"
+LIS_INT lis_matrix_split_triangular_csr_set_values_real64(
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
+    const double diag[],const double lower[],const double upper[],
+    LIS_MATRIX A)
+{
+#ifdef USE_MPI
+    (void)t;(void)diag;(void)lower;(void)upper;(void)A;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_INT entries,err;
+    /* Validate shape without reading input arrays before alias checks. */
+    if(!t || t->refs<=0 || t->n<=0 || !diag ||
+       (t->nnz>0 && !lower))return LIS_ERR_ILL_ARG;
+    entries=t->row_ptr[t->n];
+    if((uintmax_t)t->n>SIZE_MAX/sizeof(double) ||
+       (uintmax_t)t->nnz>SIZE_MAX/sizeof(double))
+        return LIS_ERR_ILL_ARG;
+    if(!A || !lis_matrix_is_assembled(A) || A->matrix_type!=LIS_MATRIX_CSR ||
+       A->n!=t->n || A->gn!=t->n || A->nnz!=entries ||
+       A->csr_external || !A->is_destroy || A->is_splited || A->is_scaled ||
+       A->WD || A->use_wd || A->L || A->U || A->D || A->is_fallocated ||
+       A->value_generation==(LIS_UNSIGNED_INT)-1 ||
+       !A->ptr || !A->index || !A->value)
+        return LIS_ERR_ILL_ARG;
+    if(memcmp(A->ptr,t->row_ptr,((size_t)t->n+1)*sizeof(*A->ptr)) ||
+       memcmp(A->index,t->row_col,(size_t)entries*sizeof(*A->index)))
+        return LIS_ERR_ILL_ARG;
+    /* Reject partial overlap before any mutation or parallel fill. */
+    {
+        const double *src[3]={diag,lower,upper};
+        size_t sizes[3]={(size_t)t->n*sizeof(double),
+                         (size_t)t->nnz*sizeof(double),(size_t)t->nnz*sizeof(double)};
+        int k;
+        for(k=0;k<3;k++)
+            if(split_csr_overlap(src[k],sizes[k],A->value,(size_t)entries*sizeof(*A->value)) ||
+               split_csr_overlap(src[k],sizes[k],A->ptr,((size_t)t->n+1)*sizeof(*A->ptr)) ||
+               split_csr_overlap(src[k],sizes[k],A->index,(size_t)entries*sizeof(*A->index)))
+                return LIS_ERR_ILL_ARG;
+    }
+    err=split_csr_check_values(t,diag,lower,upper);if(err)return err;
+    err=lis_matrix_mark_values_changed(A);if(err)return err;
+    split_csr_fill_values(t,diag,lower,upper,A->value);
+    return LIS_SUCCESS;
+#endif
 }

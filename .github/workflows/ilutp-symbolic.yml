@@ -7,6 +7,11 @@ on:
       - 'src/solver/**'
       - 'include/**'
       - 'test/testilutp_symbolic.c'
+      - 'test/testilutp_level_alloc.c'
+      - 'test/testilutp_direct_fp32.c'
+      - 'test/testilutp.c'
+      - 'test/test_native_nd*.c'
+      - 'test/test_nd_unsplit.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -16,6 +21,11 @@ on:
       - 'src/solver/**'
       - 'include/**'
       - 'test/testilutp_symbolic.c'
+      - 'test/testilutp_level_alloc.c'
+      - 'test/testilutp_direct_fp32.c'
+      - 'test/testilutp.c'
+      - 'test/test_native_nd*.c'
+      - 'test/test_nd_unsplit.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -42,6 +52,10 @@ jobs:
             flags: ''
             cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
             ldflags: '-fsanitize=address,undefined'
+          - mode: sanitizer-openmp
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fopenmp -fsanitize=address,undefined -no-pie'
     env:
       OMP_NUM_THREADS: '1'
       OMP_DYNAMIC: 'FALSE'
@@ -66,6 +80,82 @@ jobs:
           ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared $CONFIGURE_OPTIONS
           make -j2
           gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_symbolic.c src/.libs/liblis.a -Wl,--wrap=lis_precon_create -Wl,--wrap=lis_precon_update_ilut_frozen -lm -o sequence-audit
+          if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
+            gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_level_alloc.c src/.libs/liblis.a -Wl,--wrap=malloc -Wl,--wrap=calloc -lm -o level-alloc-audit
+          fi
+      - name: Native nested dissection regression
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+          CONFIGURE_OPTIONS: ${{ matrix.flags }}
+        run: |
+          set -euxo pipefail
+          for name in test_native_nd test_native_nd_alloc test_nd_unsplit; do
+            gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Isrc/precon test/$name.c -o "$name"
+            ./"$name" | tee "sequence-audit-$name.log"
+          done
+          # These tests include the existing MD implementation, which has
+          # legacy formatting warnings; use the normal library flags.
+          for name in test_native_nd_quality test_native_nd_guard_alloc; do
+            gcc $CFLAGS $LDFLAGS -Iinclude test/$name.c src/.libs/liblis.a -lm -o "$name"
+            ./"$name" | tee "sequence-audit-$name.log"
+          done
+          if [[ "${{ matrix.mode }}" == serial ]]; then
+            ./test_native_nd_quality --large | tee sequence-audit-nd-quality-large.log
+          fi
+          gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Iinclude -Isrc/precon test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
+          ./nd-solver | tee sequence-audit-nd-solver.log
+          if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
+            OMP_NUM_THREADS=4 ./nd-solver | tee sequence-audit-nd-solver-omp4.log
+          fi
+      - name: Direct symbolic FP32 regression
+        env:
+          CONFIGURE_OPTIONS: ${{ matrix.flags }}
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_direct_fp32.c src/.libs/liblis.a -Wl,--wrap=lis_malloc -lm -o direct-audit
+          for md in 0 1 2; do
+            for sign in 0 1; do
+              for mode in 1 2; do
+                ./direct-audit "$mode" "$md" 12 "$sign" | tee -a sequence-audit-direct.log
+              done
+            done
+            for sign in 2 3 4 5 6; do
+              ./direct-audit 2 "$md" 2 "$sign" | tee -a sequence-audit-direct.log
+            done
+          done
+          for md in 1 2; do
+            for mode in 1 2; do
+              ./direct-audit "$mode" "$md" 12 7 | tee -a sequence-audit-direct.log
+            done
+          done
+          if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
+            DIRECT_EXPECT_THREADS=4 OMP_NUM_THREADS=4 ./direct-audit 2 1 12 1 | tee sequence-audit-direct-omp4.log
+            grep -q '^DIRECT_THREADS actual=4$' sequence-audit-direct-omp4.log
+            DIRECT_EXPECT_THREADS=4 OMP_NUM_THREADS=4 ./direct-audit 2 2 12 7 | tee sequence-audit-direct-nd-omp4.log
+            grep -q '^DIRECT_THREADS actual=4$' sequence-audit-direct-nd-omp4.log
+          fi
+      - name: Direct symbolic FP32 independent process RSS
+        if: matrix.mode == 'serial'
+        run: |
+          set -euxo pipefail
+          reps=3
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then reps=1; fi
+          for ((rep=0; rep<reps; rep++)); do
+            for w in 12 20 30; do
+              for md in 0 1; do
+                if [[ "$w" == 30 && "$md" == 0 ]]; then continue; fi
+                for off in 0 1; do
+                  mode=$((1+(rep+off)%2))
+                  echo "RUN rep=$rep w=$w md=$md mode=$mode" | tee -a sequence-audit-direct-rss.log
+                  /usr/bin/time -f 'RSS peak_kib=%M elapsed_s=%e' ./direct-audit "$mode" "$md" "$w" 0 2>&1 | tee -a sequence-audit-direct-rss.log
+                done
+              done
+            done
+          done
+          test "$(grep -c '^PASS direct mode=' sequence-audit-direct-rss.log)" -eq "$((10*reps))"
       - name: Check ABI migration with baseline and matching clients
         if: matrix.mode == 'serial'
         shell: bash
@@ -86,9 +176,17 @@ jobs:
           set -euo pipefail
           ./sequence-audit 2>&1 | tee sequence-audit.log
           grep -q '^PASS sequence option snapshot rebuild' sequence-audit.log
-          if [[ "${{ matrix.mode }}" == openmp ]]; then
-            OMP_NUM_THREADS=4 ./sequence-audit 2>&1 | tee sequence-audit-omp4.log
-            grep -q '^PASS sequence option snapshot rebuild' sequence-audit-omp4.log
+          grep -q '^PASS wide levels' sequence-audit.log
+          if [[ "${{ matrix.flags }}" == --enable-omp ]]; then
+            for threads in 2 4 8; do
+              OMP_NUM_THREADS=$threads ./sequence-audit 2>&1 | tee "sequence-audit-omp$threads.log"
+              grep -q '^PASS wide levels' "sequence-audit-omp$threads.log"
+              grep -q '^PASS mixed levels variant=2' "sequence-audit-omp$threads.log"
+            done
+            OMP_NUM_THREADS=4 ./level-alloc-audit 2>&1 | tee sequence-audit-level-alloc.log
+            grep -q '^PASS cached scratch failure uses serial fallback' sequence-audit-level-alloc.log
+            grep -q '^PASS parallel and serial scratch failure invalidates factors' sequence-audit-level-alloc.log
+            grep -q '^PASS narrow graph avoids parallel scratch' sequence-audit-level-alloc.log
           fi
       - name: Isolated process timings and peak RSS
         if: matrix.mode == 'serial'
@@ -111,7 +209,7 @@ jobs:
           test -n "$archive"
           tar -tzf "$archive" > sequence-audit-dist-files.log
           distdir=$(basename "$archive" .tar.gz)
-          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c; do
+          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilut_nested_dissection.inc src/precon/lis_ilut_order_select.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/testilutp_level_alloc.c test/testilutp_direct_fp32.c test/test_native_nd.c test/test_native_nd_alloc.c test/test_native_nd_solver.c test/test_nd_unsplit.c test/test_native_nd_quality.c test/test_native_nd_guard_alloc.c; do
             grep -Fx "$distdir/$file" sequence-audit-dist-files.log
           done
           make -j2 distcheck DISTCHECK_CONFIGURE_FLAGS='--enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared' 2>&1 | tee sequence-audit-distcheck.log

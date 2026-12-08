@@ -1,0 +1,24 @@
+.TH lis_solve_sequence 3f "Lis Library Functions"
+.SH NAME
+lis_solve_sequence \- solve a sequence of related linear systems
+.SH SYNOPSIS
+\fBsubroutine lis_solve_sequence\fR(A, b, x, solver, ierr)
+.PP
+LIS_MATRIX A; LIS_VECTOR b, x; LIS_SOLVER solver; LIS_INTEGER ierr.
+.SH DESCRIPTION
+Uses the solver's persistent sequence state and configured reuse policy. Supply an initialized x and mark numerical matrix edits before solving. Check ierr and the iterative status returned by lis_solver_get_status.
+.PP
+Use lis_solver_set_sequence_precon_refresh_policy to select
+LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP (3), and set a positive
+maximum age with lis_solver_set_sequence_precon_max_age.
+The default policy is SAFE (0), with maximum age 0. The configured
+limit can be queried with lis_solver_get_sequence_precon_max_age;
+it must be positive when solving under ADAPTIVE_ILUTP. The getter
+itself does not require a positive limit. See
+.BR lis_solver_set_sequence_precon_refresh_policy (3)
+for the supported configuration.
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)

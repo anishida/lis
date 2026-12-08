@@ -11,8 +11,7 @@
 #include <complex.h>
 #endif
 
-#include "lis.h"
-#include "lis_esolver.h"
+#include "lislib.h"
 
 
 #ifndef _COMPLEX
@@ -577,6 +576,228 @@ check_complex_general_eigensystem(void)
 #endif
 
 
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+#define LOB_TEST_N 24
+#define LOB_TEST_K 3
+
+typedef struct { LIS_INT calls,fail; } LOB_TEST_CONTEXT;
+static LIS_INT lob_test_precon(LIS_INT iter,LIS_INT mode,LIS_VECTOR r,
+                              LIS_VECTOR w,void *data)
+{
+    LOB_TEST_CONTEXT *ctx=(LOB_TEST_CONTEXT*)data;
+    LIS_INT i;
+    (void)iter;(void)mode;
+    ctx->calls++;
+    if(ctx->fail)return LIS_ERR_FILE_IO;
+    for(i=0;i<r->n;i++)w->value[i]=r->value[i]/(1.0+0.07*i);
+    return LIS_SUCCESS;
+}
+
+/* Congruence of an analytic tridiagonal operator with a nonidentity
+ * mass matrix. A = sqrt(B) T sqrt(B), so generalized eigenvalues
+ * are exactly the known eigenvalues of T. */
+static LIS_INT lob_test_matrices(LIS_MATRIX *a,LIS_MATRIX *b,LIS_REAL shift)
+{
+    LIS_INT i,err;
+    double m,next;
+    err=lis_matrix_create(LIS_COMM_WORLD,a);if(err)return err;
+    err=lis_matrix_create(LIS_COMM_WORLD,b);if(err)return err;
+    err=lis_matrix_set_size(*a,0,LOB_TEST_N);if(err)return err;
+    err=lis_matrix_set_size(*b,0,LOB_TEST_N);if(err)return err;
+    for(i=0;i<LOB_TEST_N;i++)
+    {
+        m=1.0+0.07*i;
+        err=lis_matrix_set_value(LIS_INS_VALUE,i,i,m,*b);if(err)return err;
+        err=lis_matrix_set_value(LIS_INS_VALUE,i,i,(2.0-shift)*m,*a);if(err)return err;
+        if(i+1<LOB_TEST_N)
+        {
+            next=-sqrt(m*(1.0+0.07*(i+1)));
+            err=lis_matrix_set_value(LIS_INS_VALUE,i,i+1,next,*a);if(err)return err;
+            err=lis_matrix_set_value(LIS_INS_VALUE,i+1,i,next,*a);if(err)return err;
+        }
+    }
+    err=lis_matrix_set_type(*a,LIS_MATRIX_CSR);if(err)return err;
+    err=lis_matrix_set_type(*b,LIS_MATRIX_CSR);if(err)return err;
+    err=lis_matrix_assemble(*a);if(err)return err;
+    return lis_matrix_assemble(*b);
+}
+
+static void lob_test_initial(LIS_VECTOR x[])
+{
+    LIS_INT i,j;
+    for(j=0;j<LOB_TEST_K;j++)
+        for(i=0;i<LOB_TEST_N;i++)
+            x[j]->value[i]=sin(0.17*(i+1)*(j+1))+0.2*cos(0.31*i+0.23*j);
+}
+
+static int check_native_lobpcg(void)
+{
+    LIS_MATRIX a=NULL,b=NULL;
+    LIS_VECTOR x[LOB_TEST_K]={0},ax=NULL,bx=NULL,r=NULL,alias[LOB_TEST_K];
+    LIS_INT i,j,t,k,iter,err=0;
+    LIS_SCALAR eval[LOB_TEST_K],dot;
+    LIS_REAL rel[LOB_TEST_K],physical[LOB_TEST_K],rn,xn,an,bn,rowsum,shift,expected,cert;
+    LIS_REAL axn,bxn;
+    const double pi=acos(-1.0),tol=1e-10;
+    LOB_TEST_CONTEXT ctx;
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    for(t=0;t<2;t++)
+    {
+        shift=t?2.0-2.0*cos(pi/(LOB_TEST_N+1)):0.0;
+        if(lob_test_matrices(&a,&b,shift) ||
+           lis_vector_duplicate(a,&ax) ||
+           lis_vector_duplicate(b,&bx) || lis_vector_duplicate(a,&r))goto done;
+        for(j=0;j<LOB_TEST_K;j++)if(lis_vector_duplicate(a,&x[j]))goto done;
+        lob_test_initial(x);
+        ctx.calls=0;ctx.fail=0;
+        err=lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,300,tol,
+            t?lob_test_precon:NULL,&ctx,eval,rel,&iter);
+        if(err || iter<=0 || iter>300 || (t && ctx.calls==0))goto done;
+        an=bn=0;
+        for(i=0;i<a->n;i++)
+        {
+            rowsum=0;
+            for(k=a->ptr[i];k<a->ptr[i+1];k++)rowsum+=fabs(a->value[k]);
+            if(rowsum>an)an=rowsum;
+            rowsum=0;
+            for(k=b->ptr[i];k<b->ptr[i+1];k++)rowsum+=fabs(b->value[k]);
+            if(rowsum>bn)bn=rowsum;
+        }
+        for(j=0;j<LOB_TEST_K;j++)
+        {
+            expected=2.0-2.0*cos((j+1)*pi/(LOB_TEST_N+1))-shift;
+            if(!isfinite((double)eval[j]) || fabs(eval[j]-expected)>1e-8 ||
+               lis_matvec(a,x[j],ax) || lis_matvec(b,x[j],bx) ||
+               lis_vector_copy(ax,r) || lis_vector_axpy(-eval[j],bx,r) ||
+               lis_vector_nrm2(r,&rn) || lis_vector_nrm2(x[j],&xn))goto done;
+            cert=rn/((an+fabs(eval[j])*bn)*xn);
+            if(!isfinite((double)cert) || cert>tol || fabs(rel[j]-cert)>1e-13)
+                goto done;
+            for(i=0;i<LOB_TEST_K;i++)
+            {
+                if(lis_vector_dot(x[i],bx,&dot) ||
+                   fabs(dot-(i==j?1.0:0.0))>1e-9)goto done;
+            }
+            printf("NATIVE_LOBPCG case=%d mode=%d lambda=%.12g residual=%.3e iter=%d PASS\n",
+                   (int)t,(int)j,(double)eval[j],(double)rel[j],(int)iter);
+        }
+        /* An already converged block needs no improvement steps. */
+        err=lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,0,tol,NULL,NULL,eval,rel,&iter);
+        if(err || iter)goto done;
+        if(t==0)
+        {
+            /* Exact and partial overlap of result arrays is invalid. */
+            {
+                LIS_REAL overlap[2*LOB_TEST_K];
+                if(lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,tol,1e-8,
+                    NULL,NULL,eval,rel,rel,&iter)!=LIS_ERR_ILL_ARG ||
+                   lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,tol,1e-8,
+                    NULL,NULL,eval,overlap,overlap+1,&iter)!=LIS_ERR_ILL_ARG ||
+                   lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,tol,1e-8,
+                    NULL,NULL,(LIS_SCALAR*)overlap,overlap+1,physical,&iter)!=LIS_ERR_ILL_ARG)
+                    goto done;
+            }
+            /* The normwise tolerance alone is deliberately loose. The
+             * physical gate must independently prevent a false success. */
+            lob_test_initial(x);
+            err=lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,1.0,1e-14,
+                NULL,NULL,eval,rel,physical,&iter);
+            if(err!=LIS_MAXITER || iter)goto done;
+            for(j=0;j<LOB_TEST_K;j++)
+            {
+                if(lis_matvec(a,x[j],ax) || lis_matvec(b,x[j],bx) ||
+                   lis_vector_nrm2(ax,&axn) || lis_vector_nrm2(bx,&bxn) ||
+                   lis_vector_copy(ax,r) || lis_vector_axpy(-eval[j],bx,r) ||
+                   lis_vector_nrm2(r,&rn))goto done;
+                cert=rn/(axn+fabs(eval[j])*bxn);
+                if(rel[j]>1.0 || !isfinite((double)physical[j]) ||
+                   fabs(physical[j]-cert)>1e-13)goto done;
+            }
+            if(lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,1.0,-1.0,
+                NULL,NULL,eval,rel,physical,&iter)!=LIS_ERR_ILL_ARG)goto done;
+            if(lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,1.0,NAN,
+                NULL,NULL,eval,rel,physical,&iter)!=LIS_ERR_ILL_ARG)goto done;
+            lob_test_initial(x);
+            err=lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,300,tol,1e-8,
+                NULL,NULL,eval,rel,physical,&iter);
+            if(err || iter<=0)goto done;
+            for(j=0;j<LOB_TEST_K;j++)
+                if(rel[j]>tol || physical[j]>1e-8)goto done;
+            puts("NATIVE_LOBPCG dual residual certificate PASS");
+            lob_test_initial(x);
+            err=lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,0,tol,NULL,NULL,eval,rel,&iter);
+            if(err!=LIS_MAXITER || iter)goto done;
+            ctx.calls=0;ctx.fail=1;
+            err=lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,10,tol,lob_test_precon,&ctx,
+                                  eval,rel,&iter);
+            if(err!=LIS_ERR_FILE_IO || ctx.calls!=1 || iter)goto done;
+            alias[0]=x[0];alias[1]=x[0];alias[2]=x[2];
+            if(lis_gesolve_lobpcg(a,b,LOB_TEST_K,alias,10,tol,NULL,NULL,
+                eval,rel,&iter)!=LIS_ERR_ILL_ARG)goto done;
+            if(lis_vector_copy(x[0],x[1]))goto done;
+            err=lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,10,tol,NULL,NULL,eval,rel,&iter);
+            if(err!=LIS_BREAKDOWN)goto done;
+#ifdef LIS_TEST_OOM
+            {
+                size_t baseline,calls,target;
+                lob_test_initial(x);
+                baseline=lis_test_oom_live();
+                lis_test_oom_begin(0);
+                err=lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,0,tol,NULL,NULL,eval,rel,&iter);
+                lis_test_oom_end();
+                calls=lis_test_oom_calls();
+                if(err!=LIS_MAXITER || calls<60 || lis_test_oom_live()!=baseline)goto done;
+                for(target=1;target<=calls;target++)
+                {
+                    lob_test_initial(x);
+                    lis_test_oom_begin(target);
+                    err=lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,0,tol,NULL,NULL,eval,rel,&iter);
+                    lis_test_oom_end();
+                    if(err!=LIS_OUT_OF_MEMORY || lis_test_oom_live()!=baseline)goto done;
+                }
+                printf("NATIVE_LOBPCG OOM cleanup PASS (%zu sites)\n",calls);
+            }
+#endif
+            /* Scaling A must not turn a nonconverged initial Ritz block
+             * into a zero residual through squared-norm underflow. */
+            for(i=0;i<a->nnz;i++)a->value[i]*=1e-200;
+            if(lis_matrix_mark_values_changed(a))goto done;
+            lob_test_initial(x);
+            err=lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,tol,1e-8,
+                NULL,NULL,eval,rel,physical,&iter);
+            if(err!=LIS_MAXITER || iter)goto done;
+            if(!(rel[0]>tol) || !(physical[0]>1e-8))goto done;
+            puts("NATIVE_LOBPCG tiny operator residual certificate PASS");
+            /* Negative definite mass violates the B-inner product. */
+            for(i=0;i<b->nnz;i++)b->value[i]*=-1;
+            if(lis_matrix_mark_values_changed(b))goto done;
+            lob_test_initial(x);
+            if(lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,10,tol,NULL,NULL,
+                eval,rel,&iter)!=LIS_BREAKDOWN)goto done;
+        }
+        for(j=0;j<LOB_TEST_K;j++){lis_vector_destroy(x[j]);x[j]=NULL;}
+        lis_vector_destroy(r);r=NULL;
+        lis_vector_destroy(bx);bx=NULL;
+        lis_vector_destroy(ax);ax=NULL;
+        lis_matrix_destroy(b);b=NULL;
+        lis_matrix_destroy(a);a=NULL;
+    }
+    puts("NATIVE_LOBPCG generalized modes, zero mode, B orthogonality, callback, rank and budget PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_LOBPCG FAIL err=%d\n",(int)err);
+    for(j=0;j<LOB_TEST_K;j++)if(x[j])lis_vector_destroy(x[j]);
+    if(r)lis_vector_destroy(r);
+    if(bx)lis_vector_destroy(bx);
+    if(ax)lis_vector_destroy(ax);
+    if(b)lis_matrix_destroy(b);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+#endif
+
 int
 main(int argc, char **argv)
 {
@@ -611,6 +832,10 @@ main(int argc, char **argv)
     }
 
 #endif
+
+    #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    failed |= check_native_lobpcg();
+    #endif
 
     lis_finalize();
 

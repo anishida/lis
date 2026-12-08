@@ -135,6 +135,10 @@ struct LIS_MFAMG_LEVEL
     uint16_t *block_lu_half;
     LIS_INT *block_pivots;
     LIS_INT *block_valid;
+    /* Optional packed, arbitrary equation groups; null for fixed blocks.
+     * Each group owns a disjoint row slice and a width-squared LU slice. */
+    LIS_INT *group_ptr, *group_rows;
+    size_t *group_lu_ptr;
     LIS_VECTOR rhs;
     LIS_VECTOR x;
 };
@@ -151,6 +155,8 @@ struct LIS_MFAMG_STRUCT
     LIS_INT smoother_block_size;
     LIS_INT vcycle_smooth_steps;
     LIS_INT deep_sibling_merge;
+    LIS_INT group_target; /* explicit grouped hierarchy, zero by default */
+    LIS_INT group_block_smoothing; /* benchmark reference can disable only smoothing */
     LIS_INT deep_merge_attempts;
     LIS_INT deep_merge_events;
     LIS_INT deep_merge_reduced;
@@ -263,6 +269,13 @@ lis_mfamg_smoother_destroy(
     }
 
 
+    if(level->group_ptr) lis_free(level->group_ptr);
+    if(level->group_rows) lis_free(level->group_rows);
+    if(level->group_lu_ptr) lis_free(level->group_lu_ptr);
+    level->group_ptr=NULL;
+    level->group_rows=NULL;
+    level->group_lu_ptr=NULL;
+
     level->block_size =
         0;
 
@@ -364,7 +377,7 @@ lis_mfamg_compress_block_factors(struct LIS_MFAMG_STRUCT *state)
     {
         level=&state->levels[l];
         if(level->smoother_type!=LIS_MFAMG_SMOOTHER_BLOCK_JACOBI ||
-           level->block_lu==NULL || level->block_size<=1 ||
+           level->block_lu==NULL || level->group_ptr || level->block_size<=1 ||
            level->block_count<=0)
             continue;
         if((size_t)level->block_count >
@@ -1541,7 +1554,8 @@ lis_mfamg_block_refresh(struct LIS_MFAMG_LEVEL *level)
     size_t scratch_entries;
 
     if(level==NULL || level->A==NULL || level->diagonal==NULL ||
-       level->n<=0 || level->block_size<=1 ||
+       level->n<=0 || level->block_size<1 ||
+       (!level->group_ptr && level->block_size==1) ||
        level->block_size>LIS_MFAMG_BLOCK_MAX_SIZE ||
        level->block_count<=0 || level->block_lu==NULL ||
        level->block_pivots==NULL || level->block_valid==NULL)
@@ -1613,8 +1627,9 @@ lis_mfamg_block_refresh(struct LIS_MFAMG_LEVEL *level)
     for(block=0;block<level->block_count;block++)
     {
         LIS_INT local_i,k,row,local_nnz,local_err,usable=LIS_FALSE;
-        LIS_INT start=block*level->block_size;
-        LIS_INT width=level->n-start;
+        LIS_INT start=level->group_ptr ? level->group_ptr[block] : block*level->block_size;
+        LIS_INT width=level->group_ptr ? level->group_ptr[block+1]-start : level->n-start;
+        LIS_INT ld=level->group_ptr ? width : level->block_size;
         LIS_INT global_start=level->A->is+start;
         LIS_INT tid=0;
         LIS_REAL row_scale[LIS_MFAMG_BLOCK_MAX_SIZE];
@@ -1626,27 +1641,33 @@ lis_mfamg_block_refresh(struct LIS_MFAMG_LEVEL *level)
         my_cols=cols+(size_t)tid*(size_t)max_row_nnz;
         my_vals=vals+(size_t)tid*(size_t)max_row_nnz;
         if(width>level->block_size) width=level->block_size;
-        lu=level->block_lu+(size_t)block*(size_t)level->block_size*
-                              (size_t)level->block_size;
-        memset(lu,0,(size_t)level->block_size*
-                    (size_t)level->block_size*sizeof(LIS_SCALAR));
+        lu=level->block_lu+(level->group_ptr ? level->group_lu_ptr[block] :
+                       (size_t)block*(size_t)ld*(size_t)ld);
+        memset(lu,0,(size_t)ld*(size_t)ld*sizeof(LIS_SCALAR));
 
         local_err=LIS_SUCCESS;
         for(local_i=0;local_i<width;local_i++)
         {
-            row=start+local_i;
+            row=level->group_rows ? level->group_rows[start+local_i] : start+local_i;
             local_nnz=max_row_nnz;
             local_err=lis_mfamg_row_fill(level->A,row,max_row_nnz,
                                           &local_nnz,my_cols,my_vals);
             if(local_err) break;
             for(k=0;k<local_nnz;k++)
             {
-                if(my_cols[k]>=global_start &&
-                   my_cols[k]<global_start+width)
+                if(level->group_rows)
                 {
-                    lu[local_i*level->block_size+
-                       (my_cols[k]-global_start)] += my_vals[k];
+                    LIS_INT j;
+                    for(j=0;j<width;j++)
+                        if(my_cols[k]==level->A->is+level->group_rows[start+j])
+                        {
+                            lu[local_i*ld+j]+=my_vals[k];
+                            break;
+                        }
                 }
+                else if(my_cols[k]>=global_start &&
+                        my_cols[k]<global_start+width)
+                    lu[local_i*ld+(my_cols[k]-global_start)] += my_vals[k];
             }
         }
         if(local_err)
@@ -1655,8 +1676,8 @@ lis_mfamg_block_refresh(struct LIS_MFAMG_LEVEL *level)
             continue;
         }
         local_err=lis_mfamg_block_factor(
-            width,level->block_size,lu,
-            level->block_pivots+block*level->block_size,
+            width,ld,lu,
+            level->block_pivots+start,
             row_scale,&usable);
         if(local_err)
         {
@@ -1668,7 +1689,8 @@ lis_mfamg_block_refresh(struct LIS_MFAMG_LEVEL *level)
         {
             for(local_i=0;local_i<width;local_i++)
             {
-                LIS_REAL mag=fabs(level->diagonal->value[start+local_i]);
+                LIS_INT row_id=level->group_rows ? level->group_rows[start+local_i] : start+local_i;
+                LIS_REAL mag=fabs(level->diagonal->value[row_id]);
                 if(mag!=mag || mag>LIS_SCALAR_MAX || mag==0.0)
                 {
                     if(LIS_BREAKDOWN>fallback_error)
@@ -1783,14 +1805,22 @@ lis_mfamg_smoother_setup(
     case LIS_MFAMG_SMOOTHER_BLOCK_JACOBI:
 
         if(
-            level->block_size<=1
+            level->block_size<1
+            ||
+            (!level->group_ptr && level->block_size==1)
             ||
             level->block_size>LIS_MFAMG_BLOCK_MAX_SIZE)
         {
             return LIS_ERR_ILL_ARG;
         }
 
-
+        if(level->group_ptr)
+        {
+            block_entries=level->group_lu_ptr[level->block_count];
+            pivot_entries=(size_t)level->n;
+        }
+        else
+        {
         level->block_count =
             1
             +
@@ -1814,6 +1844,7 @@ lis_mfamg_smoother_setup(
             (size_t)level->block_count
             *
             (size_t)level->block_size;
+        }
 
 
         if(
@@ -2137,7 +2168,9 @@ lis_mfamg_smoother_apply(
     case LIS_MFAMG_SMOOTHER_BLOCK_JACOBI:
 
         if(
-            level->block_size<=1
+            level->block_size<1
+            ||
+            (!level->group_ptr && level->block_size==1)
             ||
             level->block_size>LIS_MFAMG_BLOCK_MAX_SIZE
             ||
@@ -2188,17 +2221,12 @@ lis_mfamg_smoother_apply(
             block++)
         {
             LIS_SCALAR local_work[LIS_MFAMG_BLOCK_MAX_SIZE] = {0};
+            LIS_INT ld;
+            size_t factor_offset;
             work=local_work;
 
-            start =
-                block
-                *
-                level->block_size;
-
-            width =
-                level->n
-                -
-                start;
+            start=level->group_ptr ? level->group_ptr[block] : block*level->block_size;
+            width=level->group_ptr ? level->group_ptr[block+1]-start : level->n-start;
 
             if(width>level->block_size)
             {
@@ -2206,6 +2234,10 @@ lis_mfamg_smoother_apply(
                     level->block_size;
             }
 
+
+            ld=level->group_ptr ? width : level->block_size;
+            factor_offset=level->group_ptr ? level->group_lu_ptr[block] :
+                (size_t)block*(size_t)ld*(size_t)ld;
 
             /*
              * Gather the complete block residual before any
@@ -2217,14 +2249,14 @@ lis_mfamg_smoother_apply(
                 if(initial_zero)
                 {
                     work[i] =
-                        bv[start+i];
+                        bv[level->group_rows ? level->group_rows[start+i] : start+i];
                 }
                 else
                 {
                     work[i] =
-                        bv[start+i]
+                        bv[level->group_rows ? level->group_rows[start+i] : start+i]
                         -
-                        av[start+i];
+                        av[level->group_rows ? level->group_rows[start+i] : start+i];
                 }
             }
 
@@ -2234,32 +2266,22 @@ lis_mfamg_smoother_apply(
                 lu = level->block_lu ?
                     level->block_lu
                     +
-                    (size_t)block
-                    *
-                    (size_t)level->block_size
-                    *
-                    (size_t)level->block_size : NULL;
+                    factor_offset : NULL;
                 half = level->block_lu_half ?
                     level->block_lu_half
                     +
-                    (size_t)block
-                    *
-                    (size_t)level->block_size
-                    *
-                    (size_t)level->block_size : NULL;
+                    factor_offset : NULL;
 
 
                 err =
                     lis_mfamg_block_solve(
                         width,
-                        level->block_size,
+                        ld,
                         lu,
                         half,
                         level->block_pivots
                             +
-                            block
-                            *
-                            level->block_size,
+                            start,
                         work);
 
                 if(err)
@@ -2278,12 +2300,12 @@ lis_mfamg_smoother_apply(
 
                     if(initial_zero)
                     {
-                        xv[start+i] =
+                        xv[level->group_rows ? level->group_rows[start+i] : start+i] =
                             correction;
                     }
                     else
                     {
-                        xv[start+i] +=
+                        xv[level->group_rows ? level->group_rows[start+i] : start+i] +=
                             correction;
                     }
                 }
@@ -2297,16 +2319,16 @@ lis_mfamg_smoother_apply(
                         *
                         work[i]
                         /
-                        lis_mfamg_diagonal_value(level,start+i);
+                        lis_mfamg_diagonal_value(level,level->group_rows ? level->group_rows[start+i] : start+i);
 
                     if(initial_zero)
                     {
-                        xv[start+i] =
+                        xv[level->group_rows ? level->group_rows[start+i] : start+i] =
                             correction;
                     }
                     else
                     {
-                        xv[start+i] +=
+                        xv[level->group_rows ? level->group_rows[start+i] : start+i] +=
                             correction;
                     }
                 }
@@ -4262,6 +4284,125 @@ cleanup:
 
 
     return err;
+}
+
+/* Group-level graph aggregation. Each group is an indivisible vertex;
+ * normalized scalar edge maxima define the strength between vertices.
+ * Coarse groups are the contiguous QR columns of the preceding transfer.
+ * Bound group size and aggregate target; no dense group graph is allocated. */
+static LIS_INT
+lis_mfamg_build_grouped_aggregates(struct LIS_MFAMG_LEVEL *level,
+    LIS_INT group_count,const LIS_INT *group_id,LIS_INT target,
+    const struct LIS_MFAMG_LEVEL *previous)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)level;(void)group_count;(void)group_id;(void)target;(void)previous;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX A=level->A;
+    LIS_INT *owned=NULL,*head=NULL,*next=NULL,*assignment=NULL,*width=NULL;
+    LIS_INT members[8],g,i,j,k,p,q,best,size,aggregate=0,err=LIS_ERR_ILL_ARG;
+    double *diag=NULL,score,best_score,v;
+    size_t nbytes;
+    if(!A || A->matrix_type!=LIS_MATRIX_CSR || A->n!=A->gn ||
+       A->n<=0 || A->n>=INT_MAX || A->is_splited || A->is_scaled ||
+       !A->ptr || !A->index || !A->value || !level->aggregate ||
+       A->ptr[0]!=0 || A->ptr[A->n]!=A->nnz ||
+       target<2 || target>8 || sizeof(LIS_SCALAR)!=8 || sizeof(LIS_INT)!=4)
+        return LIS_ERR_ILL_ARG;
+    nbytes=(size_t)A->n*sizeof(LIS_INT);
+    if(previous)
+    {
+        if(!previous->aggregate_offset || !previous->aggregate_rank ||
+           previous->aggregate_count<=0 || previous->nc!=A->n ||
+           previous->aggregate_offset[0]!=0 ||
+           previous->aggregate_offset[previous->aggregate_count]!=A->n)
+            return LIS_ERR_ILL_ARG;
+        owned=lis_malloc(nbytes,"MFAMG coarse group map");
+        if(!owned)return LIS_OUT_OF_MEMORY;
+        group_count=0;
+        for(g=0;g<previous->aggregate_count;g++)
+        {
+            p=previous->aggregate_offset[g];q=previous->aggregate_offset[g+1];
+            if(p<0 || q<p || q>A->n || q-p!=previous->aggregate_rank[g])
+                goto done;
+            if(q==p)continue;
+            for(i=p;i<q;i++)owned[i]=group_count;
+            group_count++;
+        }
+        group_id=owned;
+    }
+    if(!group_id || group_count<=0 || group_count>A->n)goto done;
+    head=lis_malloc((size_t)group_count*sizeof(*head),"MFAMG group heads");
+    if(!head){err=LIS_OUT_OF_MEMORY;goto done;}
+    next=lis_malloc(nbytes,"MFAMG group links");
+    if(!next){err=LIS_OUT_OF_MEMORY;goto done;}
+    assignment=lis_malloc((size_t)group_count*sizeof(*assignment),"MFAMG group assignment");
+    if(!assignment){err=LIS_OUT_OF_MEMORY;goto done;}
+    width=lis_malloc((size_t)group_count*sizeof(*width),"MFAMG group widths");
+    if(!width){err=LIS_OUT_OF_MEMORY;goto done;}
+    diag=lis_malloc((size_t)A->n*sizeof(*diag),"MFAMG group diagonals");
+    if(!diag){err=LIS_OUT_OF_MEMORY;goto done;}
+    for(g=0;g<group_count;g++){head[g]=-1;assignment[g]=-1;width[g]=0;}
+    for(i=A->n;i>0;)
+    {
+        i--;g=group_id[i];
+        if(g<0 || g>=group_count || ++width[g]>16)goto done;
+        next[i]=head[g];head[g]=i;
+    }
+    for(g=0;g<group_count;g++)if(!width[g])goto done;
+    for(i=0;i<A->n;i++)
+    {
+        diag[i]=0;
+        if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || A->ptr[i+1]>A->nnz)
+            goto done;
+        for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        {
+            j=A->index[k];v=(double)A->value[k];
+            if(j<0 || j>=A->n || !isfinite(v))goto done;
+            if(j==i)diag[i]=fabs(v);
+        }
+        if(diag[i]<=0)
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,
+                "Grouped MFAMG requires a finite nonzero diagonal on every level\n");
+            goto done;
+        }
+        diag[i]=sqrt(diag[i]);
+    }
+    for(g=0;g<group_count;g++)
+    {
+        if(assignment[g]>=0)continue;
+        members[0]=g;size=1;assignment[g]=aggregate;
+        while(size<target)
+        {
+            best=-1;best_score=0;
+            for(p=0;p<size;p++)
+                for(i=head[members[p]];i>=0;i=next[i])
+                    for(k=A->ptr[i];k<A->ptr[i+1];k++)
+                    {
+                        j=A->index[k];q=group_id[j];
+                        if(assignment[q]>=0)continue;
+                        v=fabs((double)A->value[k]);
+                        if(v==0)continue;
+                        score=(v/fmax(diag[i],diag[j]))/fmin(diag[i],diag[j]);
+                        if(!isfinite(score))goto done;
+                        if(score>best_score || (score==best_score && score>0 && q<best))
+                        {best=q;best_score=score;}
+                    }
+            if(best<0)break;
+            members[size++]=best;assignment[best]=aggregate;
+        }
+        aggregate++;
+    }
+    for(i=0;i<A->n;i++)level->aggregate[i]=assignment[group_id[i]];
+    level->nc=aggregate;
+    err=LIS_SUCCESS;
+done:
+    lis_free(diag);lis_free(width);lis_free(assignment);
+    lis_free(next);lis_free(head);lis_free(owned);
+    return err;
+#endif
 }
 
 /*
@@ -8372,6 +8513,113 @@ cleanup:
 
 
 
+
+/* Build a private packed group layout. Fine rows may have any numbering;
+ * coarse groups are the nonempty QR blocks of the preceding transfer.
+ * No global dense permutation or padded max-width factor is needed. */
+static LIS_INT
+lis_mfamg_prepare_group_work(struct LIS_MFAMG_LEVEL *level,
+    LIS_INT count,const LIS_INT *ids,const struct LIS_MFAMG_LEVEL *previous)
+{
+    LIS_INT n,g,i,p,q,max_width=1,*cursor=NULL,err=LIS_ERR_ILL_ARG;
+    size_t entries=0,limit=SIZE_MAX/sizeof(LIS_SCALAR);
+    if(!level || !level->A || level->n<=0 || level->group_ptr ||
+       level->A->matrix_type!=LIS_MATRIX_CSR || level->A->nprocs!=1)
+        return LIS_ERR_ILL_ARG;
+    n=level->n;
+    if(previous)
+    {
+        if(!previous->aggregate_offset || !previous->aggregate_rank ||
+           previous->aggregate_count<=0 || previous->nc!=n ||
+           previous->aggregate_offset[0]!=0 ||
+           previous->aggregate_offset[previous->aggregate_count]!=n)
+            return LIS_ERR_ILL_ARG;
+        count=0;
+        for(g=0;g<previous->aggregate_count;g++)
+        {
+            p=previous->aggregate_offset[g];q=previous->aggregate_offset[g+1];
+            if(p<0 || q<p || q>n || q-p!=previous->aggregate_rank[g] ||
+               q-p>LIS_MFAMG_BLOCK_MAX_SIZE)return LIS_ERR_ILL_ARG;
+            if(q>p)count++;
+        }
+    }
+    else if(!ids)return LIS_ERR_ILL_ARG;
+    if(count<=0 || count>n || (size_t)n>SIZE_MAX/sizeof(LIS_INT) ||
+       (size_t)count+1>SIZE_MAX/sizeof(size_t) ||
+       (size_t)count+1>SIZE_MAX/sizeof(LIS_INT))return LIS_ERR_ILL_ARG;
+    level->group_ptr=lis_malloc(((size_t)count+1)*sizeof(LIS_INT),"MFAMG group offsets");
+    level->group_rows=lis_malloc((size_t)n*sizeof(LIS_INT),"MFAMG group rows");
+    level->group_lu_ptr=lis_malloc(((size_t)count+1)*sizeof(size_t),"MFAMG group LU offsets");
+    if(!level->group_ptr || !level->group_rows || !level->group_lu_ptr)
+    {err=LIS_OUT_OF_MEMORY;goto fail;}
+    level->group_ptr[0]=0;
+    if(previous)
+    {
+        i=0;
+        for(g=0;g<previous->aggregate_count;g++)
+        {
+            q=previous->aggregate_offset[g+1];
+            if(q>previous->aggregate_offset[g])level->group_ptr[++i]=q;
+        }
+        for(i=0;i<n;i++)level->group_rows[i]=i;
+    }
+    else
+    {
+        memset(level->group_ptr,0,((size_t)count+1)*sizeof(LIS_INT));
+        for(i=0;i<n;i++)
+        {
+            g=ids[i];
+            if(g<0 || g>=count || ++level->group_ptr[g+1]>LIS_MFAMG_BLOCK_MAX_SIZE)
+                goto fail;
+        }
+        for(g=0;g<count;g++)
+        {
+            if(!level->group_ptr[g+1])goto fail;
+            level->group_ptr[g+1]+=level->group_ptr[g];
+        }
+        cursor=lis_malloc((size_t)count*sizeof(LIS_INT),"MFAMG group fill");
+        if(!cursor){err=LIS_OUT_OF_MEMORY;goto fail;}
+        memcpy(cursor,level->group_ptr,(size_t)count*sizeof(LIS_INT));
+        for(i=0;i<n;i++)level->group_rows[cursor[ids[i]]++]=i;
+        lis_free(cursor);cursor=NULL;
+    }
+    level->group_lu_ptr[0]=0;
+    for(g=0;g<count;g++)
+    {
+        LIS_INT width=level->group_ptr[g+1]-level->group_ptr[g];
+        size_t square=(size_t)width*(size_t)width;
+        if(width<1 || width>LIS_MFAMG_BLOCK_MAX_SIZE)goto fail;
+        if(square>limit-entries){err=LIS_OUT_OF_MEMORY;goto fail;}
+        entries+=square;
+        level->group_lu_ptr[g+1]=entries;
+        if(width>max_width)max_width=width;
+    }
+    level->block_size=max_width;
+    level->block_count=count;
+    level->smoother_type=LIS_MFAMG_SMOOTHER_BLOCK_JACOBI;
+    err=lis_mfamg_smoother_setup(level);
+    if(!err)return LIS_SUCCESS;
+fail:
+    if(cursor)lis_free(cursor);
+    lis_mfamg_smoother_destroy(level);
+    return err;
+}
+
+/* Internal regression hook: isolate one grouped Jacobi pass from transfers. */
+LIS_INT lis_precon_mfamg_apply_group_smoother_for_test(LIS_MATRIX A,
+    LIS_INT count,const LIS_INT *ids,LIS_VECTOR b,LIS_VECTOR x,LIS_INT initial_zero)
+{
+    struct LIS_MFAMG_LEVEL level;
+    LIS_INT err;
+    if(!A)return LIS_ERR_ILL_ARG;
+    memset(&level,0,sizeof(level));
+    level.A=A;level.n=A->n;
+    err=lis_mfamg_prepare_group_work(&level,count,ids,NULL);
+    if(!err)err=lis_mfamg_smoother_apply(&level,b,x,initial_zero);
+    lis_mfamg_smoother_destroy(&level);
+    return err;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_mfamg_prepare_level_work"
 static LIS_INT
@@ -9184,6 +9432,10 @@ lis_mfamg_extend_hierarchy_multivector(
         }
 
 
+        if(state->group_target)
+            err=lis_mfamg_build_grouped_aggregates(level,0,NULL,
+                state->group_target,&state->levels[level_id-1]);
+        else
         err =
             lis_mfamg_build_aggregates_sized(
                 level->A,
@@ -9330,6 +9582,9 @@ lis_mfamg_extend_hierarchy_multivector(
         }
 
 
+        if(state->group_block_smoothing)
+            err=lis_mfamg_prepare_group_work(level,0,NULL,&state->levels[level_id-1]);
+        else
         err =
             lis_mfamg_prepare_level_work(
                 level,
@@ -13653,7 +13908,8 @@ lis_precon_mfamg_get_half_coefficient_bytes(
 
         if(level->block_lu || level->block_lu_half)
         {
-            n=(size_t)level->block_count * (size_t)level->block_size *
+            n=level->group_lu_ptr ? level->group_lu_ptr[level->block_count] :
+                (size_t)level->block_count * (size_t)level->block_size *
                 (size_t)level->block_size;
             *reference_bytes+=n*sizeof(LIS_SCALAR);
             *resident_bytes+=n*(level->block_lu_half ?
@@ -13732,10 +13988,12 @@ lis_precon_mfamg_get_half_storage_info(
 
 #undef __FUNC__
 #define __FUNC__ "lis_precon_create_mfamg"
-LIS_INT
-lis_precon_create_mfamg(
+static LIS_INT
+lis_precon_create_mfamg_impl(
     LIS_SOLVER solver,
-    LIS_PRECON precon)
+    LIS_PRECON precon,
+    LIS_INT group_count,const LIS_INT *group_id,LIS_INT group_target,
+    LIS_INT group_block_smoothing)
 {
 
     struct LIS_MFAMG_STRUCT *state;
@@ -14056,6 +14314,8 @@ lis_precon_create_mfamg(
         solver->mfamg_vcycle_smooth_steps;
     state->deep_sibling_merge =
         solver->mfamg_deep_sibling_merge;
+    state->group_target=group_target;
+    state->group_block_smoothing=group_block_smoothing;
 
     state->levels =
         (struct LIS_MFAMG_LEVEL *)
@@ -14298,7 +14558,10 @@ lis_precon_create_mfamg(
             target = (mode_count>A->n/factor)
                 ? A->n : factor*mode_count;
         }
-        if(target==2)
+        if(group_target)
+            err=lis_mfamg_build_grouped_aggregates(level,group_count,group_id,
+                group_target,NULL);
+        else if(target==2)
             err = lis_mfamg_build_aggregates(
                 A,level,max_row_nnz,cols,vals);
         else
@@ -14594,6 +14857,9 @@ lis_precon_create_mfamg(
     }
 
 
+    if(group_block_smoothing)
+        err=lis_mfamg_prepare_group_work(level,group_count,group_id,NULL);
+    else
     err =
         lis_mfamg_prepare_level_work(
                 level,
@@ -14721,8 +14987,14 @@ lis_precon_create_mfamg(
                 }
             }
             if(err==LIS_SUCCESS)
-                err=lis_mfamg_prepare_level_work(
-                    terminal_level,state->smoother_block_size);
+            {
+                if(state->group_block_smoothing)
+                    err=lis_mfamg_prepare_group_work(terminal_level,0,NULL,
+                        &state->levels[state->nlevels-2]);
+                else
+                    err=lis_mfamg_prepare_level_work(
+                        terminal_level,state->smoother_block_size);
+            }
             if(err==LIS_SUCCESS)
             {
                 state->coarse_n=terminal_level->A->gn;
@@ -14734,7 +15006,7 @@ lis_precon_create_mfamg(
                     "(experimental, not an exact coarse solve)\n",
                     (int)state->nlevels,(int)state->coarse_n,
                     (int)terminal_limit,
-                    (state->smoother_block_size>1) ?
+                    (state->group_block_smoothing || state->smoother_block_size>1) ?
                         "block-jacobi" : "weighted-jacobi",
                     (int)passes);
             }
@@ -14780,6 +15052,124 @@ lis_precon_create_mfamg(
     LIS_DEBUG_FUNC_OUT;
     return LIS_SUCCESS;
 }
+
+LIS_INT lis_precon_create_mfamg(LIS_SOLVER solver,LIS_PRECON precon)
+{
+    return lis_precon_create_mfamg_impl(solver,precon,0,NULL,0,0);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_precon_create_mfamg_grouped"
+static LIS_INT lis_precon_create_mfamg_grouped_impl(LIS_SOLVER solver,
+    LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,
+    LIS_INT block_smoothing,LIS_PRECON *out)
+{
+    if(!out)return LIS_ERR_ILL_ARG;
+    *out=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)solver;(void)group_count;(void)group_id;(void)group_target;(void)block_smoothing;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_PRECON pc;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=8 || sizeof(LIS_INT)!=4)return LIS_ERR_NOT_IMPLEMENTED;
+    if(!solver || !solver->A || !group_id || group_count<=0 ||
+       group_count>solver->A->n || group_target<2 || group_target>8)
+        return LIS_ERR_ILL_ARG;
+    if(solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+       solver->options[LIS_OPTIONS_ADDS] || solver->mfamg_contact_aware ||
+       solver->mfamg_contact_partition_n ||
+       solver->mfamg_deep_sibling_merge || solver->mfamg_block_size!=1 ||
+       solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       lis_solver_amg_basis_dim(solver)<2 ||
+       lis_solver_amg_basis_dim(solver)>LIS_MFAMG_BLOCK_MAX_SIZE ||
+       solver->A->matrix_type!=LIS_MATRIX_CSR)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    pc=lis_malloc(sizeof(*pc),"grouped MFAMG preconditioner");
+    if(!pc)return LIS_OUT_OF_MEMORY;
+    lis_precon_init(pc);pc->precon_type=LIS_PRECON_TYPE_MFAMG;
+    err=lis_precon_create_mfamg_impl(solver,pc,group_count,group_id,group_target,block_smoothing);
+    if(err){lis_precon_destroy(pc);return err;}
+    *out=pc;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
+    LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,LIS_PRECON *out)
+{
+    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,1,out);
+}
+
+/* Internal benchmark reference: same groups and QR transfers, scalar
+ * smoothing only. No new public mode or fork-specific checkout. */
+LIS_INT lis_precon_create_mfamg_grouped_scalar_for_test(LIS_SOLVER solver,
+    LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,LIS_PRECON *out)
+{
+    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,0,out);
+}
+
+/* Internal benchmark diagnostic, not part of the public API. */
+LIS_INT lis_precon_mfamg_get_operator_complexity_for_test(LIS_PRECON pc,double *out)
+{
+    struct LIS_MFAMG_STRUCT *s;
+    LIS_INT k;
+    double total=0;
+    if(!pc || !pc->mfamg || !out)return LIS_ERR_ILL_ARG;
+    s=pc->mfamg;
+    if(!s->levels || s->nlevels<1 || !s->levels[0].A ||
+       s->levels[0].A->nprocs!=1 || s->levels[0].A->nnz<=0)
+        return LIS_ERR_ILL_ARG;
+    for(k=0;k<s->nlevels;k++)
+    {
+        if(!s->levels[k].A || s->levels[k].A->matrix_type!=LIS_MATRIX_CSR)
+            return LIS_ERR_ILL_ARG;
+        total+=(double)s->levels[k].A->nnz;
+    }
+    *out=total/(double)s->levels[0].A->nnz;
+    return LIS_SUCCESS;
+}
+
+/* Test-only hierarchy inspection: fine labels and all coarse QR blocks
+ * must remain indivisible at every constructed transfer. */
+LIS_INT lis_precon_mfamg_get_grouped_info(LIS_PRECON pc,
+    LIS_INT group_count,const LIS_INT group_id[],LIS_INT *levels,LIS_INT *violations)
+{
+    struct LIS_MFAMG_STRUCT *s;
+    struct LIS_MFAMG_LEVEL *l,*prev;
+    LIS_INT *first=NULL,i,g,k,j;
+    if(!pc || pc->precon_type!=LIS_PRECON_TYPE_MFAMG || !pc->mfamg ||
+       !group_id || !levels || !violations || group_count<=0)
+        return LIS_ERR_ILL_ARG;
+    s=pc->mfamg;
+    if(!s->group_target || group_count>s->levels[0].n)return LIS_ERR_ILL_ARG;
+    first=lis_malloc((size_t)group_count*sizeof(*first),"grouped inspection");
+    if(!first)return LIS_OUT_OF_MEMORY;
+    *levels=0;*violations=0;
+    for(g=0;g<group_count;g++)first[g]=-1;
+    l=&s->levels[0];
+    for(i=0;i<l->n;i++)
+    {
+        g=group_id[i];
+        if(g<0 || g>=group_count){lis_free(first);return LIS_ERR_ILL_ARG;}
+        if(first[g]<0)first[g]=l->aggregate[i];
+        else if(first[g]!=l->aggregate[i])(*violations)++;
+    }
+    lis_free(first);(*levels)++;
+    for(k=1;k<s->nlevels-1;k++)
+    {
+        l=&s->levels[k];prev=&s->levels[k-1];
+        for(g=0;g<prev->aggregate_count;g++)
+        {
+            i=prev->aggregate_offset[g];
+            for(j=i+1;j<prev->aggregate_offset[g+1];j++)
+                if(l->aggregate[j]!=l->aggregate[i])(*violations)++;
+        }
+        (*levels)++;
+    }
+    return LIS_SUCCESS;
+}
+
 
 
 static LIS_INT
@@ -15386,6 +15776,10 @@ lis_precon_psd_update_mfamg(
         return LIS_ERR_ILL_ARG;
     }
 
+
+    /* A grouped preconditioner cannot be rebuilt without its explicit
+     * group map. Do not silently replace it with an ungrouped hierarchy. */
+    if(precon->mfamg->group_target)return LIS_ERR_NOT_IMPLEMENTED;
 
     same_pattern =
         LIS_FALSE;

@@ -495,6 +495,35 @@ done:
     return failed;
 }
 
+/* The last value ends at the final byte of the parser's 1024-byte
+ * buffer. Exercise both ordinary EOF and the exact supported boundary. */
+static int check_option_text_eof(void)
+{
+    LIS_SOLVER solver=NULL;
+    LIS_INT maxiter,err;
+    char text[1024];
+    const char suffix[]="-maxiter 37";
+    const char normal[]="-maxiter 19";
+    char short_text[sizeof(normal)];
+    int failed=1;
+
+    if(lis_solver_create(&solver))return 1;
+    memcpy(short_text,normal,sizeof(normal));
+    err=lis_solver_set_option(short_text,solver);
+    if(err || lis_solver_get_maxiter(solver,&maxiter) || maxiter!=19)
+        goto done;
+    memset(text,' ',sizeof(text));
+    memcpy(text+sizeof(text)-sizeof(suffix),suffix,sizeof(suffix));
+    err=lis_solver_set_option(text,solver);
+    if(err || lis_solver_get_maxiter(solver,&maxiter) || maxiter!=37)
+        goto done;
+    failed=0;
+done:
+    lis_solver_destroy(solver);
+    printf("OPTION_TEXT_EOF %s\n",failed?"FAILED":"PASSED");
+    return failed;
+}
+
 int main(int argc, char **argv)
 {
     if(argc>1 && strcmp(argv[1],"--typed-only")==0)
@@ -519,6 +548,8 @@ int main(int argc, char **argv)
 
     err = lis_initialize(&argc,&argv);
     if(err) return 1;
+
+    if(check_option_text_eof()) { lis_finalize(); return 1; }
 
     err = lis_solver_create(&solver);
     if(err) { lis_finalize(); return 1; }

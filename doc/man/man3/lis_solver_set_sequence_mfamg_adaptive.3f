@@ -1,0 +1,14 @@
+.TH lis_solver_set_sequence_mfamg_adaptive 3f "Lis Library Functions"
+.SH NAME
+lis_solver_set_sequence_mfamg_adaptive \- configure bounded adaptive MFAMG hierarchy reuse
+.SH SYNOPSIS
+\fBsubroutine lis_solver_set_sequence_mfamg_adaptive\fR(solver, max_age, iteration_budget, ierr)
+.PP
+LIS_SOLVER solver; LIS_INTEGER max_age, iteration_budget, ierr.
+.SH DESCRIPTION
+Both values must be positive, or both zero to disable. Use AUTO sequence policy, an application coarse basis, FGMRES and standalone MFAMG with real-double non-MPI unscaled CSR. The iteration budget is a rebuild trigger, not a hard limit. Physical residual certification is RHS-relative (absolute for zero RHS).
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)

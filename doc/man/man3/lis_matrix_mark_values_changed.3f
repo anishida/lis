@@ -1,0 +1,14 @@
+.TH lis_matrix_mark_values_changed 3f "Lis Library Functions"
+.SH NAME
+lis_matrix_mark_values_changed \- mark an in-place numerical matrix change
+.SH SYNOPSIS
+\fBsubroutine lis_matrix_mark_values_changed\fR(A, ierr)
+.PP
+LIS_MATRIX A; LIS_INTEGER ierr.
+.SH DESCRIPTION
+Notifies Lis that numerical entries have changed without changing the sparsity pattern. Call after in-place numerical edits and before reuse of solver state. Structural changes require the corresponding structural notification.
+.SH OUTPUT
+\fBierr\fR is the Lis return code (zero on success).
+.SH SEE ALSO
+.BR lis (3),
+.BR lis_solver_set_option (3f)
