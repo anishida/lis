@@ -1,0 +1,51 @@
+name: FEA source distribution
+on:
+  push:
+    paths:
+      - 'Makefile.am'
+      - 'Makefile.in'
+      - 'examples/fea_quickstart/**'
+      - 'examples/fea_vector_amg/**'
+      - 'doc/vector-mfamg.md'
+      - '.github/workflows/fea-source-distribution.yml'
+  pull_request:
+    paths:
+      - 'Makefile.am'
+      - 'Makefile.in'
+      - 'examples/fea_quickstart/**'
+      - 'examples/fea_vector_amg/**'
+      - 'doc/vector-mfamg.md'
+      - '.github/workflows/fea-source-distribution.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  distribution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure using tracked Makefiles
+        run: ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg
+      - name: Verify source archive includes all FEA examples
+        run: |
+          set -euo pipefail
+          make dist
+          python3 - <<'PY'
+          import subprocess
+          import tarfile
+          from pathlib import Path
+          archives = list(Path('.').glob('lis-*.tar.gz'))
+          assert len(archives) == 1, archives
+          tracked = subprocess.check_output([
+              'git', 'ls-files', '-z', 'examples/fea_quickstart',
+              'examples/fea_vector_amg', 'doc/vector-mfamg.md'
+          ]).decode().split('\0')
+          with tarfile.open(archives[0], 'r:gz') as archive:
+              names = {member.name.split('/', 1)[1] for member in archive
+                       if member.isfile() and '/' in member.name}
+          missing = sorted(set(filter(None, tracked)) - names)
+          assert not missing, missing
+          PY
+      - name: Check distribution build and tests
+        run: make distcheck DISTCHECK_CONFIGURE_FLAGS="--enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg"

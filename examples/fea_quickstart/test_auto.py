@@ -9,10 +9,10 @@ from unittest.mock import patch
 import fea_auto as auto
 
 class PolicyTests(unittest.TestCase):
-    def execute(self, codes, geometry=None, maximum=6):
+    def execute(self, codes, geometry=None, maximum=6, policy='default', operator=None):
         args = SimpleNamespace(bench=Path("fea_bench"), matrix=Path("A.mtx"),
                                geometry=geometry, timeout=30, memory_mib=256,
-                               max_attempts=maximum)
+                               max_attempts=maximum, policy=policy, operator=operator)
         outputs = [subprocess.CompletedProcess([], c, f"out{c}\n", "") for c in codes]
         with patch.object(auto.subprocess, "run", side_effect=outputs) as runner:
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as log:
@@ -42,6 +42,20 @@ class PolicyTests(unittest.TestCase):
     def test_budget(self):
         rc, names, _, _ = self.execute([10, 10], maximum=2)
         self.assertEqual((rc, names), (auto.EXHAUSTED, ["general", "ilutp-light"]))
+
+    def test_memory_general(self):
+        rc, names, out, _ = self.execute([10, 10, 0], policy="fea-memory-budget", operator="general")
+        self.assertEqual((rc, names, out), (0, ["general-low-memory", "general", "general-fp32"], "out0\n"))
+
+    def test_memory_spd_requires_explicit_class(self):
+        rc, names, _, _ = self.execute([10, 10, 0], policy="fea-memory-budget", operator="spd")
+        self.assertEqual((rc, names), (0, ["spd", "spd-ssor", "spd-amg"]))
+        with self.assertRaises(ValueError):
+            auto.plan(None, "fea-memory-budget")
+
+    def test_memory_hard_failure_does_not_escalate(self):
+        rc, names, out, _ = self.execute([2], policy="fea-memory-budget", operator="general")
+        self.assertEqual((rc, names, out), (auto.FATAL, ["general-low-memory"], ""))
 
     def test_timeout(self):
         args = SimpleNamespace(bench=Path("fea_bench"), matrix=Path("A.mtx"),

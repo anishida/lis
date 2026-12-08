@@ -438,3 +438,19 @@ The quickstart workflow independently detects advertised API declarations in the
 The drivers retain their documented native stopping policies: base scalar profiles require native SUCCESS plus the physical certificate; optional Ruiz/fallback accept the native API's independent certificate even after numerical stopping statuses, while structural/grouped and other optional native solves check solver status. The application driver independently checks physical residual at 1e-8; forward error is reported and the manufactured regression imposes a separate 1e-6 threshold. Do not equate example-level certificates with native stopping criteria or production FE equilibrium.
 
 After the three core extensions merge (CSR operators, robust solves, then vector MFAMG), quickstart CI on `develop` requires all seven optional profiles. Standalone PR and feature-branch builds continue to test the independently detected subset; missing declarations on `develop` are then a hard failure.
+
+## Advanced analysis workflows (experimental)
+
+See [ADVANCED.md](ADVANCED.md) for the application-side profile registry,
+stateful solve sessions, time integration, nonlinear and contact fixtures,
+grouped/adaptive elasticity, block and recycled loads, and explicit
+memory/iteration policies. The 11 C workflows and one Python policy
+require the integrated native extensions (#295–297) and are tested
+separately from the existing 26 + 7 quickstart catalogue.
+
+### Contact snapshot qualification
+
+The optional `fea_contact` driver adds five explicit A/b profiles, described
+in [CONTACT.md](CONTACT.md). They bring P1 to 17 procedures; after P2 and arc-length are included,
+the complete catalogue has 59 named profiles/procedures. Symbolic LU is opt-in and limited by a caller-set fill cap;
+limited-fill failures do not imply failure of complete-fill symbolic LU.

@@ -19,7 +19,15 @@ EXHAUSTED = 10
 LIMIT = 11
 FATAL = 12
 
-def plan(geometry):
+def plan(geometry, policy="default", operator=None):
+    if policy == "fea-memory-budget":
+        # Explicit algebraic assumption, not inference from input metadata.
+        # Tiers are heuristic; actual virtual/RSS costs depend on the matrix.
+        if operator == "spd":
+            return ("spd", "spd-ssor", "spd-amg") + (("elasticity",) if geometry else ())
+        if operator == "general":
+            return ("general-low-memory", "general", "general-fp32", "ilutp-light", "ilutp")
+        raise ValueError("memory policy requires explicit operator class")
     # No SPD inference. MFAMG is opt-in via a supplied geometry map.
     first = ("elasticity", "contact-penalty") if geometry else ("general",)
     return first + ("ilutp-light", "ilutp", "ilutp-strong", "ilutp-max")
@@ -36,7 +44,8 @@ def emit(**event):
 
 def run(args):
     deadline = time.monotonic() + args.timeout
-    stages = plan(args.geometry)[:args.max_attempts]
+    stages = plan(args.geometry, getattr(args, "policy", "default"),
+                  getattr(args, "operator", None))[:args.max_attempts]
     for number, stage in enumerate(stages, 1):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -87,6 +96,9 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("matrix", type=Path)
     p.add_argument("--geometry", type=Path)
+    p.add_argument("--policy", choices=("default", "fea-memory-budget"), default="default")
+    p.add_argument("--operator", choices=("spd", "general"),
+                   help="caller-confirmed operator class; required for fea-memory-budget")
     p.add_argument("--bench", type=Path,
                    default=Path(__file__).with_name("fea_bench"))
     p.add_argument("--memory-mib", type=int, default=2048)
@@ -94,6 +106,10 @@ def main(argv=None):
                    help="total time budget in seconds, all attempts")
     p.add_argument("--max-attempts", type=int, default=6)
     args = p.parse_args(argv)
+    if args.policy == "fea-memory-budget" and not args.operator:
+        p.error("--policy fea-memory-budget requires --operator spd|general")
+    if args.policy == "default" and args.operator:
+        p.error("--operator is only used by fea-memory-budget")
     if not 16 <= args.memory_mib <= sys.maxsize // (1024**2):
         p.error("invalid --memory-mib (minimum 16)")
     if not math.isfinite(args.timeout) or args.timeout <= 0:

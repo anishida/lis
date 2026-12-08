@@ -13,6 +13,39 @@ EXTRA_DIST = doc/ilutp.md \
              doc/structural-reuse.md \
              include/lis_matrix_split_view.h \
              doc/vector-mfamg.md \
+             examples/fea_quickstart/ADVANCED.md \
+             examples/fea_quickstart/CONTACT.md \
+             examples/fea_quickstart/README.md \
+             examples/fea_quickstart/bench_ilutp_levels.c \
+             examples/fea_quickstart/bench_ilutp_matrix.py \
+             examples/fea_quickstart/benchmark_advanced.py \
+             examples/fea_quickstart/fea_advanced.c \
+             examples/fea_quickstart/fea_advanced_elasticity.h \
+             examples/fea_quickstart/fea_advanced_portfolio.h \
+             examples/fea_quickstart/fea_auto.py \
+             examples/fea_quickstart/fea_bench.c \
+             examples/fea_quickstart/fea_contact.c \
+             examples/fea_quickstart/fea_dof_scale.h \
+             examples/fea_quickstart/fea_next.c \
+             examples/fea_quickstart/fea_rbm.h \
+             examples/fea_quickstart/fea_typed.c \
+             examples/fea_quickstart/prepare_contact.py \
+             examples/fea_quickstart/test_advanced.py \
+             examples/fea_quickstart/test_auto.py \
+             examples/fea_quickstart/test_block_pcg.c \
+             examples/fea_quickstart/test_contact.py \
+             examples/fea_quickstart/test_ilutp_tri_levels.c \
+             examples/fea_quickstart/test_kkt_dense.c \
+             examples/fea_quickstart/test_memory_budget.py \
+             examples/fea_quickstart/test_next.py \
+             examples/fea_quickstart/test_next_features.sh \
+             examples/fea_quickstart/test_portfolio_guards.c \
+             examples/fea_quickstart/test_profiles.py \
+             examples/fea_quickstart/test_rbm.c \
+             examples/fea_quickstart/test_time_order.c \
+             examples/fea_vector_amg/README.md \
+             examples/fea_vector_amg/elasticity.c \
+             examples/fea_vector_amg/fea_q1.h \
              doc/ilutp_contact_ccx_v2_benchmarks.md \
              tools/run_native_ilutp_contact.py \
              tools/test_run_native_ilutp_contact.py \
