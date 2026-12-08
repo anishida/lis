@@ -51,6 +51,11 @@ EXTRA_DIST = doc/ilutp.md \
              examples/fea_quickstart/fea_multiphysics_blocks.h \
              examples/fea_quickstart/fea_multiphysics_spectral.h \
              examples/fea_quickstart/test_multiphysics.py \
+             examples/fea_quickstart/ARC_LENGTH.md \
+             examples/fea_quickstart/benchmark_arc_network.py \
+             examples/fea_quickstart/fea_arc_length.c \
+             examples/fea_quickstart/test_arc_length.py \
+             examples/fea_quickstart/test_arc_pc_guards.c \
              doc/ilutp_contact_ccx_v2_benchmarks.md \
              tools/run_native_ilutp_contact.py \
              tools/test_run_native_ilutp_contact.py \

@@ -461,3 +461,10 @@ limited-fill failures do not imply failure of complete-fill symbolic LU.
 See [MULTIPHYSICS.md](MULTIPHYSICS.md) for eight explicit field-split,
 Schur, harmonic, spectral and sensitivity procedures. The application-side
 driver requires the integrated native APIs and the shared P1 Q1 fixture.
+
+## Arc-length continuation (experimental)
+
+See [ARC_LENGTH.md](ARC_LENGTH.md) for spherical and plane pseudo-arclength
+continuation, exact-fold tests and guided truss arrays with approximate
+bordered Schur preconditioning. This independent application-side driver
+is a qualification example, not a production nonlinear FE solver.
