@@ -1,8 +1,15 @@
-Next release (unreleased)
+Version 2.1.27 (December 8, 2026)
 
-  - Added direct packed FP32 numeric setup for opt-in complete symbolic ILUTP cold starts, avoiding temporary FP64 numerical factor rows.
-
-  - Added opt-in guarded native nested dissection (-ilutp_md 2) with fill preflight, fill-free forest ordering, and minimum-degree fallback (thanks to Rafal Brzegowy).
+  - Fixed an uninitialized memory read in lis_text2args() and dangling output pointers on failed preconditioner creation (thanks to Rafal Brzegowy).
+  - Added opt-in FP32 storage for ILUTP triangular factors while retaining FP64 arithmetic and inverse diagonals (thanks to Rafal Brzegowy).
+  - Added native block Krylov solvers (lis_solve_block_cg, lis_solve_block_fgmres) with Fortran bindings and DOF-class diagonal scaling (thanks to Rafal Brzegowy).
+  - Added a generalized LOBPCG eigensolver (lis_gesolve_lobpcg) and sparse matrix singularity diagnostics (lis_matrix_diagnose_singularity_v1) with Fortran bindings (thanks to Rafal Brzegowy).
+  - Added native KKT Schur preconditioners (ID 14 and -kkt_triangular 2) for saddle-point systems and balanced near-nullspace deflation (thanks to Rafal Brzegowy).
+  - Added native CSR structural union, split-triangular CSR import, and persistent affine CSR operators for evolving sparsity patterns (thanks to Rafal Brzegowy).
+  - Added adaptive preconditioner reuse policies, structural preconditioner reuse, Ruiz equilibration, and bounded native solver fallback with Fortran bindings (thanks to Rafal Brzegowy).
+  - Added cached OpenMP dependency-level scheduling for parallel numerical refresh and forward triangular substitution in symbolic ILUTP (-ilutp_reuse 2, 3, 4) (thanks to Rafal Brzegowy).
+  - Added opt-in native Nested Dissection ordering (-ilutp_md 2) and experimental group-aware multivector MFAMG with variable-width block Jacobi smoothing (thanks to Rafal Brzegowy).
+  - Added finite element quickstart profiles, benchmarks, and reference workflow examples covering contact, multiphysics, spectral analysis, and arc-length continuation (thanks to Rafal Brzegowy).
 
 Version 2.1.26 (November 29, 2026)
 
