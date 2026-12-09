@@ -51,9 +51,9 @@ See the adjacent reference driver for configuration and sanitizer flags.
 
 The three dynamic-* application-oriented aliases do not add solvers or change defaults. The separate contrast-robust profile uses sequence-recycle options in cold mode; it is a candidate, not a robustness guarantee.
 For a mass-dominated effective tangent, compare simple Jacobi/SSOR with AMG
-rather than assuming AMG is faster. Large contrast or penalty stiffness may
+rather than assuming AMG is faster; the mass-dominated fixture is an easy contract test, not a comparison with AMG. Large contrast or penalty stiffness may
 make a small relative residual coexist with significant forward error; the
-example reports both for its manufactured solution. These synthetic checks
+example reports both for its manufactured solution. The one-dimensional contrast fixture checks the reporting contract, not robustness of ILUT on general sparse matrices. These synthetic checks
 do not establish performance or accuracy on arbitrary CalculiX matrices.
 
 Profiles are starting points, not automatic classification or a guarantee
