@@ -5663,7 +5663,7 @@ residual_done:
 /* Keep resource lifetime outside the implementation, which has multiple
  * early returns. The public solver and callback ABI stays unchanged.
  */
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+#if defined(LIS_ENABLE_OPENCL) && \
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 extern void *lis_opencl_solve_begin(void);

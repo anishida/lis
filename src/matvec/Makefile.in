@@ -14,6 +14,7 @@
 
 @SET_MAKE@
 
+
 VPATH = @srcdir@
 am__is_gnu_make = { \
   if test -z '$(MAKELEVEL)'; then \
@@ -99,7 +100,8 @@ am__aclocal_m4_deps = $(top_srcdir)/m4/libtool.m4 \
 	$(top_srcdir)/configure.ac
 am__configure_deps = $(am__aclocal_m4_deps) $(CONFIGURE_DEPENDENCIES) \
 	$(ACLOCAL_M4)
-DIST_COMMON = $(srcdir)/Makefile.am $(am__DIST_COMMON)
+DIST_COMMON = $(srcdir)/Makefile.am $(noinst_HEADERS) \
+	$(am__DIST_COMMON)
 mkinstalldirs = $(SHELL) $(top_srcdir)/config/mkinstalldirs
 CONFIG_HEADER = $(top_builddir)/include/lis_config.h
 CONFIG_CLEAN_FILES =
@@ -158,6 +160,7 @@ am__can_run_installinfo = \
     n|no|NO) false;; \
     *) (install-info --version) >/dev/null 2>&1;; \
   esac
+HEADERS = $(noinst_HEADERS)
 am__tagged_files = $(HEADERS) $(SOURCES) $(TAGS_FILES) $(LISP)
 # Read a list of newline-separated strings from the standard input,
 # and print each of them once, without duplicates.  Input order is
@@ -363,14 +366,19 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) \
 	$(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) \
 	$(AM_CFLAGS) $(CFLAGS)
 
+noinst_HEADERS = lis_matvec_opencl.h lis_opencl_loader.h \
+                 lis_opencl_mfamg_view.h lis_opencl_mfamg.h \
+                 lis_opencl_kernels.h lis_opencl_device.h \
+                 lis_opencl_state.h lis_opencl_context.h \
+                 lis_opencl_spmv.h lis_opencl_vector.h \
+                 lis_opencl_krylov_ops.h lis_opencl_ilu.h \
+                 lis_opencl_cg_bicgstab.h lis_opencl_gmres.h
 
-# Private OpenCL declarations and runtime discovery; no compiled LIS objects.
-EXTRA_DIST = lis_opencl_loader.h lis_opencl_device.h \
-	opencl_headers/CL/cl.h opencl_headers/CL/cl_platform.h \
-	opencl_headers/CL/cl_version.h \
-	opencl_headers/CL/cl_function_types.h opencl_headers/LICENSE \
-	lis_matvec_opencl.h
+opencl_api_headers = opencl_headers/CL/cl.h opencl_headers/CL/cl_platform.h \
+                     opencl_headers/CL/cl_version.h opencl_headers/CL/cl_function_types.h
+
 @ENABLE_OPENCL_TRUE@AM_CPPFLAGS = -I$(srcdir)/opencl_headers
+EXTRA_DIST = $(opencl_api_headers) opencl_headers/LICENSE
 all: all-am
 
 .SUFFIXES:
@@ -556,7 +564,7 @@ distdir-am: $(DISTFILES)
 	done
 check-am: all-am
 check: check-am
-all-am: Makefile $(LTLIBRARIES)
+all-am: Makefile $(LTLIBRARIES) $(HEADERS)
 installdirs:
 install: install-am
 install-exec: install-exec-am
@@ -700,7 +708,8 @@ uninstall-am:
 
 .PRECIOUS: Makefile
 
-@ENABLE_OPENCL_TRUE@lis_matvec_csr.lo: $(EXTRA_DIST)
+# Keep the libtool object current even with --disable-dependency-tracking.
+@ENABLE_OPENCL_TRUE@lis_matvec_csr.lo: $(noinst_HEADERS) $(opencl_api_headers)
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.

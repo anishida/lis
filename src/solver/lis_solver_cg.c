@@ -53,7 +53,7 @@
 #endif
 #include "lislib.h"
 
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+#if defined(LIS_ENABLE_OPENCL) && \
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CG_ENABLED

@@ -27,14 +27,18 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) \
 	$(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) \
 	$(AM_CFLAGS) $(CFLAGS)
 
-# Private OpenCL declarations and runtime discovery; no compiled LIS objects.
-EXTRA_DIST = lis_opencl_loader.h lis_opencl_device.h \
-             opencl_headers/CL/cl.h opencl_headers/CL/cl_platform.h \
-             opencl_headers/CL/cl_version.h opencl_headers/CL/cl_function_types.h \
-             opencl_headers/LICENSE
-
-EXTRA_DIST += lis_matvec_opencl.h
+noinst_HEADERS = lis_matvec_opencl.h lis_opencl_loader.h \
+                 lis_opencl_mfamg_view.h lis_opencl_mfamg.h \
+                 lis_opencl_kernels.h lis_opencl_device.h \
+                 lis_opencl_state.h lis_opencl_context.h \
+                 lis_opencl_spmv.h lis_opencl_vector.h \
+                 lis_opencl_krylov_ops.h lis_opencl_ilu.h \
+                 lis_opencl_cg_bicgstab.h lis_opencl_gmres.h
+opencl_api_headers = opencl_headers/CL/cl.h opencl_headers/CL/cl_platform.h \
+                     opencl_headers/CL/cl_version.h opencl_headers/CL/cl_function_types.h
 if ENABLE_OPENCL
 AM_CPPFLAGS = -I$(srcdir)/opencl_headers
-lis_matvec_csr.lo: $(EXTRA_DIST)
+# Keep the libtool object current even with --disable-dependency-tracking.
+lis_matvec_csr.lo: $(noinst_HEADERS) $(opencl_api_headers)
 endif
+EXTRA_DIST = $(opencl_api_headers) opencl_headers/LICENSE

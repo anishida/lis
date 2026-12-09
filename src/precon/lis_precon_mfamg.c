@@ -16009,3 +16009,84 @@ lis_psolve_mfamg(
     LIS_DEBUG_FUNC_OUT;
     return LIS_SUCCESS;
 }
+
+/* Private adapter for the experimental GPU V-cycle. The native hierarchy
+ * and dense coarse solve remain the source of truth. No public ABI change.
+ */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#include "../matvec/lis_opencl_mfamg_view.h"
+
+static int lis_opencl_mfamg_coarse(void *context,const double *b,double *x)
+{
+    struct LIS_MFAMG_STRUCT *s=context;
+    return lis_mfamg_dense_solve_values(s->coarse_n,s->coarse,s->lu,
+        s->pivots,b,x,LIS_FALSE)==LIS_SUCCESS;
+}
+
+int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
+{
+    struct LIS_MFAMG_STRUCT *s;
+    int k;
+    if(!solver || !v || !solver->precon || !solver->precon->mfamg) return 0;
+    s=solver->precon->mfamg;
+    /* Grouped MFAMG uses packed factors and arbitrary row maps; the
+     * OpenCL smoother only supports fixed contiguous blocks. */
+    if(s->group_target || s->group_block_smoothing) return 0;
+    if(!s->levels || s->nlevels<1 || s->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
+       (!s->star && !s->sparse_terminal &&
+        (!s->coarse || !s->lu || !s->pivots || s->coarse_n<=0 || s->coarse_n>64)) ||
+       s->vcycle_smooth_steps<1 || s->vcycle_smooth_steps>3) return 0;
+    memset(v,0,sizeof(*v));
+    v->nlevels=s->nlevels;v->smooth_steps=s->vcycle_smooth_steps;
+    v->context=s;v->coarse=lis_opencl_mfamg_coarse;
+    v->coarse_lu=s->lu;v->coarse_pivots=s->pivots;
+    if(s->star) {
+        struct LIS_MFAMG_STAR_SOLVER *t=s->star;
+        if(t->c<=0 || t->c>64 || t->l<=0 || t->n!=s->levels[s->nlevels-1].n ||
+           t->A!=s->levels[s->nlevels-1].A) return 0;
+        v->star_core=t->c;v->star_leaves=t->l;
+        v->star_core_rows=t->core_rows;v->star_leaf_rows=t->leaf_rows;
+        v->star_partner=t->partner;v->star_d_inv=t->d_inv;v->star_d_cross=t->d_cross;
+        v->star_f=t->f;v->star_g=t->g;v->coarse_lu=t->lu;v->coarse_pivots=t->pivots;
+    } else if(s->sparse_terminal) {
+        if(s->sparse_terminal_passes<1 || s->sparse_terminal_passes>32) return 0;
+        v->sparse_passes=s->sparse_terminal_passes;
+    }
+    for(k=0;k<s->nlevels;++k) {
+        struct LIS_MFAMG_LEVEL *l=&s->levels[k];
+        lis_opencl_mfamg_level_view *a=&v->level[k];
+        if(l->group_ptr || l->group_rows || l->group_lu_ptr) return 0;
+        a->n=l->n;
+        if(!l->A || l->A->nprocs!=1 || l->n<=0) return 0;
+        if(k==s->nlevels-1 && !v->sparse_passes && !v->star_core) return l->n==s->coarse_n;
+        if(k==s->nlevels-1 && v->star_core) {
+            if(l->A->matrix_type!=LIS_MATRIX_CSR || l->A->is_splited ||
+               l->A->n!=l->n || l->A->np!=l->n) return 0;
+            a->nnz=l->A->nnz;a->ptr=l->A->ptr;a->idx=l->A->index;a->val=l->A->value;
+            return 1;
+        }
+        if(l->A->matrix_type!=LIS_MATRIX_CSR || l->A->is_splited ||
+           l->A->n!=l->n || l->A->np!=l->n ||
+           (l->smoother_type!=LIS_MFAMG_SMOOTHER_WEIGHTED_JACOBI &&
+            l->smoother_type!=LIS_MFAMG_SMOOTHER_BLOCK_JACOBI) ||
+           (k<s->nlevels-1 && (!l->aggregate || (!l->prolong && !l->prolong_half))) ||
+           (!l->diagonal_half && (!l->diagonal || l->diagonal->n!=l->n || !l->diagonal->value))) return 0;
+        a->nc=l->nc;a->nnz=l->A->nnz;a->ptr=l->A->ptr;
+        a->idx=l->A->index;a->val=l->A->value;
+        a->aggregate=l->aggregate;a->prolong=l->prolong;
+        a->diagonal=l->diagonal?l->diagonal->value:NULL;a->omega=l->omega;
+        a->aggregate_count=l->aggregate_count;a->aggregate_rank=l->aggregate_rank;
+        a->aggregate_offset=l->aggregate_offset;a->prolong_row_ptr=l->prolong_row_ptr;
+        a->prolong_half=l->prolong_half;a->diagonal_half=l->diagonal_half;
+        if(l->smoother_type==LIS_MFAMG_SMOOTHER_BLOCK_JACOBI) {
+            a->block_size=l->block_size;a->block_count=l->block_count;
+            a->block_lu=l->block_lu;a->block_lu_half=l->block_lu_half;
+            a->block_pivots=l->block_pivots;a->block_valid=l->block_valid;
+        }
+        if(k==s->nlevels-1) return l->n==s->coarse_n;
+    }
+    return 0;
+}
+#endif

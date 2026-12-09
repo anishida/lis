@@ -26,10 +26,10 @@ static int matches(const double *y, const double *expected, int n)
 static int test_device_blas(lis_opencl_state *s)
 {
     enum { N = 513 };
-    double x[N], y[N], want = 0.0, result, extreme[2];
+    double x[N], y[N], want = 0.0, result, paired, extreme[2];
     cl_mem dx = NULL, dy = NULL;
     cl_int err;
-    int i, ok = 0;
+    int i, ok = 0, mode, previous=s->spmv_policy;
     for (i = 0; i < N; ++i) {
         x[i] = (double)(i % 19 - 9);
         want += x[i] * x[i];
@@ -46,7 +46,9 @@ static int test_device_blas(lis_opencl_state *s)
         !lis_opencl_vec_dot(s, N, dx, dy, &result) ||
         !(fabs(result - want) <= 1e-10) ||
         !lis_opencl_vec_nrm2(s, N, dy, &result) ||
-        !(fabs(result - sqrt(want)) <= 1e-10))
+        !(fabs(result - sqrt(want)) <= 1e-10) ||
+        !lis_opencl_vec_dot_norm(s,N,dx,dy,&paired,&result) ||
+        !(fabs(paired-want)<=1e-10) || !(fabs(result-sqrt(want))<=1e-10))
         goto done;
     if (s->cl.clEnqueueReadBuffer(s->queue, dy, CL_TRUE, 0, sizeof(y),
                                 y, 0, NULL, NULL) != CL_SUCCESS ||
@@ -60,6 +62,38 @@ static int test_device_blas(lis_opencl_state *s)
         !lis_opencl_vec_dot(s, 2, dy, dy, &result) ||
         !(fabs(result - 424.0) <= 1e-12) ||
         lis_opencl_spmv_device(s, 2, dx, dx)) goto done;
+    for(mode=0;mode<3;++mode) {
+        const double aq[]={10.0,18.0};
+        size_t calls=s->spmv_scalar_calls;
+        s->spmv_policy=mode;
+        if(mode==1) {
+            if(lis_opencl_cg_spmv_dot(s,2,dx,dy,&result) ||
+               s->spmv_scalar_calls!=calls) goto done;
+        } else if(!lis_opencl_cg_spmv_dot(s,2,dx,dy,&result) ||
+                  s->spmv_scalar_calls!=calls+1 ||
+                  !(fabs(result-74.0)<=1e-12) ||
+                  s->cl.clEnqueueReadBuffer(s->queue,dy,CL_TRUE,0,sizeof(aq),y,0,NULL,NULL)!=CL_SUCCESS ||
+                  !matches(y,aq,2)) goto done;
+    }
+    s->spmv_policy=previous;
+    puts("PASS: scalar and auto short-row fused SpMV/DOT; group excluded");
+    {
+        int chosen=-1;
+        size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls;
+        s->spmv_policy=2;
+        if(!lis_opencl_cg_spmv_tune(s,2,dx,dy,1,&chosen) ||
+           chosen<0 || chosen>3 || s->spmv_policy!=2 ||
+           s->spmv_scalar_calls!=scalar || s->spmv_group_calls!=group) goto done;
+        if(s->tune_cached) {
+            int again=-1;
+            if(!lis_opencl_cg_spmv_tune(s,2,dx,dy,1,&again) || again!=chosen ||
+               s->spmv_scalar_calls!=scalar || s->spmv_group_calls!=group) goto done;
+        }
+        if(!lis_opencl_spmv_tune_probe(s,2,dx,dy,chosen,&result) ||
+           !(fabs(result-74.0)<=1e-12)) goto done;
+        s->spmv_policy=previous;
+        puts("PASS: measured SpMV tuning probes and counter isolation");
+    }
 
     /* Scale-safe norm: direct squaring would overflow or underflow. */
     extreme[0] = 3e200; extreme[1] = -4e200;
@@ -72,12 +106,24 @@ static int test_device_blas(lis_opencl_state *s)
                                   extreme, 0, NULL, NULL) != CL_SUCCESS ||
         !lis_opencl_vec_nrm2(s, 2, dx, &result) ||
         !(fabs(result / 5e-200 - 1.0) <= 1e-12)) goto done;
+    /* DOT remains finite while NRM2 must not square the large input. */
+    extreme[0]=3e200; extreme[1]=-4e200;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,sizeof(extreme),extreme,0,NULL,NULL)!=CL_SUCCESS)
+        goto done;
+    extreme[0]=3e-200; extreme[1]=-4e-200;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,sizeof(extreme),extreme,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_vec_dot_norm(s,2,dx,dy,&paired,&result) ||
+       !(fabs(paired-25.0)<=1e-12) || !(fabs(result/5e200-1.0)<=1e-12) ||
+       !lis_opencl_vec_dot_norm(s,2,dy,dx,&paired,&result) ||
+       !(fabs(paired-25.0)<=1e-12) || !(fabs(result/5e-200-1.0)<=1e-12)) goto done;
+    if(!lis_opencl_vec_dot_norm(s,0,NULL,NULL,&paired,&result) || paired!=0 || result!=0) goto done;
     if (!lis_opencl_vec_dot(s, 0, NULL, NULL, &result) || result != 0.0 ||
         !lis_opencl_vec_nrm2(s, 0, NULL, &result) || result != 0.0 ||
         !lis_opencl_vec_scale(s, 0, 1.0, NULL) ||
         lis_opencl_vec_axpy(s, -1, 1.0, dx, dy)) goto done;
     ok = 1;
 done:
+    s->spmv_policy=previous;
     if (s->queue) s->cl.clFinish(s->queue);
     if (dy) s->cl.clReleaseMemObject(dy);
     if (dx) s->cl.clReleaseMemObject(dx);
@@ -85,7 +131,335 @@ done:
     return ok;
 }
 
+/* Exercise the scaled kernel directly, regardless of the CG opt-in.
+ * Include multi-pass, tails, overflow, tiny values and hypot special values. */
+static int test_scaled_dot_norm(lis_opencl_state *s)
+{
+    enum { N=513 };
+    const int lengths[]={1,2,127,128,129,255,256,257,N};
+    double x[N],y[N],dot,norm,old_dot,old_norm;
+    cl_mem dx=NULL,dy=NULL;
+    cl_int err;
+    int i,k,j,n,ok=0;
+    size_t before=s->dot_norm_scaled_calls;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(x),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    dy=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(y),NULL,&err);
+    if(err!=CL_SUCCESS || !dy) goto done;
+    for(k=0;k<8;++k) {
+        for(i=0;i<N;++i) {
+            y[i]=0.0;
+            switch(k) {
+            case 0: x[i]=0.0; break;
+            case 1: x[i]=(double)(i%19-9); y[i]=x[i]; break;
+            case 2: x[i]=(i%2?-4.0:3.0)*1e300; y[i]=1e-300; break;
+            case 3: x[i]=(i%2?-4.0:3.0)*1e-300; y[i]=1e300; break;
+            case 4: x[i]=i%2?1e300:1e-300; y[i]=1e-300; break;
+            case 5: x[i]=DBL_MAX; break;
+            case 6: x[i]=i==0?NAN:1.0; break;
+            default: x[i]=i==0?NAN:(i==1?INFINITY:1.0); break;
+            }
+        }
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,sizeof(x),x,0,NULL,NULL)==CL_SUCCESS);
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,sizeof(y),y,0,NULL,NULL)==CL_SUCCESS);
+        for(j=0;j<(int)(sizeof(lengths)/sizeof(lengths[0]));++j) {
+            long double ref=0.0L, ref_dot=0.0L;
+            n=lengths[j];
+            for(i=0;i<n;++i) { ref=hypotl(ref,(long double)x[i]); ref_dot+=(long double)x[i]*y[i]; }
+            CHECK(lis_opencl_vec_dot_norm_scaled(s,n,dx,dy,&dot,&norm));
+            CHECK(lis_opencl_vec_dot_norm(s,n,dx,dy,&old_dot,&old_norm));
+            if(isnan(ref)) { CHECK(isnan(norm)); CHECK(isnan(old_norm)); }
+            else if(isinf(ref) || ref>(long double)DBL_MAX) {
+                CHECK(isinf(norm) && norm>0); CHECK(isinf(old_norm) && old_norm>0);
+            } else if(ref==0) { CHECK(norm==0); CHECK(old_norm==0); }
+            else {
+                CHECK(isfinite(norm) && fabsl((long double)norm/ref-1.0L)<=1e-12L);
+                CHECK(isfinite(old_norm) && fabsl((long double)old_norm/ref-1.0L)<=1e-12L);
+            }
+            if(k<6) {
+                CHECK(isfinite(dot) && fabsl((long double)dot-ref_dot)<=1e-12L*(1.0L+fabsl(ref_dot)));
+                CHECK(isfinite(old_dot) && fabsl((long double)old_dot-ref_dot)<=1e-12L*(1.0L+fabsl(ref_dot)));
+            }
+        }
+    }
+    CHECK(s->dot_norm_scaled_calls-before==8*sizeof(lengths)/sizeof(lengths[0]));
+    CHECK(lis_opencl_vec_dot_norm_scaled(s,0,NULL,NULL,&dot,&norm) && dot==0 && norm==0);
+    CHECK(!lis_opencl_vec_dot_norm_scaled(s,-1,dx,dy,&dot,&norm));
+    CHECK(!lis_opencl_vec_dot_norm_scaled(s,1,dx,dy,&dot,&dot));
+    ok=1;
+    printf("PASS: scaled DOT/NRM2 (72 cases, zero length and invalid arguments)\n");
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(dy) s->cl.clReleaseMemObject(dy);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Distinct right/left operands, non-power-of-two length and multiple
+ * reduction passes. Compare both modes against independent CPU CSR. */
+static int test_bicg_spmv_dots(lis_opencl_state *s)
+{
+    enum { N=513, NNZ=2*N };
+    int ptr[N+1],idx[NNZ],i,j,mode,omega,ok=0,previous=s->spmv_policy;
+    double val[NNZ],x[N],left[N],want[N],got[N],dot=0,square=0,a,b;
+    cl_mem dl=NULL;
+    cl_int err;
+    size_t before;
+    for(i=0;i<N;++i) {
+        ptr[i]=2*i;idx[2*i]=i;idx[2*i+1]=(i+1)%N;
+        val[2*i]=2;val[2*i+1]=-1;
+        x[i]=(double)(i%11-5);left[i]=(double)(i%7-3);
+    }
+    ptr[N]=NNZ;
+    for(i=0;i<N;++i) {
+        want[i]=0;
+        for(j=ptr[i];j<ptr[i+1];++j) want[i]+=val[j]*x[idx[j]];
+        dot+=left[i]*want[i];square+=want[i]*want[i];
+    }
+    s->spmv_policy=0;
+    if(!lis_opencl_csr_spmv_cached(s,N,NNZ,ptr,idx,val,x,got) || !matches(got,want,N)) goto done;
+    dl=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,sizeof(left),left,&err);
+    if(err!=CL_SUCCESS || !dl) goto done;
+    for(mode=0;mode<3;++mode) {
+        s->spmv_policy=mode;
+        for(omega=0;omega<2;++omega) {
+            before=s->bicg_spmv_dots_calls;
+            a=123;b=456;
+            if(mode==1) {
+                if(lis_opencl_bicg_spmv_dots(s,N,omega,s->buffers[3],dl,s->buffers[4],&a,&b) ||
+                   a!=123 || b!=456 || s->bicg_spmv_dots_calls!=before) goto done;
+            } else {
+                size_t scalar=s->spmv_scalar_calls;
+                if(!lis_opencl_bicg_spmv_dots(s,N,omega,s->buffers[3],dl,s->buffers[4],&a,&b) ||
+                   a!=dot || b!=(omega?square:0) || s->bicg_spmv_dots_calls!=before+1 ||
+                   s->spmv_scalar_calls!=scalar+1 ||
+                   s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+                   !matches(got,want,N)) goto done;
+            }
+        }
+    }
+    before=s->bicg_spmv_dots_calls;a=123;b=456;
+    if(lis_opencl_bicg_spmv_dots(s,N,2,s->buffers[3],dl,s->buffers[4],&a,&b) ||
+       lis_opencl_bicg_spmv_dots(s,N,0,s->buffers[3],s->buffers[4],s->buffers[4],&a,&b) ||
+       lis_opencl_bicg_spmv_dots(s,N,1,s->buffers[3],dl,s->buffers[4],&a,&a) ||
+       a!=123 || b!=456 || s->bicg_spmv_dots_calls!=before) goto done;
+    puts("PASS: BiCGSTAB fused SpMV/DOT alpha and omega, tail and group exclusion");
+    ok=1;
+done:
+    s->spmv_policy=previous;
+    if(dl) s->cl.clReleaseMemObject(dl);
+    return ok;
+}
+
 /* A failed GPU trial is transactional, including its reported metadata. */
+/* One group, tail, multi-pass, and overflow-safe norms after AXPY. */
+static int test_axpy_norm(lis_opencl_state *s)
+{
+    enum { N=513 };
+    const int lengths[]={1,127,128,129,255,256,257,513};
+    double x[N],y[N],ref[N],got[N],norm,want,scale;
+    cl_mem dx=NULL,dy=NULL;
+    cl_int err;
+    int i,j,k,ok=0,n;
+    size_t before=s->axpy_norm_calls;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(x),NULL,&err);
+    CHECK(err==CL_SUCCESS && dx);
+    dy=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(y),NULL,&err);
+    CHECK(err==CL_SUCCESS && dy);
+    for(k=0;k<3;++k) {
+        scale=k==0?1.0:k==1?1e200:1e-200;
+        for(i=0;i<N;++i) { x[i]=(i%7-3)*scale; y[i]=(i%11-5)*scale; }
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,sizeof(x),x,0,NULL,NULL)==CL_SUCCESS);
+        for(j=0;j<(int)(sizeof(lengths)/sizeof(lengths[0]));++j) {
+            n=lengths[j]; want=0;
+            for(i=0;i<n;++i) { ref[i]=y[i]-0.5*x[i]; want=hypot(want,ref[i]); }
+            CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,sizeof(y),y,0,NULL,NULL)==CL_SUCCESS);
+            CHECK(lis_opencl_vec_axpy_norm(s,n,-0.5,dx,dy,&norm));
+            CHECK(isfinite(norm) && fabs(norm/want-1.0)<1e-12);
+            CHECK(s->cl.clEnqueueReadBuffer(s->queue,dy,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+            for(i=0;i<n;++i) CHECK(fabs((got[i]-ref[i])/scale)<1e-12);
+            for(i=n;i<N;++i) CHECK(got[i]==y[i]);
+        }
+    }
+    CHECK(!lis_opencl_vec_axpy_norm(s,N,1,dx,dx,&norm));
+    CHECK(!lis_opencl_vec_axpy_norm(s,-1,1,dx,dy,&norm));
+    CHECK(!lis_opencl_vec_axpy_norm(s,N,NAN,dx,dy,&norm));
+    CHECK(lis_opencl_vec_axpy_norm(s,0,1,NULL,NULL,&norm) && norm==0);
+    CHECK(s->axpy_norm_calls-before==24);
+    puts("PASS: fused AXPY/NRM2 stable norm, tail and invalid arguments (24 cases)");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    if(dy) s->cl.clReleaseMemObject(dy);
+    return ok;
+}
+
+/* Dense overlapping basis vectors, exact binary fractions, all tail
+ * widths and the maximum supported basis size. Compare independent CPU
+ * sum and the original sequence of device AXPYs. */
+static int test_gmres_update(lis_opencl_state *s)
+{
+    enum { N=513, K=128 };
+    cl_mem z[K]={0},x=NULL,y=NULL,bad[K];
+    double basis[N],initial[N],expected[N],got[N],ref[N],a[K];
+    const int counts[]={1,2,3,4,5,7,128};
+    int i,j,k,c,ok=0;
+    cl_int err;
+    size_t before;
+    for(i=0;i<N;++i) initial[i]=(i%13-6)*0.125;
+    for(j=0;j<K;++j) {
+        a[j]=(j%9-4)*0.25;
+        for(i=0;i<N;++i) basis[i]=((i+3*j)%17-8)*0.125;
+        z[j]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,sizeof(basis),basis,&err);
+        CHECK(err==CL_SUCCESS && z[j]);
+    }
+    x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(initial),NULL,&err);
+    CHECK(err==CL_SUCCESS && x);
+    y=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(initial),NULL,&err);
+    CHECK(err==CL_SUCCESS && y);
+    for(c=0;c<(int)(sizeof(counts)/sizeof(counts[0]));++c) {
+        k=counts[c]; memcpy(expected,initial,sizeof(initial));
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,x,CL_TRUE,0,sizeof(initial),initial,0,NULL,NULL)==CL_SUCCESS);
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,y,CL_TRUE,0,sizeof(initial),initial,0,NULL,NULL)==CL_SUCCESS);
+        for(j=0;j<k;++j) {
+            CHECK(lis_opencl_vec_axpy(s,N,a[j],z[j],y));
+            for(i=0;i<N;++i) expected[i]+=a[j]*(((i+3*j)%17-8)*0.125);
+        }
+        before=s->gmres_update_launches;
+        CHECK(lis_opencl_gmres_update(s,N,k,z,a,x));
+        CHECK(s->gmres_update_launches-before==((size_t)k+3)/4);
+        CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+        CHECK(s->cl.clEnqueueReadBuffer(s->queue,y,CL_TRUE,0,sizeof(ref),ref,0,NULL,NULL)==CL_SUCCESS);
+        CHECK(matches(got,expected,N) && matches(got,ref,N));
+    }
+    before=s->gmres_update_launches;
+    memcpy(bad,z,sizeof(bad)); bad[K-1]=x;
+    CHECK(!lis_opencl_gmres_update(s,N,K,bad,a,x));
+    bad[K-1]=NULL;
+    CHECK(!lis_opencl_gmres_update(s,N,K,bad,a,x));
+    a[K-1]=NAN;
+    CHECK(!lis_opencl_gmres_update(s,N,K,z,a,x));
+    CHECK(!lis_opencl_gmres_update(s,N,0,z,a,x));
+    CHECK(!lis_opencl_gmres_update(s,N,129,z,a,x));
+    CHECK(!lis_opencl_gmres_update(s,0,1,z,a,x));
+    CHECK(!lis_opencl_gmres_update(s,N,1,NULL,a,x));
+    CHECK(!lis_opencl_gmres_update(s,N,1,z,NULL,x));
+    CHECK(s->gmres_update_launches==before);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(got,expected,N));
+    puts("PASS: batched GMRES solution update, CPU and AXPY comparison, tails and invalid arguments");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(x) s->cl.clReleaseMemObject(x);
+    if(y) s->cl.clReleaseMemObject(y);
+    for(j=0;j<K;++j) if(z[j]) s->cl.clReleaseMemObject(z[j]);
+    return ok;
+}
+
+/* Orthogonal disjoint two-entry basis, near-dependent input, tail,
+ * multiple batches, and scaled norms. Also exercise restarted GMRES. */
+static int test_cgs2(lis_opencl_state *s)
+{
+    enum { N=513, K=128, M=33 };
+    cl_mem v[K]={0},w=NULL;
+    double basis[N],input[N],got[N],h[K],norm,scale,want,orth;
+    double val[3*M],rhs[M],x[M],diag[M],residual;
+    int ptr[M+1],idx[3*M],nnz=0,iter;
+    int counts[]={1,4,7,128}, i,j,k,c,mode,ok=0;
+    cl_int err;
+    size_t before=s->cgs2_reads,update_before,norm_before;
+    for(k=0;k<K;++k) {
+        memset(basis,0,sizeof(basis)); basis[2*k]=0.6; basis[2*k+1]=0.8;
+        v[k]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,sizeof(basis),basis,&err);
+        CHECK(err==CL_SUCCESS && v[k]);
+    }
+    w=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(input),NULL,&err);
+    CHECK(err==CL_SUCCESS && w);
+    for(mode=0;mode<3;++mode) {
+        scale=mode==0?1.0:mode==1?1e200:1e-200;
+        for(c=0;c<4;++c) {
+            k=counts[c]; memset(input,0,sizeof(input));
+            for(j=0;j<k;++j) {
+                double a=(j%7+1)*scale;
+                input[2*j]=0.6*a; input[2*j+1]=0.8*a;
+            }
+            input[N-1]=1e-8*scale;
+            CHECK(s->cl.clEnqueueWriteBuffer(s->queue,w,CL_TRUE,0,sizeof(input),input,0,NULL,NULL)==CL_SUCCESS);
+            CHECK(lis_opencl_cgs2(s,N,k,v,w,h,&norm));
+            CHECK(isfinite(norm) && fabs(norm/(1e-8*scale)-1)<1e-10);
+            CHECK(s->cl.clEnqueueReadBuffer(s->queue,w,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+            for(j=0;j<k;++j) {
+                CHECK(fabs(h[j]/scale-(j%7+1))<1e-12);
+                orth=0.6*(got[2*j]/norm)+0.8*(got[2*j+1]/norm);
+                CHECK(fabs(orth)<1e-12);
+            }
+            for(i=0;i<N;++i) {
+                double reconstructed=got[i]/scale;
+                if(i<2*k) reconstructed+=(i%2?0.8:0.6)*(h[i/2]/scale);
+                CHECK(fabs(reconstructed-input[i]/scale)<1e-12);
+            }
+        }
+    }
+    { const char *device=getenv("LIS_OPENCL_GMRES_DEVICE_CGS2");
+      CHECK(s->cgs2_reads-before==(device && !strcmp(device,"1")?12:24)); }
+    /* Both coefficient passes must reject a nonfinite projection, without publishing h. */
+    memset(input,0,sizeof(input));input[0]=INFINITY;h[0]=123.0;
+    CHECK(s->cl.clEnqueueWriteBuffer(s->queue,w,CL_TRUE,0,sizeof(input),input,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(!lis_opencl_cgs2(s,N,1,v,w,h,&norm) && h[0]==123.0);
+    CHECK(!lis_opencl_cgs2(s,N,0,v,w,h,&norm));
+    CHECK(!lis_opencl_cgs2(s,N,129,v,w,h,&norm));
+    CHECK(!lis_opencl_cgs2(s,N,1,v,v[0],h,&norm));
+    CHECK(!lis_opencl_cgs2(s,N,1,NULL,w,h,&norm));
+    /* Strictly diagonally dominant nonsymmetric tridiagonal system. */
+    want=0;
+    for(i=0;i<M;++i) {
+        ptr[i]=nnz; rhs[i]=0; x[i]=0; diag[i]=1.0/(4.0+0.01*i);
+        if(i>0) { idx[nnz]=i-1; val[nnz++]=-1.5; rhs[i]-=1.5; }
+        idx[nnz]=i; val[nnz++]=4.0+0.01*i; rhs[i]+=4.0+0.01*i;
+        if(i+1<M) { idx[nnz]=i+1; val[nnz++]=-0.5; rhs[i]-=0.5; }
+        want=hypot(want,rhs[i]);
+    }
+    ptr[M]=nnz;
+    before=s->cgs2_reads;
+    update_before=s->gmres_update_launches;norm_before=s->gmres_reused_norm_reads;
+    CHECK(lis_opencl_gmres_trial(s,M,nnz,ptr,idx,val,rhs,rhs,diag,x,1/want,1e-10,200,8,&iter,&residual));
+    CHECK(iter>8 && residual<=1e-10);
+    for(i=0;i<M;++i) CHECK(fabs(x[i]-1.0)<1e-8);
+    { const char *opt=getenv("LIS_OPENCL_GMRES_CGS2");
+      CHECK((s->cgs2_reads>before)==(opt && !strcmp(opt,"1"))); }
+    { const char *opt=getenv("LIS_OPENCL_GMRES_BATCH_UPDATE");
+      size_t expected=(size_t)(iter/8)*2+((size_t)(iter%8)+3)/4;
+      CHECK(s->gmres_update_launches-update_before==(opt && !strcmp(opt,"1")?expected:0)); }
+    { const char *opt=getenv("LIS_OPENCL_GMRES_REUSE_NORM");
+      CHECK((s->gmres_reused_norm_reads>norm_before)==(opt && !strcmp(opt,"1")));
+      CHECK(s->gmres_reused_norm_reads-norm_before<(size_t)iter); }
+    puts("PASS: GMRES batched solution update solver path and restart counter");
+    /* Six decades in the diagonal; nonsymmetric upper bidiagonal,
+     * without preconditioning, so the scale separation is retained. */
+    nnz=0; want=0;
+    for(i=0;i<M;++i) {
+        double d=pow(10.0,-6.0*i/(M-1));
+        ptr[i]=nnz; rhs[i]=d; x[i]=0;
+        idx[nnz]=i; val[nnz++]=d;
+        if(i+1<M) { idx[nnz]=i+1; val[nnz++]=-0.01*d; rhs[i]-=0.01*d; }
+        want=hypot(want,rhs[i]);
+    }
+    ptr[M]=nnz;
+    CHECK(lis_opencl_gmres_trial(s,M,nnz,ptr,idx,val,rhs,rhs,NULL,x,1/want,1e-10,100,M,&iter,&residual));
+    CHECK(iter>3 && residual<=1e-10);
+    for(i=0;i<M;++i) CHECK(fabs(x[i]-1.0)<1e-3);
+    puts("PASS: CGS2 batched projections, orthogonality, reconstruction, scaled near-dependence and nonsymmetric restart");
+    puts("PASS: CGS2 six-decade nonsymmetric system (independent CPU certification)");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(w) s->cl.clReleaseMemObject(w);
+    for(k=0;k<K;++k) if(v[k]) s->cl.clReleaseMemObject(v[k]);
+    return ok;
+}
+
 static int test_resident_krylov(lis_opencl_state *s)
 {
     const int ptr[] = {0, 2, 5, 7};
@@ -99,24 +473,68 @@ static int test_resident_krylov(lis_opencl_state *s)
     const double bad_diag[] = {0.25, -0.25, 1.0/3.0};
     double x[3], residual, bnrm;
     int iter, method, pc;
+    const char *fusion=getenv("LIS_OPENCL_BICGSTAB_FUSED_RHO");
+    const int fused=fusion && !strcmp(fusion,"1");
+    const char *spmv=getenv("LIS_OPENCL_BICGSTAB_FUSED_SPMV");
+    const int spmv_fused=spmv && !strcmp(spmv,"1") && s->spmv_policy!=1 && s->spmv_policy!=3;
+    const char *jacobi=getenv("LIS_OPENCL_BICGSTAB_FUSED_JACOBI");
+    const int jacobi_fused=jacobi && !strcmp(jacobi,"1");
     for (method=0;method<2;++method) {
         const double *a=method?nonsym:spd, *rhs=method?b2:b;
         const double *r=method?r2:r0;
         bnrm=1.0/hypot(hypot(rhs[0],rhs[1]),rhs[2]);
         for (pc=0;pc<2;++pc) {
             const double *d=pc?diag:NULL;
+            size_t before=s->dot_norm_scaled_calls;
             memcpy(x,initial,sizeof(x));
             iter=-1; residual=99;
             if (lis_opencl_krylov_trial(s,method,3,7,ptr,idx,a,rhs,r,d,
                    x,bnrm,1e-12,1,&iter,&residual) ||
                 memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99)
                 return 0;
+            if(method && s->dot_norm_scaled_calls!=before) return 0;
+            size_t spmv_before=s->bicg_spmv_dots_calls;
+            size_t jacobi_before=s->bicg_jacobi_calls;
             if (!lis_opencl_krylov_trial(s,method,3,7,ptr,idx,a,rhs,r,d,
                    x,bnrm,1e-12,20,&iter,&residual) ||
                 iter<1 || iter>20 || !(residual<=1e-12) ||
                 !matches(x,exact,3)) return 0;
+            if(s->bicg_jacobi_calls-jacobi_before!=(size_t)(method && pc && jacobi_fused?2*iter:0)) return 0;
+            if(method && (spmv_fused?
+                   (s->bicg_spmv_dots_calls-spmv_before!=(size_t)(2*iter-1) &&
+                    s->bicg_spmv_dots_calls-spmv_before!=(size_t)(2*iter)):
+                   s->bicg_spmv_dots_calls!=spmv_before)) return 0;
+            if(method && (iter<2 || (fused?
+                   (s->dot_norm_scaled_calls-before!=(size_t)(iter-1) &&
+                    s->dot_norm_scaled_calls-before!=(size_t)iter):
+                   s->dot_norm_scaled_calls!=before))) return 0;
         }
     }
+    /* Early alpha-step convergence must not enter the omega step or the
+     * fused reduction, even when the optional BiCGSTAB path is enabled. */
+    {
+        const int ip[]={0,1,2,3}, ii[]={0,1,2};
+        const double ia[]={1,1,1}, ib[]={1,2,3};
+        const double id[]={1,1,1};
+        size_t jacobi_before=s->bicg_jacobi_calls;
+        size_t before=s->dot_norm_scaled_calls, spmv_before=s->bicg_spmv_dots_calls;
+        memset(x,0,sizeof(x)); iter=-1; residual=99;
+        if(!lis_opencl_krylov_trial(s,1,3,3,ip,ii,ia,ib,ib,NULL,x,
+                1.0/hypot(hypot(1,2),3),1e-12,20,&iter,&residual) ||
+           iter!=1 || residual!=0 || !matches(x,ib,3) ||
+           s->dot_norm_scaled_calls!=before ||
+           s->bicg_spmv_dots_calls-spmv_before!=(size_t)spmv_fused ||
+           s->bicg_jacobi_calls!=jacobi_before) return 0;
+        memset(x,0,sizeof(x)); iter=-1; residual=99;
+        if(!lis_opencl_krylov_trial(s,1,3,3,ip,ii,ia,ib,ib,id,x,
+                1.0/hypot(hypot(1,2),3),1e-12,20,&iter,&residual) ||
+           iter!=1 || residual!=0 || !matches(x,ib,3) ||
+           s->bicg_jacobi_calls-jacobi_before!=(size_t)(jacobi_fused?2:0)) return 0;
+    }
+    printf("PASS: BiCGSTAB RHO/NRM2 fusion %s, early convergence and rollback\n",
+           fused?"ON":"OFF");
+    printf("PASS: BiCGSTAB fused SpMV/DOT solver path %s, early convergence\n",spmv_fused?"ON":"OFF");
+    printf("PASS: BiCGSTAB fused Jacobi solver path %s, identity exclusion and early convergence\n",jacobi_fused?"ON":"OFF");
     /* Restarted GMRES: force one incomplete cycle and then converge. */
     for (pc=0;pc<2;++pc) {
         const double *d=pc?diag:NULL;
@@ -125,9 +543,14 @@ static int test_resident_krylov(lis_opencl_state *s)
         if (lis_opencl_gmres_trial(s,3,7,ptr,idx,nonsym,b2,r2,d,x,
                 bnrm,1e-12,1,2,&iter,&residual) ||
             memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
-        if (!lis_opencl_gmres_trial(s,3,7,ptr,idx,nonsym,b2,r2,d,x,
-                bnrm,1e-12,100,2,&iter,&residual) ||
-            iter<=2 || !(residual<=1e-12) || !matches(x,exact,3)) return 0;
+        {
+            const char *opt=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
+            size_t before=s->axpy_norm_calls;
+            if (!lis_opencl_gmres_trial(s,3,7,ptr,idx,nonsym,b2,r2,d,x,
+                    bnrm,1e-12,100,2,&iter,&residual) ||
+                iter<=2 || !(residual<=1e-12) || !matches(x,exact,3) ||
+                s->axpy_norm_calls-before!=(size_t)(opt && !strcmp(opt,"1")?iter:0)) return 0;
+        }
     }
     memcpy(x,initial,sizeof(x));
     iter=-1; residual=99;
@@ -136,6 +559,1610 @@ static int test_resident_krylov(lis_opencl_state *s)
         memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99)
         return 0;
     return 1;
+}
+
+/* A level-scheduled LU solve, with and without row/column permutations
+ * and equilibration. Compare against an independent serial reference. */
+static cl_int CL_API_CALL test_reject_command(cl_uint,cl_command_queue *,
+    lis_cl_command_buffer,cl_uint,const cl_event *,cl_event *);
+
+static int test_ilu_levels(lis_opencl_state *s)
+{
+    int lc[]={0,1,2}, uc[]={2,1,0};
+    int l1[]={0},l2[]={0,1},u0[]={1,2},u1[]={2};
+    int *li[]={NULL,l1,l2},*ui[]={u0,u1,NULL};
+    double l1v[]={0.5},l2v[]={-0.125,0.25},u0v[]={1,-2},u1v[]={0.5};
+    const float fl[]={0.5f,-0.125f,0.25f},fu[]={1,-2,0.5f};
+    uint16_t h1[]={0x4000},h2[]={0xa400,0x2800},h3[]={0x3800,0xbc00},h4[]={0x4400};
+    uint16_t *hl[]={NULL,h1,h2},*hu[]={h3,h4,NULL};
+    const int16_t sl[]={0,-2,3},su[]={1,-3,0};
+    double *lv[]={NULL,l1v,l2v},*uv[]={u0v,u1v,NULL};
+    double d[]={0.25,0.5,1.0/3.0};
+    int perm[]={2,0,1}, colperm[]={1,2,0};
+    double rs[]={2,3,4}, cs[]={0.5,2,1.5};
+    double b[]={3,-1,2}, b2[]={6,-2,4},ref[3],ref2[3],tmp[3],got[3];
+    cl_mem db=NULL,dx=NULL,db2=NULL,dx2=NULL;
+    cl_int err;
+    int mode,packed,cmdmode,batchmode,i,j,k,ok=0,recorded=0;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                            sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    db2=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b2),b2,&err);
+    if(err!=CL_SUCCESS || !db2) goto done;
+    dx2=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b2),NULL,&err);
+    if(err!=CL_SUCCESS || !dx2) goto done;
+    for(batchmode=0;batchmode<2;++batchmode) for(cmdmode=0;cmdmode<2-batchmode;++cmdmode)
+    for(mode=0;mode<2;++mode) for(packed=0;packed<3;++packed) {
+        for(i=0;i<3;++i) tmp[i]=mode?rs[i]*b[perm[i]]:b[i];
+        for(i=0;i<3;++i)
+            for(j=0;j<lc[i];++j) tmp[i]-=lv[i][j]*tmp[li[i][j]];
+        for(i=2;i>=0;--i) {
+            for(j=0;j<uc[i];++j) tmp[i]-=uv[i][j]*tmp[ui[i][j]];
+            tmp[i]*=d[i];
+        }
+        for(i=0;i<3;++i) {
+            k=mode?colperm[i]:i;
+            ref[mode?perm[k]:i]=tmp[i]*(mode?cs[k]:1);
+        }
+        for(i=0;i<3;++i) ref2[i]=2*ref[i];
+        if(!lis_opencl_ilu_setup_packed(s,3,lc,li,packed?NULL:lv,uc,ui,packed?NULL:uv,d,
+                 mode?perm:NULL,mode?colperm:NULL,mode?rs:NULL,mode?cs:NULL,
+                 packed==1?fl:NULL,packed==1?fu:NULL,packed==2?hl:NULL,packed==2?hu:NULL,
+                 packed==2?sl:NULL,packed==2?su:NULL) ||
+           s->ilu.tri[0].mode!=packed || s->ilu.tri[1].mode!=packed ||
+           s->ilu.tri[0].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8) ||
+           s->ilu.tri[1].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8)) goto done;
+        s->ilu.cmd_policy=cmdmode;
+        if(batchmode) {
+            lis_opencl_ilu_batch_prepare(s);
+            if(!s->ilu.tri[0].batch_local || !s->ilu.tri[1].batch_local) goto done;
+        } else {
+            /* Environment must not alter this direct/command test. */
+            s->ilu.tri[0].batch_local=s->ilu.tri[1].batch_local=0;
+        }
+        if(!lis_opencl_ilu_apply(s,3,db,dx) ||
+           lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),
+                                       got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,3)) goto done;
+        if(s->ilu.cmd_replays ? (s->ilu.direct_applies || s->ilu.direct_level_launches) :
+           (s->ilu.direct_applies!=1 || s->ilu.direct_level_launches!=(batchmode?0u:6u))) goto done;
+        if(s->ilu.direct_batch_launches!=(batchmode?2u:0u) ||
+           s->ilu.direct_batched_levels!=(batchmode?6u:0u)) goto done;
+        if(cmdmode) {
+            if(!lis_opencl_ilu_apply(s,3,db2,dx2) ||
+               lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
+               s->cl.clEnqueueReadBuffer(s->queue,dx2,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,ref2,3)) goto done;
+            if(s->ilu.cmd_records) {
+                ++recorded;
+                if(s->ilu.cmd_records!=1 || s->ilu.cmd_replays!=2 ||
+                   s->ilu.cmd_kernels!=(size_t)(6+2*mode) || s->ilu.cmd_fallbacks ||
+                   !!s->ilu.cmd_in!=!!mode) goto done;
+                s->ilu.cmd_api.enqueue=test_reject_command;
+                if(!lis_opencl_ilu_apply(s,3,db,dx) || s->ilu.cmd ||
+                   s->ilu.cmd_fallbacks!=1 || s->ilu.cmd_replays!=2 ||
+                   s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+                   !matches(got,ref,3)) goto done;
+            } else if(s->ilu.cmd_fallbacks!=1 || s->ilu.cmd_replays) goto done;
+        } else if(s->ilu.cmd_records || s->ilu.cmd_replays || s->ilu.cmd_fallbacks) goto done;
+        lis_opencl_ilu_destroy(s);
+    }
+    puts("PASS: ILU batched triangular levels, FP64/packed factors and permutation");
+    if(recorded) printf("PASS: actual ILU command-buffer replay in %d/6 factor configurations\\n",recorded);
+    else puts("SKIP: ILU command-buffer 1.0 unavailable; direct fallback verified");
+    /* Nonfinite packed values, missing paired factor and invalid row scaling. */
+    h1[0]=0x7c00;
+    if(lis_opencl_ilu_setup_packed(s,3,lc,li,NULL,uc,ui,NULL,d,NULL,NULL,NULL,NULL,
+         NULL,NULL,hl,hu,sl,su)) goto done;
+    if(lis_opencl_ilu_setup_packed(s,3,lc,li,NULL,uc,ui,NULL,d,NULL,NULL,NULL,NULL,
+         fl,NULL,NULL,NULL,NULL,NULL)) goto done;
+    /* Reject an invalid lower dependency before any launch. */
+    l1[0]=1;
+    if(lis_opencl_ilu_setup(s,3,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL))
+        goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_ilu_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    if(db2) s->cl.clReleaseMemObject(db2);
+    if(dx2) s->cl.clReleaseMemObject(dx2);
+    return ok;
+}
+
+/* Two interleaved chains with a nontrivial level width and a batch tail.
+ * Exactly 65 levels per factor: four launches rather than 130. */
+static int test_ilu_batch_tail(lis_opencl_state *s)
+{
+    enum { N=130 };
+    int lc[N],uc[N],li0[N],ui0[N],*li[N],*ui[N],i,ok=0;
+    double lv0[N],uv0[N],*lv[N],*uv[N],d[N],b[N],ref[N],got[N];
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    for(i=0;i<N;++i) {
+        lc[i]=i>=2; uc[i]=i<N-2; li0[i]=i-2; ui0[i]=i+2;
+        li[i]=&li0[i];ui[i]=&ui0[i];lv[i]=&lv0[i];uv[i]=&uv0[i];
+        lv0[i]=0.125;uv0[i]=-0.25;d[i]=0.5;b[i]=1+(i%7);ref[i]=b[i];
+    }
+    for(i=2;i<N;++i) ref[i]-=lv0[i]*ref[i-2];
+    for(i=N-1;i>=0;--i) { if(uc[i]) ref[i]-=uv0[i]*ref[i+2];ref[i]*=d[i]; }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    if(!lis_opencl_ilu_setup(s,N,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL)) goto done;
+    s->ilu.cmd_policy=0;s->ilu.batch_hybrid=0;
+    lis_opencl_ilu_batch_prepare(s);
+    s->ilu.tri[0].batch_hybrid=s->ilu.tri[1].batch_hybrid=0;
+    if(s->ilu.tri[0].levels!=65 || s->ilu.tri[1].levels!=65 ||
+       s->ilu.tri[0].batch_local<2 || s->ilu.tri[1].batch_local<2 ||
+       !lis_opencl_ilu_apply(s,N,db,dx) ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,N) || s->ilu.direct_batch_launches!=4 ||
+       s->ilu.direct_batched_levels!=130 || s->ilu.direct_level_launches) goto done;
+    /* Hybrid mode keeps the single tail level on the ordinary path. */
+    s->ilu.tri[0].batch_hybrid=s->ilu.tri[1].batch_hybrid=1;
+    if(!lis_opencl_ilu_apply(s,N,db,dx) ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,N) || s->ilu.direct_batch_launches!=6 ||
+       s->ilu.direct_batched_levels!=258 || s->ilu.direct_level_launches!=2) goto done;
+    s->ilu.tri[0].batch_hybrid=s->ilu.tri[1].batch_hybrid=0;
+    /* Force only the upper factor onto the portable direct path. */
+    s->ilu.tri[1].batch_local=0;
+    if(!lis_opencl_ilu_apply(s,N,db,dx) ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,N) || s->ilu.direct_batch_launches!=8 ||
+       s->ilu.direct_batched_levels!=323 || s->ilu.direct_level_launches!=67) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_ilu_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    if(ok) puts("PASS: ILU batched level chunk boundary and mixed direct fallback");
+    return ok;
+}
+
+/* Dense triangular chains exercise multi-lane dot products, packed
+ * storage and the last batch. Also verify measured selection preserves
+ * the original RHS and excludes probes from the production counters. */
+static int test_ilu_cooperative(lis_opencl_state *s)
+{
+    enum { N=12, NZ=N*(N-1)/2 };
+    int lc[N],uc[N],li0[N][N],ui0[N][N],*li[N],*ui[N],i,j,mode,k,ok=0;
+    double lv0[N][N],uv0[N][N],*lv[N],*uv[N],d[N],b[N],ref[N],got[N];
+    uint16_t hl0[N][N],hu0[N][N],*hl[N],*hu[N];
+    float fl[NZ],fu[NZ];
+    int16_t scale[N]={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    for(i=0,k=0;i<N;++i) {
+        lc[i]=i;uc[i]=N-i-1;li[i]=li0[i];ui[i]=ui0[i];lv[i]=lv0[i];uv[i]=uv0[i];
+        hl[i]=hl0[i];hu[i]=hu0[i];d[i]=0.5;b[i]=1+i%5;ref[i]=b[i];
+        for(j=0;j<lc[i];++j) { li[i][j]=j;lv[i][j]=0.125;hl[i][j]=0x3000;fl[k++]=0.125f; }
+    }
+    for(i=0,k=0;i<N;++i)
+        for(j=0;j<uc[i];++j) { ui[i][j]=i+j+1;uv[i][j]=-0.125;hu[i][j]=0xb000;fu[k++]=-0.125f; }
+    for(i=0;i<N;++i) for(j=0;j<lc[i];++j) ref[i]-=lv[i][j]*ref[li[i][j]];
+    for(i=N-1;i>=0;--i) { for(j=0;j<uc[i];++j) ref[i]-=uv[i][j]*ref[ui[i][j]];ref[i]*=d[i]; }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(mode=0;mode<3;++mode) {
+        if(!lis_opencl_ilu_setup_packed(s,N,lc,li,mode?NULL:lv,uc,ui,mode?NULL:uv,d,
+           NULL,NULL,NULL,NULL,mode==1?fl:NULL,mode==1?fu:NULL,
+           mode==2?hl:NULL,mode==2?hu:NULL,mode==2?scale:NULL,mode==2?scale:NULL)) goto done;
+        s->ilu.cmd_policy=0;s->ilu.batch_auto=0;s->ilu.batch_hybrid=0;
+        lis_opencl_ilu_batch_prepare(s);
+        if(!s->ilu.tri[0].batch_local || !s->ilu.tri[1].batch_local ||
+           !lis_opencl_ilu_cooperative_prepare(s) ||
+           !lis_opencl_ilu_apply(s,N,db,dx) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,N) || s->ilu.cooperative_launches!=2) goto done;
+        for(i=0;i<2;++i) {
+            s->ilu.full_local[i]=s->ilu.tri[i].batch_local;
+            s->ilu.hybrid_local[i]=s->ilu.tri[i].batch_local;
+        }
+        if(!lis_opencl_ilu_has_cooperative(&s->ilu,N)) goto done;
+        lis_opencl_ilu_select_mode(&s->ilu,2);
+        if(s->ilu.cooperative_enabled) goto done;
+        lis_opencl_ilu_select_mode(&s->ilu,3);
+        if(!s->ilu.cooperative_enabled) goto done;
+        s->ilu.batch_auto=1;s->ilu.batch_decided=0;
+        if(!lis_opencl_ilu_apply(s,N,db,dx) || !s->ilu.batch_decided || s->ilu.direct_applies!=2 ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,N) ||
+           s->cl.clEnqueueReadBuffer(s->queue,db,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,b,N)) goto done;
+        lis_opencl_ilu_destroy(s);
+    }
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_ilu_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    if(ok) puts("PASS: cooperative ILU FP64/FP32/FP16 and measured dispatch counter isolation");
+    return ok;
+}
+
+/* A scalar two-level V-cycle with an independently computed reference.
+ * The terminal solve intentionally uses the host callback. */
+static int test_amg_coarse(void *ctx,const double *b,double *x)
+{
+    x[0]=b[0] / *(const double *)ctx;
+    return 1;
+}
+
+static int test_amg_cycle(lis_opencl_state *s)
+{
+    const int ptr[]={0,1,2},idx[]={0,1},aggregate[]={0,0};
+    const double val[]={2,3},diag[]={2,3},prolong[]={1,1};
+    double b[]={2,6},coarse=5,ref[2],got[2],correction;
+    int pivot=0;
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int i,mode,ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    v.nlevels=2;v.smooth_steps=1;v.context=&coarse;v.coarse=test_amg_coarse;
+    v.level[0].n=2;v.level[0].nc=1;v.level[0].nnz=2;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].diagonal=diag;v.level[0].aggregate=aggregate;
+    v.level[0].prolong=prolong;v.level[0].omega=0.6;
+    v.level[1].n=1;
+    for(i=0;i<2;++i) ref[i]=0.6*b[i]/diag[i];
+    correction=(b[0]-val[0]*ref[0]+b[1]-val[1]*ref[1])/coarse;
+    for(i=0;i<2;++i) {
+        ref[i]+=correction;
+        ref[i]+=0.6*(b[i]-val[i]*ref[i])/diag[i];
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                            sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(mode=0;mode<2;++mode) {
+        if(mode==0 && policy && !strcmp(policy,"gpu")) continue;
+        v.coarse_lu=mode?&coarse:NULL;v.coarse_pivots=mode?&pivot:NULL;
+        if(!lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,2,db,dx) ||
+           !lis_opencl_amg_coarse_ok(s) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,2)) goto done;
+        if(!s->amg.cmd_replays &&
+           (s->amg.restrict_fused_calls!=(size_t)!!s->amg.restrict_fused ||
+            s->amg.restrict_direct_calls!=(size_t)!s->amg.restrict_fused)) goto done;
+        if(mode && (!policy || strcmp(policy,"cpu"))) {
+            if(s->amg.coarse_gpu_calls!=1 || s->amg.coarse_cpu_calls ||
+               s->amg.coarse_rhs || s->amg.coarse_x) goto done;
+        } else if(s->amg.coarse_cpu_calls!=1 || s->amg.coarse_gpu_calls) goto done;
+        lis_opencl_amg_destroy(s);
+    }
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* CPU reference for a deliberately nonsymmetric three-level cycle. */
+static void test_smooth_cpu(const lis_opencl_mfamg_level_view *l,
+                            const double *b,double *x,int steps,int initial)
+{
+    double next[5],sum;
+    int i,j,k;
+    for(k=0;k<steps;++k) {
+        for(i=0;i<l->n;++i) {
+            double d=l->diagonal_half?lis_opencl_half_value(l->diagonal_half[i]):l->diagonal[i];
+            if(initial && !k) next[i]=l->omega*b[i]/d;
+            else {
+                sum=0;
+                for(j=l->ptr[i];j<l->ptr[i+1];++j) sum+=l->val[j]*x[l->idx[j]];
+                next[i]=x[i]+l->omega*(b[i]-sum)/d;
+            }
+        }
+        memcpy(x,next,(size_t)l->n*sizeof(double));
+    }
+}
+static void test_smooth_cycle_cpu(const lis_opencl_mfamg_view *v,int level,
+                                 const double *b,double *x)
+{
+    const lis_opencl_mfamg_level_view *l=&v->level[level];
+    double bc[5]={0},xc[5]={0},sum;
+    int i,j;
+    if(level==v->nlevels-1) { x[0]=b[0]/v->coarse_lu[0];return; }
+    test_smooth_cpu(l,b,x,v->smooth_steps,1);
+    for(i=0;i<l->n;++i) {
+        sum=0;
+        for(j=l->ptr[i];j<l->ptr[i+1];++j) sum+=l->val[j]*x[l->idx[j]];
+        bc[l->aggregate[i]]+=l->prolong[i]*(b[i]-sum);
+    }
+    test_smooth_cycle_cpu(v,level+1,bc,xc);
+    for(i=0;i<l->n;++i) x[i]+=l->prolong[i]*xc[l->aggregate[i]];
+    test_smooth_cpu(l,b,x,v->smooth_steps,0);
+}
+static int test_amg_fused_smooth(lis_opencl_state *s)
+{
+    const int ptr[]={0,2,4,7,9,11},idx[]={0,2,1,4,0,2,3,1,3,2,4};
+    const int agg[]={2,0,2,0,2},ptr1[]={0,2,4,6},idx1[]={0,1,1,2,0,2},agg1[]={0,0,0};
+    const double val[]={4,-1,3,2,-2,5,1,-1,4,2,3},d[]={4,3,5,4,3},p[]={1,-0.5,2,0.5,-1};
+    const double val1[]={3,-1,4,1,-2,5},d1[]={3,4,5},p1[]={1,0.5,1};
+    const uint16_t dh[]={0x4400,0x4200,0x4500,0x4400,0x4200},dh1[]={0x4200,0x4400,0x4500};
+    double b[]={2,6,-3,1,7},lu=5,ref[5],got[5],direct[5];
+    int pivot=0,steps,packed,mode,rep,ok=0;
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL,root_ax,mid_x,mid_ax;
+    cl_int err;
+    v.nlevels=3;v.coarse_lu=&lu;v.coarse_pivots=&pivot;v.context=&lu;v.coarse=test_amg_coarse;
+    v.level[0].n=5;v.level[0].nc=3;v.level[0].nnz=11;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].aggregate=agg;v.level[0].prolong=p;v.level[0].omega=0.6;
+    v.level[1].n=3;v.level[1].nc=1;v.level[1].nnz=6;
+    v.level[1].ptr=ptr1;v.level[1].idx=idx1;v.level[1].val=val1;
+    v.level[1].aggregate=agg1;v.level[1].prolong=p1;v.level[1].omega=0.7;
+    v.level[2].n=1;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(packed=0;packed<2;++packed) for(steps=1;steps<=3;++steps) {
+        v.smooth_steps=steps;
+        v.level[0].diagonal=packed?NULL:d;v.level[0].diagonal_half=packed?dh:NULL;
+        v.level[1].diagonal=packed?NULL:d1;v.level[1].diagonal_half=packed?dh1:NULL;
+        test_smooth_cycle_cpu(&v,0,b,ref);
+        /* mode 0: baseline; 1: fused; 2: command policy excludes fusion. */
+        for(mode=0;mode<3;++mode) {
+            size_t per=(size_t)(2*steps-1+2*((steps-1)/2+steps/2));
+            if(!lis_opencl_amg_setup(s,&v)) goto done;
+            if(mode && !s->amg.smooth_fused) {
+                s->amg.smooth_fused=lis_opencl_optional_kernel(s,"lis_amg_smooth_spmv",&err);
+                if(err!=CL_SUCCESS || !s->amg.smooth_fused) goto done;
+            }
+            s->amg.cmd_policy=mode!=1;
+            root_ax=s->amg.level[0].ax;mid_x=s->amg.level[1].x;mid_ax=s->amg.level[1].ax;
+            for(rep=0;rep<2;++rep) {
+                if(!lis_opencl_amg_apply_direct(s,5,db,dx) || !lis_opencl_amg_coarse_ok(s) ||
+                   s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+                   !matches(got,ref,5) || s->amg.level[0].ax!=root_ax || s->amg.level[0].x ||
+                   s->amg.smooth_fused_calls!=(mode==1?per*(size_t)(rep+1):0)) goto done;
+                if(mode==0) memcpy(direct,got,sizeof(got));
+                else if(!matches(got,direct,5)) goto done;
+                if(mode==1 && rep==0) {
+                    if(s->amg.level[1].x!=mid_ax || s->amg.level[1].ax!=mid_x) goto done;
+                } else if(s->amg.level[1].x!=mid_x || s->amg.level[1].ax!=mid_ax) goto done;
+            }
+            lis_opencl_amg_destroy(s);
+        }
+    }
+    puts("PASS: MFAMG fused Jacobi smoothing, 1-3 steps, packed diagonal, repeated cycles and stable root");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Exercise off-diagonal CSR rows, noncontiguous aggregates, an empty
+ * restriction row and both coefficient formats against a CPU reference. */
+static int test_amg_fused_restrict(lis_opencl_state *s)
+{
+    const int ptr[]={0,2,4,7,9,11},idx[]={0,2,1,4,0,2,3,1,3,2,4};
+    const int agg[]={2,0,2,0,2},piv[]={0,1,2};
+    const double val[]={4,-1,3,2,-2,5,1,-1,4,2,3};
+    const double d[]={4,3,5,4,3},p[]={1,-0.5,2,0.5,-1};
+    const uint16_t ph[]={0x3c00,0xb800,0x4000,0x3800,0xbc00};
+    const double lu[]={1,0,0,0,1,0,0,0,1};
+    double b[]={2,6,-3,1,7},x[]={-1,2,3,-4,0.5},ref[3]={0},got[3],ax;
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_kernel saved=NULL;
+    cl_int err;
+    int i,j,packed,ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    /* The existing CPU-coarse integration test covers that policy. */
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    v.nlevels=2;v.smooth_steps=1;v.coarse_lu=lu;v.coarse_pivots=piv;
+    v.level[0].n=5;v.level[0].nc=3;v.level[0].nnz=11;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].aggregate=agg;v.level[0].diagonal=d;
+    v.level[0].omega=0.6;v.level[1].n=3;
+    for(i=0;i<5;++i) {
+        ax=0;
+        for(j=ptr[i];j<ptr[i+1];++j) ax+=val[j]*x[idx[j]];
+        ref[agg[i]]+=p[i]*(b[i]-ax);
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(x),x,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(packed=0;packed<2;++packed) {
+        v.level[0].prolong=packed?NULL:p;v.level[0].prolong_half=packed?ph:NULL;
+        if(!lis_opencl_amg_setup(s,&v) || !s->amg.level[0].restrict_rank_one) goto done;
+        /* Force both implementations regardless of the user option. */
+        if(!s->amg.restrict_fused) {
+            s->amg.restrict_fused=lis_opencl_optional_kernel(s,"lis_amg_restrict_spmv",&err);
+            if(err!=CL_SUCCESS || !s->amg.restrict_fused) goto done;
+        }
+        if(!lis_opencl_amg_restrict_apply(s,&s->amg.level[0],db,dx,s->amg.level[1].rhs) ||
+           s->amg.restrict_fused_calls!=1 || s->amg.restrict_direct_calls ||
+           s->cl.clEnqueueReadBuffer(s->queue,s->amg.level[1].rhs,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,3)) goto done;
+        saved=s->amg.restrict_fused;s->amg.restrict_fused=NULL;
+        i=lis_opencl_amg_restrict_apply(s,&s->amg.level[0],db,dx,s->amg.level[1].rhs);
+        s->amg.restrict_fused=saved;saved=NULL;
+        if(!i || s->amg.restrict_direct_calls!=1 || s->amg.restrict_fused_calls!=1 ||
+           s->cl.clEnqueueReadBuffer(s->queue,s->amg.level[1].rhs,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,3)) goto done;
+        lis_opencl_amg_destroy(s);
+    }
+    puts("PASS: MFAMG fused SpMV/restriction, FP64/packed and direct comparison");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Explicit fused-kernel checks independent of Krylov convergence. */
+static int test_fused_updates(lis_opencl_state *s)
+{
+    double p[]={1,2,-3},q[]={4,-5,6},x[]={2,3,4},r[]={5,6,7};
+    const double ex[]={4,7,-2},er[]={-3,16,-5};
+    double got[3],tmp[3];
+    cl_mem v[4]={0};
+    double *host[]={p,q,x,r};
+    cl_int err;
+    int i,ok=0;
+    for(i=0;i<4;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                                  sizeof(p),host[i],&err);
+        if(err!=CL_SUCCESS || !v[i]) goto done;
+    }
+    if(!lis_opencl_vec_pair(s,3,2,v[0],v[1],v[2],v[3]) ||
+       s->cl.clEnqueueReadBuffer(s->queue,v[2],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ex,3) ||
+       s->cl.clEnqueueReadBuffer(s->queue,v[3],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,er,3)) goto done;
+    if(!lis_opencl_bicg_direction(s,3,2,1,v[3],v[1],v[0]) ||
+       s->cl.clEnqueueReadBuffer(s->queue,v[0],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS)
+        goto done;
+    /* p = r + 2*(p-q) */
+    for(i=0;i<3;++i) tmp[i]=er[i]+2*(p[i]-q[i]);
+    if(!matches(got,tmp,3) || !lis_opencl_vec_xpay(s,3,-1,v[3],v[2]) ||
+       s->cl.clEnqueueReadBuffer(s->queue,v[2],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS)
+        goto done;
+    for(i=0;i<3;++i) tmp[i]=er[i]-ex[i];
+    if(!matches(got,tmp,3) || lis_opencl_vec_pair(s,3,2,v[0],v[1],v[2],v[2]))
+        goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<4;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    return ok;
+}
+
+/* Independent CPU reference for both direction modes, including negative
+ * reciprocal diagonals and an odd vector length. */
+static int test_bicg_jacobi(lis_opencl_state *s)
+{
+    enum { N=513 };
+    double r[N],q[N],p[N],d[N],z[N],ref[N],got[N];
+    double *host[]={r,q,p,d,z};
+    cl_mem v[5]={0};
+    cl_int err;
+    int i,mode,ok=0;
+    size_t before=s->bicg_jacobi_calls;
+    for(i=0;i<N;++i) {
+        r[i]=(i%13-6)*0.25;q[i]=(i%7-3)*0.5;
+        p[i]=NAN;d[i]=(i%2?-1:1)*0.125;z[i]=NAN;
+    }
+    for(i=0;i<5;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                                  sizeof(r),host[i],&err);
+        if(err!=CL_SUCCESS || !v[i]) goto done;
+    }
+    for(mode=1;mode>=0;--mode) {
+        for(i=0;i<N;++i) ref[i]=mode?r[i]:r[i]+0.5*(p[i]-0.25*q[i]);
+        if(!lis_opencl_bicg_direction_jacobi(s,N,mode,0.5,0.25,v[0],v[1],v[2],v[3],v[4]) ||
+           s->cl.clEnqueueReadBuffer(s->queue,v[2],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,N)) goto done;
+        memcpy(p,ref,sizeof(p));
+        for(i=0;i<N;++i) ref[i]*=d[i];
+        if(s->cl.clEnqueueReadBuffer(s->queue,v[4],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,N)) goto done;
+    }
+    if(lis_opencl_bicg_direction_jacobi(s,N,0,1,1,v[0],v[1],v[2],v[3],v[2]) ||
+       lis_opencl_bicg_direction_jacobi(s,N,2,1,1,v[0],v[1],v[2],v[3],v[4]) ||
+       lis_opencl_bicg_direction_jacobi(s,N,0,NAN,1,v[0],v[1],v[2],v[3],v[4]) ||
+       !lis_opencl_bicg_direction_jacobi(s,0,1,0,1,NULL,NULL,NULL,NULL,NULL) ||
+       s->bicg_jacobi_calls-before!=2) goto done;
+    puts("PASS: BiCGSTAB direction/Jacobi first and recurrent updates, tail and invalid arguments");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<5;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    return ok;
+}
+
+/* Long, empty and short rows exercise the same work-group barriers.
+ * Force scalar/group/auto without changing process environment. */
+static int test_spmv_group(lis_opencl_state *s)
+{
+    enum { N=4, NP=513, NNZ=NP+2 };
+    int ptr[]={0,NP,NP,NP+1,NNZ};
+    int idx[NNZ];
+    double val[NNZ],x[NP],ref[N],y[N];
+    int i,j,mode,ok=0,previous=s->spmv_policy;
+    size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls;
+    for(i=0;i<NP;++i) {
+        idx[i]=i;val[i]=(double)(i%7-3);x[i]=(double)(i%13-6);
+    }
+    idx[NP]=0;val[NP]=2;
+    idx[NP+1]=NP-1;val[NP+1]=-3;
+    for(i=0;i<N;++i) {
+        ref[i]=0;
+        for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+    }
+    if(!lis_opencl_spmv_group_init(s)) {
+        puts("SKIP: cooperative SpMV needs at least two work-items per group");
+        return 1;
+    }
+    for(mode=0;mode<3;++mode) {
+        s->spmv_policy=mode;
+        if(!lis_opencl_csr_spmv_local(s,N,NP,NNZ,ptr,idx,val,x,y) ||
+           !matches(y,ref,N)) goto done;
+    }
+    if(s->spmv_scalar_calls!=scalar+1 || s->spmv_group_calls!=group+2) goto done;
+    ok=1;
+done:
+    s->spmv_policy=previous;
+    return ok;
+}
+
+/* Empty and long rows, tail groups, and a matrix change of equal dimensions. */
+static int test_spmv_vector(lis_opencl_state *s)
+{
+    enum { N=7, NP=513, NNZ=553 };
+    int ptr[]={0,0,8,16,24,32,40,NNZ},idx[NNZ],i,j,previous=s->spmv_policy,ok=0;
+    double val[NNZ],x[NP],ref[N],y[N];
+    size_t calls=s->spmv_vector_calls;
+    for(i=0;i<NP;++i) x[i]=(double)(i%13-6);
+    for(i=0;i<NNZ;++i) { idx[i]=i%NP;val[i]=(double)(i%7-3); }
+    for(i=0;i<N;++i) {
+        ref[i]=0;for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+    }
+    s->spmv_policy=3;
+    if(!lis_opencl_csr_spmv_local(s,N,NP,NNZ,ptr,idx,val,x,y) || !matches(y,ref,N)) goto done;
+    if(s->spmv_vector_local>=2 && (s->spmv_vector_calls!=calls+1 || s->spmv_vector_lanes<2)) goto done;
+    calls=s->spmv_vector_calls;
+    for(i=1;i<N;++i) ptr[i]=i-1;
+    for(i=0;i<N;++i) {
+        ref[i]=0;for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+    }
+    if(!lis_opencl_csr_spmv_local(s,N,NP,NNZ,ptr,idx,val,x,y) || !matches(y,ref,N) ||
+       s->spmv_vector_calls!=calls) goto done;
+    ok=1;
+done:
+    s->spmv_policy=previous;
+    if(ok) puts("PASS: CSR-vector SpMV irregular rows and tail");
+    return ok;
+}
+
+static int test_paired_dot(lis_opencl_state *s)
+{
+    enum { N=513 };
+    double x[N],y[N],z[N],a=0,b=0,got1=99,got2=99;
+    cl_mem v[3]={0};
+    double *host[]={x,y,z};
+    cl_int err;
+    int i,ok=0;
+    size_t calls=s->dot_pair_calls;
+    for(i=0;i<N;++i) {
+        x[i]=i%13-6;y[i]=i%7-3;z[i]=i%11-5;
+        a+=x[i]*y[i];b+=x[i]*z[i];
+    }
+    for(i=0;i<3;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+                                  sizeof(x),host[i],&err);
+        if(err!=CL_SUCCESS || !v[i]) goto done;
+    }
+    if(!lis_opencl_vec_dot_pair(s,N,v[0],v[1],v[2],&got1,&got2) ||
+       got1!=a || got2!=b || s->dot_pair_calls!=calls+1) goto done;
+    if(lis_opencl_vec_dot_pair(s,N,v[0],v[1],v[2],&got1,&got1) ||
+       got1!=a || !lis_opencl_vec_dot_pair(s,0,NULL,NULL,NULL,&got1,&got2) ||
+       got1!=0 || got2!=0) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<3;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    return ok;
+}
+
+/* Compare portable and optional subgroup paths on a multi-pass,
+ * non-multiple-of-width input. Unsupported compiler is not a GPU error. */
+static int test_subgroup_reductions(lis_opencl_state *s)
+{
+    enum { N=1027 };
+    double x[N],y[N],z[N],a=0,b=0,c=0,d,e,f,g,h;
+    cl_mem v[3]={0};
+    double *host[]={x,y,z};
+    cl_int err;
+    int i,mode,ok=0,previous=s->subgroup_policy,available;
+    size_t dots,pairs,fallbacks;
+    for(i=0;i<N;++i) {
+        x[i]=i%13-6;y[i]=i%7-3;z[i]=i%11-5;
+        a+=x[i]*y[i];b+=x[i]*z[i];c+=x[i]*x[i];
+    }
+    for(i=0;i<3;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+                                  sizeof(x),host[i],&err);
+        if(err!=CL_SUCCESS || !v[i]) goto done;
+    }
+    for(mode=0;mode<2;++mode) {
+        s->subgroup_policy=mode;
+        dots=s->subgroup_dot_calls;pairs=s->subgroup_pair_calls;
+        available=mode && lis_opencl_subgroup_init(s);
+        if(!lis_opencl_vec_dot(s,N,v[0],v[1],&d) || d!=a ||
+           !lis_opencl_vec_dot_pair(s,N,v[0],v[1],v[2],&e,&f) || e!=a || f!=b ||
+           !lis_opencl_vec_nrm2(s,N,v[0],&g) || fabs(g-sqrt(c))>1e-10 ||
+           !lis_opencl_vec_dot(s,1,v[0],v[1],&h) || h!=x[0]*y[0]) goto done;
+        if(available) {
+            if(s->subgroup_dot_calls!=dots+2 || s->subgroup_pair_calls!=pairs+1) goto done;
+            puts("PASS: actual subgroup DOT and paired DOT");
+        } else if(s->subgroup_dot_calls!=dots || s->subgroup_pair_calls!=pairs) goto done;
+    }
+    /* Force a recoverable optional-kernel failure after initialization:
+     * missing kernel is rejected before touching scratch or user output. */
+    if(available) {
+        cl_kernel saved=s->subgroup_dot;
+        s->subgroup_dot=NULL;
+        s->cl.clReleaseKernel(saved);
+        fallbacks=s->subgroup_fallbacks;
+        if(!lis_opencl_vec_dot(s,N,v[0],v[1],&d) || d!=a ||
+           s->subgroup_fallbacks!=fallbacks+1 || s->subgroup_dot_local) goto done;
+        puts("PASS: subgroup failure retried using portable reduction");
+    } else puts("SKIP: optional subgroup compiler unavailable; portable DOT verified");
+    ok=1;
+done:
+    s->subgroup_policy=previous;
+    if(s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<3;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    return ok;
+}
+
+static int test_amg_multicoarse(void *ctx,const double *b,double *x)
+{
+    const double *a=ctx;
+    double det=a[0]*a[3]-a[1]*a[2];
+    x[0]=(a[3]*b[0]-a[1]*b[1])/det;
+    x[1]=(a[0]*b[1]-a[2]*b[0])/det;
+    return 1;
+}
+
+/* Native multivector layout (one aggregate, rank two), packed P and D.
+ * Compare the complete V-cycle with independently computed dense transfer. */
+static int test_amg_multivector(lis_opencl_state *s)
+{
+    const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3},agg[]={0,0,0,0};
+    const int rank[]={2},offset[]={0,2};
+    int pp[]={0,2,4,6,8};
+    const double val[]={2,4,2,4},p[]={1,0,0,1,1,0.5,-0.5,1};
+    const uint16_t ph[]={0x3c00,0,0,0x3c00,0x3c00,0x3800,0xb800,0x3c00};
+    const uint16_t dh[]={0x4000,0x4400,0x4000,0x4400};
+    double b[]={2,1,-1,3},ref[4],got[4],cb[2]={0},cx[2],coarse[4]={0},lu[4];
+    const int piv[]={0,1};
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int i,j,k,ok=0;
+    v.nlevels=2;v.smooth_steps=1;v.context=coarse;v.coarse=test_amg_multicoarse;
+    v.level[0].n=4;v.level[0].nc=2;v.level[0].nnz=4;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].aggregate=agg;v.level[0].aggregate_count=1;
+    v.level[0].aggregate_rank=rank;v.level[0].aggregate_offset=offset;
+    v.level[0].prolong_row_ptr=pp;v.level[0].prolong_half=ph;
+    v.level[0].diagonal_half=dh;v.level[0].omega=0.5;v.level[1].n=2;
+    for(i=0;i<4;++i) {
+        ref[i]=0.5*b[i]/val[i];
+        for(j=0;j<2;++j) {
+            cb[j]+=p[2*i+j]*(b[i]-val[i]*ref[i]);
+            for(k=0;k<2;++k) coarse[2*j+k]+=p[2*i+j]*val[i]*p[2*i+k];
+        }
+    }
+    test_amg_multicoarse(coarse,cb,cx);
+    memcpy(lu,coarse,sizeof(lu));
+    lu[2]/=lu[0];lu[3]-=lu[2]*lu[1];
+    v.coarse_lu=lu;v.coarse_pivots=piv;
+    for(i=0;i<4;++i) {
+        for(j=0;j<2;++j) ref[i]+=p[2*i+j]*cx[j];
+        ref[i]+=0.5*(b[i]-val[i]*ref[i])/val[i];
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    if(!lis_opencl_amg_setup(s,&v) ||
+       s->amg.level[0].coeff_bytes!=20*sizeof(uint16_t) ||
+       !s->amg.level[0].diag_packed || !s->amg.level[0].prolong_packed ||
+       s->amg.level[0].restrict_rank_one ||
+       !lis_opencl_amg_apply(s,4,db,dx) || s->amg.restrict_fused_calls ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,4)) goto done;
+    lis_opencl_amg_destroy(s);
+    pp[2]=3; /* malformed row rank must be rejected */
+    if(lis_opencl_amg_setup(s,&v)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Block-Jacobi uses the native pivoted factors, a singular-block scalar
+ * fallback and a shortened last block. Compare two smoothing passes
+ * to independently computed block inverse corrections. */
+static int test_amg_block(lis_opencl_state *s)
+{
+    const int ptr[]={0,2,4,5,6,7},idx[]={0,1,0,1,2,3,4};
+    const int agg[]={0,0,0,0,0};
+    const double val[]={1,2,2,6,3,4,5},diag[]={1,6,3,4,5};
+    const double prolong[]={1,1,1,1,1},coarse=26;
+    const uint16_t dh[]={0x3c00,0x4600,0x4200,0x4400,0x4500};
+    /* First block [1,2;2,6]: pivot row 1, factor [2,6;0.5,-1].
+     * Second block deliberately invalid. Third block has width 1. */
+    const double lu[]={2,6,0.5,-1,0,0,0,0,5,0,0,0};
+    const uint16_t lh[]={0x4000,0x4600,0x3800,0xbc00,0,0,0,0,0x4500,0,0,0};
+    int piv[]={1,1,0,1,0,0},coarse_pivot=0;
+    const int valid[]={1,0,1};
+    double b[]={3,4,6,8,10},ref[5]={0},got[5],res[5],correction[5];
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int mode,pass,i,j,ok=0;
+    v.nlevels=2;v.smooth_steps=1;v.context=(void *)&coarse;v.coarse=test_amg_coarse;
+    v.coarse_lu=&coarse;v.coarse_pivots=&coarse_pivot;
+    v.level[0].n=5;v.level[0].nc=1;v.level[0].nnz=7;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].aggregate=agg;v.level[0].prolong=prolong;
+    v.level[0].diagonal=diag;v.level[0].omega=0.5;v.level[1].n=1;
+    v.level[0].block_size=2;v.level[0].block_count=3;
+    v.level[0].block_pivots=piv;v.level[0].block_valid=valid;
+    /* Reference applies the block smoother directly twice, bypassing
+     * the coarse cycle to isolate the block kernel's initial/update modes. */
+    for(pass=0;pass<2;++pass) {
+        for(i=0;i<5;++i) {
+            res[i]=b[i];
+            for(j=ptr[i];j<ptr[i+1];++j) res[i]-=val[j]*ref[idx[j]];
+        }
+        correction[0]=(6*res[0]-2*res[1])/2;
+        correction[1]=(-2*res[0]+res[1])/2;
+        for(i=2;i<5;++i) correction[i]=res[i]/diag[i];
+        for(i=0;i<5;++i) ref[i]+=0.5*correction[i];
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(mode=0;mode<4;++mode) {
+        v.level[0].block_lu=(mode&1)?NULL:lu;
+        v.level[0].block_lu_half=(mode&1)?lh:NULL;
+        v.level[0].diagonal=(mode&2)?NULL:diag;
+        v.level[0].diagonal_half=(mode&2)?dh:NULL;
+        if(!lis_opencl_amg_setup(s,&v) ||
+           s->amg.level[0].coeff_bytes!=10*sizeof(double)+5*((mode&2)?sizeof(uint16_t):sizeof(double))+12*((mode&1)?sizeof(uint16_t):sizeof(double)) ||
+           !lis_opencl_amg_smooth(s,&s->amg.level[0],db,dx,1) ||
+           !lis_opencl_amg_smooth(s,&s->amg.level[0],db,dx,0) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,5)) goto done;
+        lis_opencl_amg_destroy(s);
+    }
+    piv[0]=2;
+    if(lis_opencl_amg_setup(s,&v)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Explicit terminal LU test, independent of the V-cycle. Includes row
+ * swaps, the maximum supported size, singular selection and sticky error. */
+static int test_amg_dense_terminal(lis_opencl_state *s)
+{
+    enum { N=64 };
+    double lu[N*N]={0},b[N],expected[N],got[N],saved;
+    int piv[N],i,j,ok=0;
+    lis_opencl_mfamg_view v={0};
+    lis_opencl_amg_level *l=&s->amg.level[0];
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    cl_int err;
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    /* L=I, upper triangular U with one superdiagonal; P swaps rows 0,1. */
+    for(i=0;i<N;++i) {
+        lu[i*N+i]=2;
+        if(i+1<N) lu[i*N+i+1]=1;
+        expected[i]=(double)(i%7-3);
+        piv[i]=i;
+    }
+    piv[0]=1;
+    for(i=0;i<N;++i) {
+        b[i]=0;
+        for(j=i;j<N;++j) b[i]+=lu[i*N+j]*expected[j];
+    }
+    saved=b[0];b[0]=b[1];b[1]=saved;
+    v.coarse_lu=lu;v.coarse_pivots=piv;
+    s->amg.nlevels=1;l->n=N;
+    l->rhs=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !l->rhs) goto done;
+    l->x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !l->x ||
+       !lis_opencl_amg_coarse_setup(s,&v,N) ||
+       !lis_opencl_amg_coarse_apply(s,l) || !lis_opencl_amg_coarse_ok(s) ||
+       s->cl.clEnqueueReadBuffer(s->queue,l->x,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,expected,N)) goto done;
+    saved=b[0];b[0]=INFINITY;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,l->rhs,CL_TRUE,0,sizeof(b),b,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_amg_coarse_apply(s,l) || lis_opencl_amg_coarse_ok(s)) goto done;
+    b[0]=saved;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,l->rhs,CL_TRUE,0,sizeof(b),b,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_amg_coarse_apply(s,l) || lis_opencl_amg_coarse_ok(s)) goto done;
+    lis_opencl_amg_destroy(s);
+    lu[0]=0; /* no native callback: singular factor must not use GPU LU */
+    if(lis_opencl_amg_coarse_setup(s,&v,N)) goto done;
+    lu[0]=2;piv[0]=N;
+    if(lis_opencl_amg_coarse_setup(s,&v,N)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    return ok;
+}
+
+/* Sparse terminal: three native Jacobi passes, no dense terminal factors. */
+static int test_amg_sparse_terminal(lis_opencl_state *s)
+{
+    const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3},agg[]={0,0,1,1};
+    const int cp[]={0,1,2},ci[]={0,1};
+    const double val[]={2,3,4,5},p[]={1,1,1,1},cv[]={5,9};
+    double b[]={2,6,12,20},ref[4],cb[2]={0},cx[2]={0},got[4];
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int i,k,ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    v.nlevels=2;v.smooth_steps=1;v.sparse_passes=3;
+    v.level[0].n=4;v.level[0].nc=2;v.level[0].nnz=4;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].diagonal=val;v.level[0].aggregate=agg;v.level[0].prolong=p;v.level[0].omega=0.5;
+    v.level[1].n=2;v.level[1].nnz=2;v.level[1].ptr=cp;v.level[1].idx=ci;
+    v.level[1].val=cv;v.level[1].diagonal=cv;v.level[1].omega=0.5;
+    for(i=0;i<4;++i) {
+        ref[i]=0.5*b[i]/val[i];cb[agg[i]]+=b[i]-val[i]*ref[i];
+    }
+    for(k=0;k<3;++k) for(i=0;i<2;++i) cx[i]+=0.5*(cb[i]-cv[i]*cx[i])/cv[i];
+    for(i=0;i<4;++i) {
+        ref[i]+=cx[agg[i]];ref[i]+=0.5*(b[i]-val[i]*ref[i])/val[i];
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    if(!lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,4,db,dx) ||
+       s->amg.sparse_calls!=1 || s->amg.coarse_gpu_calls || s->amg.coarse_cpu_calls ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,4)) goto done;
+    lis_opencl_amg_destroy(s);
+    v.sparse_passes=33;
+    if(lis_opencl_amg_setup(s,&v)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Nonsymmetric arrowhead: noncontiguous core, paired and scalar leaves.
+ * Certify against original CSR; then deliberately corrupt that operator. */
+static int test_amg_star_terminal(lis_opencl_state *s)
+{
+    const int ptr[]={0,3,7,10,12},idx[]={0,1,2,0,1,2,3,0,1,2,1,3};
+    double val[]={4,2,1,1,7,2,-1,2,-1,3,3,5};
+    const int cr[]={1},lr[]={0,2,3},partner[]={1,0,-1},piv[]={0};
+    const double di[]={0.3,0.4,0.2},dc[]={-0.1,-0.2,0},f[]={1,2,-1},g[]={2,-1,3},lu[]={8.5};
+    double b[]={11,17,9,26},expected[]={1,2,3,4},got[4];
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    lis_opencl_amg_level *a=&s->amg.level[0];
+    cl_int err;
+    int ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    v.star_core=1;v.star_leaves=3;v.star_core_rows=cr;v.star_leaf_rows=lr;
+    v.star_partner=partner;v.star_d_inv=di;v.star_d_cross=dc;v.star_f=f;v.star_g=g;
+    v.coarse_lu=lu;v.coarse_pivots=piv;
+    v.nlevels=1;v.smooth_steps=1;
+    v.level[0].n=4;v.level[0].nnz=12;v.level[0].ptr=ptr;
+    v.level[0].idx=idx;v.level[0].val=val;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx ||
+       !lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,4,db,dx) ||
+       !lis_opencl_amg_coarse_ok(s) || s->amg.star_calls!=1 ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,expected,4)) goto done;
+    val[0]=40;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,a->val,CL_TRUE,0,sizeof(val),val,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_amg_apply(s,4,db,dx) || lis_opencl_amg_coarse_ok(s)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Policy-only host test: fake extension functions validate the sync chain
+ * and event transitions without requiring an installed OpenCL runtime. */
+static int test_cmd_records,test_cmd_releases,test_cmd_waits;
+static cl_int test_cmd_status;
+static cl_int CL_API_CALL test_record_ndrange(lis_cl_command_buffer cmd,
+    cl_command_queue q,const cl_properties *props,cl_kernel k,cl_uint dim,
+    const size_t *offset,const size_t *global,const size_t *local,cl_uint count,
+    const lis_cl_sync_point *wait,lis_cl_sync_point *point,lis_cl_mutable_command *mut)
+{
+    (void)local;
+    if(!cmd || q || props || !k || dim!=1 || offset || !global || *global!=8 ||
+       !point || mut || count!=(test_cmd_records?1u:0u) ||
+       (test_cmd_records?(!wait || *wait!=(lis_cl_sync_point)test_cmd_records):wait!=NULL))
+        return CL_INVALID_VALUE;
+    *point=(lis_cl_sync_point)++test_cmd_records;
+    return CL_SUCCESS;
+}
+
+static cl_int CL_API_CALL test_cmd_get_event(cl_event ev,cl_event_info info,
+    size_t size,void *out,size_t *ret)
+{
+    if(!ev || info!=CL_EVENT_COMMAND_EXECUTION_STATUS || size!=sizeof(cl_int) || !out)
+        return CL_INVALID_VALUE;
+    *(cl_int *)out=test_cmd_status;
+    if(ret) *ret=sizeof(cl_int);
+    return CL_SUCCESS;
+}
+
+static cl_int CL_API_CALL test_cmd_release_event(cl_event ev)
+{
+    if(!ev) return CL_INVALID_EVENT;
+    ++test_cmd_releases;return CL_SUCCESS;
+}
+
+static cl_int CL_API_CALL test_cmd_wait_event(cl_uint count,const cl_event *ev)
+{
+    if(count!=1 || !ev || !*ev) return CL_INVALID_VALUE;
+    ++test_cmd_waits;test_cmd_status=CL_COMPLETE;return CL_SUCCESS;
+}
+
+static int test_ilu_arg_calls;
+static cl_int CL_API_CALL test_ilu_set_arg(cl_kernel k,cl_uint index,size_t bytes,const void *arg)
+{
+    if(!k || index>9 || !bytes || !arg) return CL_INVALID_VALUE;
+    ++test_ilu_arg_calls;
+    return CL_SUCCESS;
+}
+
+static int test_ilu_direct_calls;
+static cl_int CL_API_CALL test_ilu_direct_enqueue(cl_command_queue q,cl_kernel k,
+    cl_uint dim,const size_t *offset,const size_t *global,const size_t *local,
+    cl_uint count,const cl_event *wait,cl_event *event)
+{
+    if(!q || !k || dim!=1 || offset || !global || *global!=8 || local ||
+       count || wait || event) return CL_INVALID_VALUE;
+    ++test_ilu_direct_calls;
+    return CL_SUCCESS;
+}
+
+/* Fake two lower and two upper levels of eight work-items.
+ * No runtime calls except the mock recording and argument functions.
+ * In-place staging must not enqueue a separate initial copy. */
+static int optional_builds,optional_releases;
+static cl_program CL_API_CALL test_optional_source(cl_context ctx,cl_uint n,
+    const char **src,const size_t *len,cl_int *err)
+{
+    (void)len;
+    if(!ctx || n!=1 || !src || !strstr(src[0],"#ifdef LIS_OPENCL_OPTIONAL_KERNELS")) {
+        *err=CL_INVALID_VALUE;return NULL;
+    }
+    *err=CL_SUCCESS;return (cl_program)(uintptr_t)2;
+}
+static cl_int CL_API_CALL test_optional_build(cl_program p,cl_uint n,const cl_device_id *d,
+    const char *options,void (CL_CALLBACK *cb)(cl_program,void *),void *data)
+{
+    (void)p;(void)n;(void)d;(void)cb;(void)data;
+    ++optional_builds;
+    return options && strstr(options,"-DLIS_OPENCL_OPTIONAL_KERNELS=1")?
+        CL_BUILD_PROGRAM_FAILURE:CL_INVALID_BUILD_OPTIONS;
+}
+static cl_int CL_API_CALL test_optional_release(cl_program p)
+{
+    if(p!=(cl_program)(uintptr_t)2) return CL_INVALID_PROGRAM;
+    ++optional_releases;return CL_SUCCESS;
+}
+static int test_optional_failure(void)
+{
+    lis_opencl_state s={0};
+    cl_kernel k=NULL;
+    size_t local=0;
+    s.context=(cl_context)(uintptr_t)1;s.device=(cl_device_id)(uintptr_t)1;
+    s.program=(cl_program)(uintptr_t)1;s.c_version=120;
+    s.cl.clCreateProgramWithSource=test_optional_source;
+    s.cl.clBuildProgram=test_optional_build;
+    s.cl.clReleaseProgram=test_optional_release;
+    optional_builds=optional_releases=0;
+    if(lis_opencl_optional_prepare(&s,&k,"lis_cg_spmv_dot",&local,128,1,10,1) ||
+       lis_opencl_optional_prepare(&s,&k,"lis_cg_spmv_dot",&local,128,1,10,1)) return 0;
+    return !k && !local && !s.optional_program && s.optional_checked &&
+        !s.disabled && s.program==(cl_program)(uintptr_t)1 &&
+        optional_builds==1 && optional_releases==1;
+}
+
+/* Inject both a missing loader and a successful loader with no eligible
+ * device. Never fabricate a dynamic-library handle for dlclose/FreeLibrary. */
+static int discovery_loads,discovery_selects,discovery_load_ok;
+static long discovery_ordinal;
+static int test_discovery_load(lis_cl_api *api)
+{
+    (void)api;
+    ++discovery_loads;
+    return discovery_load_ok;
+}
+static lis_opencl_device test_discovery_select(const lis_cl_api *api,long requested)
+{
+    lis_opencl_device none={0};
+    (void)api;
+    ++discovery_selects;
+    discovery_ordinal=requested;
+    return none;
+}
+/* Exercise the exact version query path with both legacy and modern ICDs. */
+static const char *version_text;
+static cl_version version_numeric;
+static cl_int version_numeric_rc;
+static int version_numeric_calls;
+static cl_int CL_API_CALL test_version_info(cl_device_id d,cl_device_info key,
+    size_t bytes,void *out,size_t *actual)
+{
+    size_t n;
+    (void)d;
+    if(key==CL_DEVICE_NUMERIC_VERSION) {
+        ++version_numeric_calls;
+        if(version_numeric_rc!=CL_SUCCESS) return version_numeric_rc;
+        if(bytes<sizeof(version_numeric) || !out) return CL_INVALID_VALUE;
+        memcpy(out,&version_numeric,sizeof(version_numeric));
+        if(actual) *actual=sizeof(version_numeric);
+        return CL_SUCCESS;
+    }
+    if(key!=CL_DEVICE_VERSION || !version_text) return CL_INVALID_VALUE;
+    n=strlen(version_text)+1;
+    if(actual) *actual=n;
+    if(out) {
+        if(bytes<n) return CL_INVALID_VALUE;
+        memcpy(out,version_text,n);
+    }
+    return CL_SUCCESS;
+}
+static int test_api_version_reports(void)
+{
+    lis_cl_api cl={0};
+    cl.clGetDeviceInfo=test_version_info;
+    version_numeric_rc=CL_SUCCESS;
+    version_numeric_calls=0;
+    version_text="OpenCL 2.0 AMD-APP (3686.0)";
+    version_numeric=3686;
+    if(lis_opencl_api_version(&cl,NULL)!=200) return 0;
+    version_text="OpenCL 2.0 AMD-APP (3652.0)";
+    version_numeric=3652;
+    if(lis_opencl_api_version(&cl,NULL)!=200) return 0;
+    version_text="OpenCL 1.2 legacy";
+    version_numeric=CL_MAKE_VERSION(3,0,0);
+    if(lis_opencl_api_version(&cl,NULL)!=120 || version_numeric_calls) return 0;
+    version_text="OpenCL 3.0 modern";
+    if(lis_opencl_api_version(&cl,NULL)!=300 || version_numeric_calls!=1) return 0;
+    version_numeric=3686;
+    if(lis_opencl_api_version(&cl,NULL)!=300) return 0;
+    version_numeric=CL_MAKE_VERSION(3,1,0);
+    if(lis_opencl_api_version(&cl,NULL)!=300) return 0;
+    version_numeric_rc=CL_INVALID_VALUE;
+    if(lis_opencl_api_version(&cl,NULL)!=300) return 0;
+    version_text=NULL;
+    if(lis_opencl_api_version(&cl,NULL)!=0) return 0;
+    version_numeric_rc=CL_SUCCESS;
+    if(lis_opencl_api_version(&cl,NULL)!=310) return 0;
+    version_numeric=3652;
+    return lis_opencl_api_version(&cl,NULL)==0;
+}
+
+static int test_discovery_failure(void)
+{
+    lis_opencl_state s={0},other={0};
+    int ok=0;
+    discovery_loads=discovery_selects=discovery_load_ok=0;
+    if(lis_opencl_state_init_ordinal_impl(&s,-2,test_discovery_load,test_discovery_select) ||
+       !s.disabled || s.cl.handle || discovery_loads!=1 || discovery_selects!=0) goto done;
+    discovery_load_ok=1;
+    if(lis_opencl_state_init_ordinal_impl(&s,-2,test_discovery_load,test_discovery_select) ||
+       lis_opencl_state_init(&s) || discovery_loads!=1 || discovery_selects!=0) goto done;
+    /* An independent device state is not poisoned by the first failure. */
+    if(lis_opencl_state_init_ordinal_impl(&other,3,test_discovery_load,test_discovery_select) ||
+       !other.disabled || other.cl.handle || discovery_loads!=2 || discovery_selects!=1 ||
+       discovery_ordinal!=3) goto done;
+    if(lis_opencl_state_init_ordinal_impl(&other,3,test_discovery_load,test_discovery_select) ||
+       discovery_loads!=2 || discovery_selects!=1) goto done;
+    lis_opencl_state_destroy(&s);
+    if(s.disabled || lis_opencl_state_init_ordinal_impl(&s,0,test_discovery_load,test_discovery_select) ||
+       !s.disabled || discovery_loads!=3 || discovery_selects!=2 || discovery_ordinal!=0) goto done;
+    ok=1;
+done:
+    lis_opencl_state_destroy(&other);
+    lis_opencl_state_destroy(&s);
+    return ok;
+}
+
+static int optional_args_fail,optional_enqueue_fail,optional_enqueues;
+static cl_int CL_API_CALL test_optional_arg(cl_kernel k,cl_uint i,size_t n,const void *a)
+{
+    (void)k;(void)i;(void)n;(void)a;
+    return optional_args_fail?CL_INVALID_ARG_VALUE:CL_SUCCESS;
+}
+static cl_int CL_API_CALL test_optional_enqueue(cl_command_queue q,cl_kernel k,cl_uint dim,
+    const size_t *offset,const size_t *global,const size_t *local,cl_uint count,
+    const cl_event *wait,cl_event *event)
+{
+    (void)q;(void)k;(void)dim;(void)offset;(void)global;(void)local;
+    (void)count;(void)wait;(void)event;
+    ++optional_enqueues;
+    return optional_enqueue_fail?CL_OUT_OF_RESOURCES:CL_SUCCESS;
+}
+static int test_optional_enqueue_boundary(void)
+{
+    lis_opencl_state s={0};
+    cl_mem v[6];int i;
+    for(i=0;i<6;++i) v[i]=(cl_mem)(uintptr_t)(i+1);
+    s.context=(cl_context)(uintptr_t)1;s.queue=(cl_command_queue)(uintptr_t)1;
+    s.program=(cl_program)(uintptr_t)1;s.kernel=(cl_kernel)(uintptr_t)1;
+    s.cg_pair_jacobi=(cl_kernel)(uintptr_t)2;
+    s.cl.clSetKernelArg=test_optional_arg;s.cl.clEnqueueNDRangeKernel=test_optional_enqueue;
+    optional_args_fail=1;optional_enqueue_fail=0;optional_enqueues=0;
+    if(lis_opencl_cg_pair_jacobi(&s,1,1,v[0],v[1],v[2],v[3],v[4],v[5]) ||
+       optional_enqueues || !lis_opencl_optional_fallback(&s,"mock")) return 0;
+    optional_args_fail=0;optional_enqueue_fail=1;
+    if(lis_opencl_cg_pair_jacobi(&s,1,1,v[0],v[1],v[2],v[3],v[4],v[5]) ||
+       optional_enqueues!=1 || lis_opencl_optional_fallback(&s,"mock")) return 0;
+    optional_args_fail=1;
+    if(lis_opencl_cg_pair_jacobi(&s,1,1,v[0],v[1],v[2],v[3],v[4],v[5]) ||
+       optional_enqueues!=1 || !lis_opencl_optional_fallback(&s,"mock")) return 0;
+    return 1;
+}
+
+static int test_ilu_record_policy(void)
+{
+    lis_opencl_state s={0};
+    int offsets[]={0,8,16},i;
+    cl_mem m=(cl_mem)(uintptr_t)1;
+    test_cmd_records=test_ilu_arg_calls=0;
+    s.ilu.ready=1;s.ilu.n=16;
+    s.ilu.level=(cl_kernel)(uintptr_t)1;s.ilu.diag=m;
+    for(i=0;i<2;++i) {
+        s.ilu.tri[i].levels=2;s.ilu.tri[i].offset=offsets;
+        s.ilu.tri[i].ptr=s.ilu.tri[i].idx=s.ilu.tri[i].val=m;
+        s.ilu.tri[i].order=s.ilu.tri[i].scale=m;
+    }
+    s.ilu.cmd=(lis_cl_command_buffer)(uintptr_t)1;
+    s.ilu.cmd_recording=1;s.ilu.cmd_api.ndrange=test_record_ndrange;
+    s.cl.clSetKernelArg=test_ilu_set_arg;
+    if(!lis_opencl_ilu_apply_direct(&s,16,m,m) ||
+       test_cmd_records!=4 || s.ilu.cmd_kernels!=4 ||
+       s.ilu.cmd_last!=4 || test_ilu_arg_calls!=22 ||
+       s.ilu.direct_applies || s.ilu.direct_level_launches) return 0;
+    s.ilu.cmd_recording=0;
+    s.queue=(cl_command_queue)(uintptr_t)1;
+    s.cl.clEnqueueNDRangeKernel=test_ilu_direct_enqueue;
+    test_ilu_direct_calls=0;
+    if(!lis_opencl_ilu_apply_direct(&s,16,m,m) ||
+       !lis_opencl_ilu_apply_direct(&s,16,m,m) ||
+       test_ilu_direct_calls!=8 || s.ilu.direct_applies!=2 ||
+       s.ilu.direct_level_launches!=8 || s.ilu.cmd_kernels!=4) return 0;
+    return 1;
+}
+
+/* No GPU required: verify explicit single-group dispatch and chunk ends. */
+static int test_ilu_batch_first,test_ilu_batch_end,test_ilu_batch_calls;
+static cl_int CL_API_CALL test_ilu_batch_arg(cl_kernel k,cl_uint index,size_t bytes,const void *arg)
+{
+    if(!k || index>11 || !bytes || !arg) return CL_INVALID_VALUE;
+    if(index==0 || index==10) {
+        if(bytes!=sizeof(cl_int)) return CL_INVALID_VALUE;
+        if(index==0) test_ilu_batch_first=*(const cl_int *)arg;
+        else test_ilu_batch_end=*(const cl_int *)arg;
+    }
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL test_ilu_batch_enqueue(cl_command_queue q,cl_kernel k,
+    cl_uint dim,const size_t *offset,const size_t *global,const size_t *local,
+    cl_uint count,const cl_event *wait,cl_event *event)
+{
+    int tail=test_ilu_batch_calls%2;
+    if(!q || !k || dim!=1 || offset || !global || !local || *global!=8 || *local!=8 ||
+       count || wait || event || test_ilu_batch_first!=(tail?64:0) ||
+       test_ilu_batch_end!=(tail?65:64)) return CL_INVALID_VALUE;
+    ++test_ilu_batch_calls;
+    return CL_SUCCESS;
+}
+static int test_ilu_hybrid_plan(void)
+{
+    lis_opencl_tri t={0};
+    int offsets[]={0,1,3,20,24,27,28,44,45};
+    size_t local=0;
+    t.offset=offsets;t.levels=8;t.batch_local=8;
+    if(lis_opencl_ilu_batch_end(&t,0,&local)!=2 || local!=2 ||
+       lis_opencl_ilu_batch_end(&t,2,&local)!=2 ||
+       lis_opencl_ilu_batch_end(&t,3,&local)!=6 || local!=4 ||
+       lis_opencl_ilu_batch_end(&t,6,&local)!=6 ||
+       lis_opencl_ilu_batch_end(&t,7,&local)!=7) return 0;
+    return 1;
+}
+
+static int test_ilu_adaptive_modes(void)
+{
+    lis_opencl_ilu p={0};
+    int offsets[]={0,2,4,12,16,20};
+    int k;
+    p.cooperative=(cl_kernel)(uintptr_t)1;p.cooperative_local=8;
+    for(k=0;k<2;++k) {
+        p.tri[k].offset=offsets;p.tri[k].levels=5;
+        p.tri[k].batch_offset=(cl_mem)(uintptr_t)1;
+        p.tri[k].coeff_bytes=20*8*sizeof(double);
+        p.hybrid_local[k]=4;p.full_local[k]=8;
+    }
+    if(!lis_opencl_ilu_has_cooperative(&p,20)) return 0;
+    for(k=0;k<4;++k) {
+        lis_opencl_ilu_select_mode(&p,k);
+        if(p.cooperative_enabled!=(k==3) || p.tri[0].batch_hybrid!=(k>=2) ||
+           p.tri[0].batch_local!=(size_t)(k==0?0:k==1?8:4)) return 0;
+    }
+    p.cooperative_local=1;
+    if(lis_opencl_ilu_has_cooperative(&p,20)) return 0;
+    p.cooperative_local=8;p.tri[0].coeff_bytes=p.tri[1].coeff_bytes=20*sizeof(double);
+    if(lis_opencl_ilu_has_cooperative(&p,20)) return 0;
+    return lis_opencl_ilu_cpu_choice(1,2.1) && !lis_opencl_ilu_cpu_choice(1,2) &&
+        !lis_opencl_ilu_cpu_choice(0,3) && !lis_opencl_ilu_cpu_choice(NAN,3) &&
+        !lis_opencl_ilu_cpu_choice(1,INFINITY) && lis_opencl_tune_key_mode("structure")==2 &&
+        lis_opencl_tune_key_mode("1")==1 && !lis_opencl_tune_key_mode("0") && !lis_opencl_tune_key_mode(NULL);
+}
+
+static int test_ilu_batch_dispatch(void)
+{
+    lis_opencl_state s={0};
+    int offsets[66],i,k;
+    cl_mem m=(cl_mem)(uintptr_t)1;
+    s.ilu.ready=1;s.ilu.n=520;s.queue=(cl_command_queue)(uintptr_t)1;
+    s.ilu.level=s.ilu.batch=(cl_kernel)(uintptr_t)1;s.ilu.diag=m;
+    for(i=0;i<66;++i) offsets[i]=8*i;
+    for(k=0;k<2;++k) {
+        lis_opencl_tri *t=&s.ilu.tri[k];
+        t->levels=65;t->offset=offsets;t->batch_local=8;t->batch_offset=m;
+        t->ptr=t->idx=t->val=t->order=t->scale=m;
+    }
+    s.cl.clSetKernelArg=test_ilu_batch_arg;
+    s.cl.clEnqueueNDRangeKernel=test_ilu_batch_enqueue;
+    test_ilu_batch_calls=0;
+    if(!lis_opencl_ilu_apply_direct(&s,520,m,m) || test_ilu_batch_calls!=4 ||
+       s.ilu.direct_batch_launches!=4 || s.ilu.direct_batched_levels!=130 ||
+       s.ilu.direct_applies!=1 || s.ilu.direct_level_launches) return 0;
+    /* Command-buffer policy takes precedence even with batch resources. */
+    s.ilu.cmd_policy=1;s.cl.clSetKernelArg=test_ilu_set_arg;
+    s.cl.clEnqueueNDRangeKernel=test_ilu_direct_enqueue;
+    test_ilu_direct_calls=0;
+    if(!lis_opencl_ilu_apply_direct(&s,520,m,m) || test_ilu_direct_calls!=130 ||
+       s.ilu.direct_level_launches!=130 || s.ilu.direct_batch_launches!=4 ||
+       s.ilu.direct_applies!=2) return 0;
+    return 1;
+}
+
+static int test_command_policy(void)
+{
+    lis_opencl_state s={0};
+    size_t global=8;
+    cl_kernel k=(cl_kernel)(uintptr_t)1;
+    test_cmd_records=test_cmd_releases=test_cmd_waits=0;
+    s.amg.cmd=(lis_cl_command_buffer)(uintptr_t)1;
+    s.amg.cmd_recording=1;s.amg.cmd_api.ndrange=test_record_ndrange;
+    if(lis_opencl_amg_enqueue(&s,k,&global,NULL)!=CL_SUCCESS ||
+       lis_opencl_amg_enqueue(&s,k,&global,NULL)!=CL_SUCCESS ||
+       lis_opencl_amg_enqueue(&s,k,&global,NULL)!=CL_SUCCESS ||
+       test_cmd_records!=3 || s.amg.cmd_kernels!=3 || s.amg.cmd_last!=3) return 0;
+    s.amg.cmd_event=(cl_event)(uintptr_t)1;
+    s.cl.clGetEventInfo=test_cmd_get_event;s.cl.clReleaseEvent=test_cmd_release_event;
+    s.cl.clWaitForEvents=test_cmd_wait_event;
+    test_cmd_status=CL_RUNNING;
+    if(lis_opencl_amg_event(&s,0)!=2 || test_cmd_releases || test_cmd_waits) return 0;
+    test_cmd_status=-1;
+    if(lis_opencl_amg_event(&s,0)!=0 || test_cmd_releases) return 0;
+    test_cmd_status=CL_SUBMITTED;
+    if(lis_opencl_amg_event(&s,1)!=1 || test_cmd_waits!=1 || test_cmd_releases!=1 ||
+       s.amg.cmd_event) return 0;
+    if(lis_opencl_amg_event(&s,0)!=1 || test_cmd_releases!=1) return 0;
+    return 1;
+}
+
+/* Inject a rejected replay without submitting any work. The original
+ * device vectors must still be usable by the ordinary queue path. */
+static cl_int CL_API_CALL test_reject_command(cl_uint n,cl_command_queue *q,
+    lis_cl_command_buffer cmd,cl_uint ne,const cl_event *wait,cl_event *event)
+{
+    (void)n;(void)q;(void)cmd;(void)ne;(void)wait;
+    if(event) *event=NULL;
+    return CL_INVALID_OPERATION;
+}
+
+static int test_amg_command_buffer(lis_opencl_state *s)
+{
+    const int ptr[]={0,1,2},idx[]={0,1},agg[]={0,0},pivot[]={0};
+    const double val[]={2,3},prolong[]={1,1},lu[]={5};
+    double b[2][2]={{2,6},{-4,9}},ref[2],got[2],corr;
+    lis_opencl_mfamg_view v={0};
+    cl_mem db[2]={NULL,NULL},dx[2]={NULL,NULL};
+    cl_int err;
+    int i,j,ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    v.nlevels=2;v.smooth_steps=1;v.coarse_lu=lu;v.coarse_pivots=pivot;
+    v.level[0].n=2;v.level[0].nc=1;v.level[0].nnz=2;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].diagonal=val;v.level[0].aggregate=agg;v.level[0].prolong=prolong;
+    v.level[0].omega=0.6;v.level[1].n=1;
+    if(!lis_opencl_amg_setup(s,&v)) goto done;
+    s->amg.cmd_policy=1;
+    for(i=0;i<2;++i) {
+        db[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                                   sizeof(b[i]),b[i],&err);
+        if(err!=CL_SUCCESS || !db[i]) goto done;
+        dx[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b[i]),NULL,&err);
+        if(err!=CL_SUCCESS || !dx[i]) goto done;
+    }
+    for(i=0;i<3;++i) {
+        j=i%2;
+        ref[0]=0.6*b[j][0]/val[0];ref[1]=0.6*b[j][1]/val[1];
+        corr=(b[j][0]-val[0]*ref[0]+b[j][1]-val[1]*ref[1])/lu[0];
+        ref[0]+=corr;ref[1]+=corr;
+        ref[0]+=0.6*(b[j][0]-val[0]*ref[0])/val[0];
+        ref[1]+=0.6*(b[j][1]-val[1]*ref[1])/val[1];
+        if(i==2 && s->amg.cmd) s->amg.cmd_api.enqueue=test_reject_command;
+        if(!lis_opencl_amg_apply(s,2,db[j],dx[j]) ||
+           !lis_opencl_amg_coarse_ok(s) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx[j],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,2)) goto done;
+        if(i<2 && s->amg.cmd_records &&
+           (s->amg.cmd_records!=1 || s->amg.cmd_replays!=(size_t)(i+1) ||
+            s->amg.cmd_kernels!=7 || s->amg.cmd_fallbacks)) goto done;
+    }
+    if(s->amg.coarse_gpu_calls!=3 || s->amg.coarse_cpu_calls ||
+       s->amg.cmd_fallbacks!=1 || s->amg.cmd) goto done;
+    if(s->amg.cmd_records) {
+        if(s->amg.cmd_replays!=2) goto done;
+        puts("PASS: actual MFAMG command-buffer replay and injected enqueue fallback");
+    } else puts("SKIP: command-buffer 1.0 unavailable; direct MFAMG fallback verified");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    for(i=0;i<2;++i) {
+        if(db[i]) s->cl.clReleaseMemObject(db[i]);
+        if(dx[i]) s->cl.clReleaseMemObject(dx[i]);
+    }
+    return ok;
+}
+
+/* Deterministic host-time accounting, including disabled and invalid clocks. */
+static int test_profile_accounting(void)
+{
+    lis_opencl_profile p={0};
+    lis_opencl_profile_add(&p,LIS_CL_PROF_TRIAL,1,3);
+    if(p.seconds[LIS_CL_PROF_TRIAL]!=0 || p.invalid[LIS_CL_PROF_TRIAL]) return 0;
+    if(lis_opencl_profile_now(&p)!=-1.0) return 0;
+    p.enabled=1;
+    lis_opencl_profile_add(&p,LIS_CL_PROF_TRIAL,1,3);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_TRIAL,4,4.5);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_TUNE,4,4.25);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_CONTEXT,3,2);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_CERTIFY,-1,2);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_BUFFERS,NAN,2);
+    return p.seconds[LIS_CL_PROF_TRIAL]==2.5 && p.seconds[LIS_CL_PROF_TUNE]==0.25 &&
+        !p.invalid[LIS_CL_PROF_TRIAL] && p.invalid[LIS_CL_PROF_CONTEXT] &&
+        p.invalid[LIS_CL_PROF_CERTIFY] && p.invalid[LIS_CL_PROF_BUFFERS];
+}
+
+#ifdef LIS_CL_CONTEXT_CACHE
+static int mock_cache_context_releases,mock_cache_program_releases;
+static cl_int CL_API_CALL mock_cache_release_context(cl_context c)
+{ if(c) ++mock_cache_context_releases;return CL_SUCCESS; }
+static cl_int CL_API_CALL mock_cache_release_program(cl_program p)
+{ if(p) ++mock_cache_program_releases;return CL_SUCCESS; }
+static int test_context_cache(void)
+{
+    lis_opencl_state a={0},b={0},c={0};
+    int i,ok=0;
+    lis_opencl_cache_clear();
+    mock_cache_context_releases=mock_cache_program_releases=0;
+    a.context=(cl_context)(uintptr_t)1;a.program=(cl_program)(uintptr_t)2;
+    a.optional_program=(cl_program)(uintptr_t)3;a.device=(cl_device_id)(uintptr_t)4;
+    a.api_version=200;a.c_version=200;
+    a.cl.clReleaseContext=mock_cache_release_context;a.cl.clReleaseProgram=mock_cache_release_program;
+    a.tune_cached=1;a.tune_cached_mode=3;a.tune_cached_fused=1;
+    for(i=0;i<3;++i) {
+        a.shadow[i]=malloc(4);if(!a.shadow[i]) goto done;
+        memset(a.shadow[i],i,4);a.sizes[i]=4;a.valid[i]=1;
+    }
+    lis_opencl_cache_put_impl(&a,1,1);
+    if(!a.context || lis_opencl_idle.context) goto done; /* rejected never stored */
+    a.profile.accepted=1;
+    lis_opencl_cache_put_impl(&a,1,1);
+    if(a.context || a.program || a.shadow[0] || !lis_opencl_idle.context) goto done;
+    b.device=a.device;b.api_version=300;b.c_version=200;
+    if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context) goto done;
+    b.api_version=200;
+    if(!lis_opencl_cache_take_impl(&b,1) || !b.context || !b.optional_program || lis_opencl_idle.context) goto done;
+    for(i=0;i<3;++i) {
+        b.shadow[i]=malloc(4);if(!b.shadow[i]) goto done;
+        memset(b.shadow[i],i,4);b.sizes[i]=4;b.valid[i]=1;
+    }
+    if(!lis_opencl_tune_snapshot_match(&b,1,1) || lis_opencl_tune_snapshot_match(&b,0,1)) goto done;
+    b.shadow[1][0]^=1;
+    if(lis_opencl_tune_snapshot_match(&b,1,1)) goto done;
+    b.shadow[1][0]^=1;b.subgroup_policy=1;
+    if(lis_opencl_tune_snapshot_match(&b,1,1)) goto done;
+    b.subgroup_policy=0;
+    if(!lis_opencl_tune_snapshot_match(&b,1,1)) goto done;
+    b.shadow[2][0]^=1;
+    if(lis_opencl_tune_snapshot_match(&b,1,1) || lis_opencl_tune_snapshot_match(&b,1,2)) goto done;
+    b.profile.accepted=1;b.tune_cached=1;b.tune_cached_mode=3;b.tune_cached_fused=1;
+    lis_opencl_cache_put_impl(&b,1,2);
+    if(b.shadow[0] || b.shadow[1] || !b.shadow[2] || lis_opencl_idle.tune.shadow[2]) goto done;
+    c.device=b.device;c.api_version=b.api_version;c.c_version=b.c_version;
+    if(!lis_opencl_cache_take_impl(&c,1)) goto done;
+    for(i=0;i<3;++i) {
+        c.shadow[i]=malloc(4);if(!c.shadow[i]) goto done;
+        memset(c.shadow[i],i,4);c.sizes[i]=4;c.valid[i]=1;
+    }
+    c.shadow[2][0]^=2;
+    if(!lis_opencl_tune_snapshot_match(&c,1,2) || lis_opencl_tune_snapshot_match(&c,1,1) ||
+       lis_opencl_tune_snapshot_match(&c,0,2)) goto done;
+    c.shadow[0][0]^=1;
+    if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
+    c.shadow[0][0]^=1;c.sizes[2]=8;
+    if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
+    c.sizes[2]=4;c.subgroup_policy=1;
+    if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
+    c.profile.accepted=1;
+    lis_opencl_cache_put_impl(&c,1,0);
+    lis_opencl_cache_clear();
+    if(mock_cache_context_releases!=1 || mock_cache_program_releases!=2) goto done;
+    ok=1;
+done:
+    /* The mock never manufactures a dynamic-library handle. */
+    a.profile.accepted=b.profile.accepted=c.profile.accepted=0;
+    lis_opencl_state_destroy(&a);lis_opencl_state_destroy(&b);lis_opencl_state_destroy(&c);lis_opencl_cache_clear();
+    return ok;
+}
+#endif
+
+static cl_int CL_API_CALL failed_spmv_event_status(cl_event event,cl_event_info key,
+    size_t bytes,void *value,size_t *written)
+{
+    (void)event;
+    if(key!=CL_EVENT_COMMAND_EXECUTION_STATUS || bytes!=sizeof(cl_int) || !value)
+        return CL_INVALID_VALUE;
+    *(cl_int *)value=-1;
+    if(written)*written=sizeof(cl_int);
+    return CL_SUCCESS;
+}
+
+/* Deterministic irregular CSR, exact-byte cache checks across two dimensions,
+ * and independent CPU accumulation. Values and products are binary fractions. */
+static int test_irregular_csr(void)
+{
+    enum { N=1021, M=257, MAX_NNZ=N*13 };
+    int *ptr=NULL,*idx=NULL,*p2=NULL,*i2=NULL;
+    double *val=NULL,*x=NULL,*y=NULL,*v2=NULL;
+    lis_opencl_state s={0};
+    uint32_t rng=UINT32_C(0x519c3f21);
+    int i,j,nz=0,nz2=0,pass,ok=0;
+    ptr=malloc((N+1)*sizeof(*ptr));idx=malloc(MAX_NNZ*sizeof(*idx));
+    val=malloc(MAX_NNZ*sizeof(*val));x=malloc(N*sizeof(*x));y=malloc(N*sizeof(*y));
+    p2=malloc((M+1)*sizeof(*p2));i2=malloc(M*sizeof(*i2));v2=malloc(M*sizeof(*v2));
+    if(!ptr||!idx||!val||!x||!y||!p2||!i2||!v2)goto done;
+    for(i=0;i<N;++i){
+        int width;
+        rng=rng*UINT32_C(1664525)+UINT32_C(1013904223);
+        width=(int)((rng>>16)%14);ptr[i]=nz;
+        x[i]=(double)(i%31-15)/8.0;
+        for(j=0;j<width;++j){
+            rng=rng*UINT32_C(1664525)+UINT32_C(1013904223);
+            idx[nz]=(int)(rng%N);val[nz++]=(double)((int)((rng>>20)%37)-18)/16.0;
+        }
+    }
+    ptr[N]=nz;
+    for(i=0;i<M;++i){p2[i]=nz2;i2[nz2]=i;v2[nz2++]=2.0;}
+    p2[M]=nz2;
+    for(pass=0;pass<4;++pass){
+        if(pass==1)x[0]+=1.0;
+        if(pass==2){idx[0]=(idx[0]+1)%N;val[0]+=0.5;}
+        if(pass==3){
+            if(!lis_opencl_csr_spmv_cached(&s,M,nz2,p2,i2,v2,x,y))goto done;
+            for(i=0;i<M;++i)if(y[i]!=2.0*x[i])goto done;
+        }
+        if(!lis_opencl_csr_spmv_cached(&s,N,nz,ptr,idx,val,x,y))goto done;
+        for(i=0;i<N;++i){
+            double want=0;
+            for(j=ptr[i];j<ptr[i+1];++j)want+=val[j]*x[idx[j]];
+            if(y[i]!=want)goto done;
+        }
+        if(s.matrix_uploads!=(size_t)(pass==0||pass==1?3:pass==2?5:11))goto done;
+    }
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);
+    free(ptr);free(idx);free(val);free(x);free(y);free(p2);free(i2);free(v2);
+    return ok;
+}
+
+/* A lower-level upload is not a host-staged CSR validation certificate.
+ * Do not launch a kernel for invalid columns even if exact bytes match. */
+static int test_staged_validation(void)
+{
+    lis_opencl_state s={0};
+    int ptr[]={0,1,2},idx[]={0,1},invalid[]={0,2};
+    double val[]={2,3},x[]={4,5},y[]={-1,-1};
+    int ok=0;
+    if(!lis_opencl_csr_spmv_cached(&s,2,2,ptr,idx,val,x,y) ||
+       !s.staged_structure_valid || y[0]!=8 || y[1]!=15)goto done;
+    if(!lis_opencl_upload_matrix(&s,1,invalid) || s.staged_structure_valid)goto done;
+    y[0]=-1;y[1]=-1;
+    if(lis_opencl_csr_spmv_cached(&s,2,2,ptr,invalid,val,x,y) ||
+       y[0]!=-1 || y[1]!=-1 || s.disabled)goto done;
+    if(!lis_opencl_csr_spmv_cached(&s,2,2,ptr,idx,val,x,y) ||
+       !s.staged_structure_valid || y[0]!=8 || y[1]!=15)goto done;
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);
+    return ok;
+}
+
+static clReleaseEvent_t *real_release;
+static int release_calls;
+static cl_int CL_API_CALL failed_event_release(cl_event event)
+{
+    ++release_calls;
+    if(release_calls==1 && real_release(event)!=CL_SUCCESS)return CL_INVALID_EVENT;
+    return CL_INVALID_EVENT;
 }
 
 int main(int argc, char **argv)
@@ -162,7 +2189,76 @@ int main(int argc, char **argv)
 
     CHECK(!lis_opencl_csr_spmv_cached(&s, 0, 0, ptr, idx, val, x, y));
     CHECK(y[0] == 99);
+    /* Pure policy tests, including the exact auto threshold. */
+    {
+        lis_opencl_state policy={0};
+        policy.sizes[1]=127*sizeof(cl_int);
+        CHECK(!lis_opencl_spmv_wants_group(&policy,2));
+        policy.spmv_policy=2;
+        CHECK(!lis_opencl_spmv_wants_group(&policy,2));
+        policy.sizes[1]=128*sizeof(cl_int);
+        CHECK(lis_opencl_spmv_wants_group(&policy,2));
+        policy.spmv_policy=0;
+        CHECK(!lis_opencl_spmv_wants_group(&policy,2));
+        policy.spmv_policy=1;
+        CHECK(lis_opencl_spmv_wants_group(&policy,2));
+        CHECK(!lis_opencl_spmv_wants_group(&policy,0));
+        CHECK(!lis_opencl_spmv_wants_group(NULL,2));
+        {
+            int irregular[]={0,0,1,9,17,25,153};
+            CHECK(lis_opencl_spmv_vector_width(irregular,6,128)==8);
+            CHECK(lis_opencl_spmv_vector_width(irregular,6,4)==4);
+            policy.spmv_policy=3;
+            CHECK(!lis_opencl_spmv_allows_fusion(&policy,6));
+        }
+        puts("PASS: adaptive SpMV policy boundaries");
+        {
+            double t[4]={1.0,0.5,0.8,-1};
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==1);
+            t[1]=0.79;
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==2);
+            t[1]=NAN;t[0]=0.2;
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==0);
+            t[2]=-1;
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==2);
+            t[2]=0.8;t[3]=0.1;
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==3);
+            CHECK(lis_opencl_spmv_tune_median(3,1,2)==2);
+            CHECK(lis_opencl_spmv_tune_median(3,2,1)==2);
+            CHECK(lis_opencl_spmv_tune_median(0,2,1)<0);
+            puts("PASS: measured SpMV tuning selection");
+        }
+    }
+    /* Allocation arithmetic must also work on 32-bit hosts. Exercise the
+     * actual size_t boundary without allocating large arrays. */
+    {
+        size_t bytes=123, item=sizeof(cl_device_id);
+        uintmax_t limit=SIZE_MAX/item;
+        CHECK(lis_opencl_size_mul(0,item,&bytes) && bytes==0);
+        CHECK(lis_opencl_size_mul(1,item,&bytes) && bytes==item);
+        CHECK(lis_opencl_size_mul(limit,item,&bytes) && bytes==(size_t)limit*item);
+        if(limit<UINTMAX_MAX) {
+            bytes=123;
+            CHECK(!lis_opencl_size_mul(limit+1,item,&bytes) && bytes==123);
+        }
+        CHECK(lis_opencl_size_mul(SIZE_MAX,1,&bytes) && bytes==SIZE_MAX);
+        bytes=123;
+        CHECK(!lis_opencl_size_mul(SIZE_MAX,2,&bytes) && bytes==123);
+        CHECK(lis_opencl_size_mul(UINTMAX_MAX,0,&bytes) && bytes==0);
+        CHECK(!lis_opencl_size_mul(1,item,NULL));
+        if((uintmax_t)UINT32_MAX<=limit)
+            CHECK(lis_opencl_size_mul(UINT32_MAX,item,&bytes) && bytes==(size_t)UINT32_MAX*item);
+        else
+            CHECK(!lis_opencl_size_mul(UINT32_MAX,item,&bytes));
+        puts("PASS: checked OpenCL allocation sizes");
+    }
     /* Version policy regressions run even without a GPU. */
+    {
+        cl_bool little;
+        uint32_t v=1;
+        CHECK(lis_opencl_host_layout(&little));
+        CHECK(little==(*(const unsigned char *)&v==1?CL_TRUE:CL_FALSE));
+    }
     CHECK(lis_opencl_language_bit(3, 1) == LIS_CL_C31);
     CHECK(lis_opencl_language_bit(3, 0) == LIS_CL_C30);
     CHECK(lis_opencl_language_bit(2, 0) == LIS_CL_C20);
@@ -180,7 +2276,73 @@ int main(int argc, char **argv)
     CHECK(strcmp(lis_opencl_build_option(200), "-cl-std=CL2.0") == 0);
     CHECK(strcmp(lis_opencl_build_option(120), "-cl-std=CL1.2") == 0);
     CHECK(lis_opencl_build_option(312) == NULL);
-    puts("PASS: OpenCL language selection policy");
+    CHECK(lis_opencl_half_value(0x3c00)==1.0);
+    CHECK(lis_opencl_half_value(0xb800)==-0.5);
+    CHECK(lis_opencl_half_value(1)==ldexp(1.0,-24));
+    CHECK(signbit(lis_opencl_half_value(0x8000)));
+    CHECK(isinf(lis_opencl_half_value(0x7c00)));
+    CHECK(isnan(lis_opencl_half_value(0x7e00)));
+    CHECK(lis_opencl_trial_budget(1000,NULL)==256);
+    CHECK(lis_opencl_trial_deadline(NULL,10)==0);
+    CHECK(lis_opencl_trial_deadline("0",10)==0);
+    CHECK(lis_opencl_trial_deadline("2.5",10)==12.5);
+    CHECK(lis_opencl_trial_deadline("-1",10)<0);
+    CHECK(lis_opencl_trial_deadline("nan",10)<0);
+    CHECK(lis_opencl_trial_deadline("2s",10)<0);
+    CHECK(lis_opencl_trial_deadline("1",-1)<0);
+    CHECK(!lis_opencl_trial_expired(0));
+    CHECK(lis_opencl_trial_budget(12,NULL)==12);
+    CHECK(lis_opencl_trial_budget(1000,"0")==1000);
+    CHECK(lis_opencl_trial_budget(1000,"001")==1);
+    CHECK(lis_opencl_trial_budget(12,"1000")==12);
+    CHECK(lis_opencl_trial_budget(1000,"2147483647")==1000);
+    CHECK(!lis_opencl_trial_budget(1000,"2147483648"));
+    CHECK(!lis_opencl_trial_budget(1000,"999999999999999999999"));
+    CHECK(!lis_opencl_trial_budget(1000,""));
+    CHECK(!lis_opencl_trial_budget(1000,"-1"));
+    CHECK(!lis_opencl_trial_budget(1000," 1"));
+    CHECK(!lis_opencl_trial_budget(1000,"1x"));
+    CHECK(!lis_opencl_trial_budget(0,NULL));
+    CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
+    CHECK(test_command_policy());
+    CHECK(!lis_opencl_generic_allowed(0,0,NULL));
+    CHECK(!lis_opencl_generic_allowed(0,0,"1"));
+    CHECK(!lis_opencl_generic_allowed(1,0,NULL));
+    CHECK(!lis_opencl_generic_allowed(1,0,"invalid"));
+    CHECK(lis_opencl_generic_allowed(1,0,"1"));
+    CHECK(!lis_opencl_generic_allowed(1,1,"1"));
+    puts("PASS: generic SpMV opt-in, scope and CPU-only priority");
+    CHECK(lis_opencl_device_better(200,200,16,200,200,1));
+    CHECK(!lis_opencl_device_better(200,200,1,200,200,16));
+    CHECK(!lis_opencl_device_better(200,200,16,200,200,16));
+    CHECK(!lis_opencl_device_better(200,200,64,300,300,1));
+    CHECK(lis_opencl_device_better(120,300,1,120,200,64));
+    CHECK(lis_opencl_device_better(120,120,1,120,120,0));
+    CHECK(!lis_opencl_device_better(120,120,0,120,120,1));
+    puts("PASS: capability-first device ranking and CU tie-break");
+    CHECK(test_profile_accounting());
+#ifdef LIS_CL_CONTEXT_CACHE
+    CHECK(test_context_cache());
+    puts("PASS: exclusive context ownership and exact/structural tuning cache invalidation (mock)");
+#endif
+    puts("PASS: optional host phase profiling accounting");
+    CHECK(test_api_version_reports());
+    puts("PASS: OpenCL API version reports (legacy and modern ICDs)");
+    CHECK(test_discovery_failure());
+    puts("PASS: failed OpenCL discovery cached only within its state (mock)");
+    CHECK(test_optional_failure());
+    CHECK(test_optional_enqueue_boundary());
+    puts("PASS: optional enqueue fallback boundary (mock)");
+    puts("PASS: optional program build failure isolated (mock)");
+    CHECK(test_ilu_record_policy());
+    CHECK(test_ilu_adaptive_modes());
+    puts("PASS: four-way ILU eligibility, mode isolation and CPU proxy policy");
+    CHECK(test_ilu_hybrid_plan());
+    puts("PASS: hybrid ILU narrow/wide segmentation");
+    CHECK(test_ilu_batch_dispatch());
+    puts("PASS: ILU batch dispatch and command-buffer priority (mock)");
+    puts("PASS: OpenCL language selection policy and binary16 decoding");
+    puts("PASS: command-buffer sync chain and event policy (mock)");
     if (argc == 2 && !strcmp(argv[1], "--policy-only")) { rc = 0; goto done; }
 
     if (!lis_cl_load(&s.cl)) {
@@ -245,7 +2407,61 @@ int main(int argc, char **argv)
     CHECK(matches(y, exp2, 2));
     CHECK(s.matrix_uploads == 9);
     CHECK(test_device_blas(&s));
+    CHECK(test_scaled_dot_norm(&s));
+    CHECK(test_axpy_norm(&s));
     CHECK(test_resident_krylov(&s));
+    CHECK(test_ilu_levels(&s));
+    CHECK(test_ilu_batch_tail(&s));
+    { const char *opt=getenv("LIS_OPENCL_ILU_COOPERATIVE");
+      if(opt && !strcmp(opt,"1")) CHECK(test_ilu_cooperative(&s)); }
+    CHECK(test_amg_cycle(&s));
+    CHECK(test_amg_fused_restrict(&s));
+    CHECK(test_amg_fused_smooth(&s));
+    CHECK(test_amg_multivector(&s));
+    CHECK(test_amg_block(&s));
+    CHECK(test_amg_dense_terminal(&s));
+    CHECK(test_amg_sparse_terminal(&s));
+    CHECK(test_amg_star_terminal(&s));
+    CHECK(test_amg_command_buffer(&s));
+    CHECK(test_paired_dot(&s));
+    CHECK(test_subgroup_reductions(&s));
+    CHECK(test_spmv_group(&s));
+    CHECK(test_spmv_vector(&s));
+    CHECK(test_fused_updates(&s));
+    CHECK(test_bicg_jacobi(&s));
+    /* Local row count differs from ghost-extended input length. */
+    {
+        const int lp[]={0,2,4}, li[]={0,2,1,3};
+        const double lv[]={2,-1,3,4}, lx[]={1,2,3,4}, expected[]={-1,22};
+        CHECK(lis_opencl_csr_spmv_local(&s,2,4,4,lp,li,lv,lx,y));
+        CHECK(matches(y,expected,2));
+        CHECK(!lis_opencl_csr_spmv_local(&s,2,3,4,lp,li,lv,lx,y));
+        CHECK(matches(y,expected,2));
+    }
+    CHECK(test_bicg_spmv_dots(&s));
+    CHECK(test_gmres_update(&s));
+    CHECK(test_cgs2(&s));
+    { double before[4];size_t uploads=s.matrix_uploads;
+      memcpy(before,y,sizeof(y));
+      s.cl.clGetEventInfo=failed_spmv_event_status;
+      CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+      CHECK(!memcmp(before,y,sizeof(y)) && s.disabled && !s.cl.handle);
+      CHECK(s.matrix_uploads>=uploads);
+      CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+      CHECK(!memcmp(before,y,sizeof(y)));
+      puts("PASS: failed staged SpMV event leaves output unchanged");
+    }
+    lis_opencl_state_destroy(&s);
+    CHECK(lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+    { double before[4];memcpy(before,y,sizeof(y));
+      real_release=s.cl.clReleaseEvent;release_calls=0;
+      s.cl.clReleaseEvent=failed_event_release;
+      CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+      CHECK(release_calls==1 && s.disabled && !memcmp(before,y,sizeof(y)));
+    }
+    CHECK(test_irregular_csr());
+    CHECK(test_staged_validation());
+    puts("PASS: irregular 1021-row CSR, dimension changes and event release failure");
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:

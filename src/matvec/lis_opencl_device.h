@@ -50,10 +50,10 @@ static int lis_opencl_verbose(void)
     return v && !strcmp(v, "1");
 }
 
-/* Host-staged SpMV is explicitly opt-in and limited to a solve scope. */
-static inline int lis_opencl_generic_allowed(int scoped,const char *policy)
+/* Host-staged SpMV is explicitly opt-in and solve-scoped. */
+static inline int lis_opencl_generic_allowed(int scoped,int cpu_only,const char *policy)
 {
-    return scoped && policy && !strcmp(policy,"1");
+    return scoped && !cpu_only && policy && !strcmp(policy,"1");
 }
 
 /* Capability first, then reported compute units only as a tie-breaker.
@@ -148,8 +148,7 @@ static unsigned lis_opencl_languages(const lis_cl_api *cl, cl_device_id device, 
     return mask;
 }
 
-/* Explicit ordinal among compatible devices in ICD enumeration order.
- * Auto selects a compatible GPU; an explicit ordinal selects one device. */
+/* Explicit ordinal among compatible devices in ICD enumeration order. */
 static int lis_opencl_device_ordinal(long *ordinal)
 {
     const char *v=getenv("LIS_OPENCL_DEVICE");
@@ -164,7 +163,7 @@ static int lis_opencl_device_ordinal(long *ordinal)
 
 /* Buffer uploads copy native scalar/index bytes. Reject unsupported host
  * layouts and devices of opposite endianness instead of silently
- * interpreting CSR indices or FP64 values incorrectly. */
+ * interpreting CSR indices or packed factors incorrectly. */
 static inline int lis_opencl_host_layout(cl_bool *little)
 {
     uint32_t marker=UINT32_C(0x01020304);

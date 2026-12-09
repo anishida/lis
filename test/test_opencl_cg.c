@@ -1,4 +1,4 @@
-/* End-to-end native LIS CG/PCG/BiCGSTAB/GMRES/FGMRES contract; both identity and Jacobi.
+/* End-to-end native LIS CG/PCG/BiCGSTAB/GMRES/FGMRES contract; native preconditioners.
  * A compatible GPU is not required: the CPU fallback must also pass.
  */
 #ifdef HAVE_CONFIG_H
@@ -8,7 +8,11 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
+
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_TEST_RESIDENT_AVAILABLE 1
 extern unsigned long lis_opencl_certified_count(void);
 #endif
 
@@ -23,6 +27,9 @@ static int solve_case(int method,int jacobi)
     const double rhs1[]={2,4,7}, rhs2[]={0,6,7};
     const double *val=method?nonsym:spd, *rhs=method?rhs2:rhs1;
     const char *names[]={"cg","bicgstab","gmres","fgmres"};
+    const char *precons[]={"none","jacobi","ilu","ilut","ilut","ilut","ilut"};
+    const char *suffix[]={"","","",""," -ilutp 1 -ilutp_full 1 -ilutp_threshold 0",
+        " -ilutp 2 -ilutp_full 1 -ilutp_threshold 0"," -precon_half 2"};
     char options[256];
     LIS_INT i,j;
     int rc=1;
@@ -38,8 +45,8 @@ static int solve_case(int method,int jacobi)
     for (i=0;i<3;++i)
         if (lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b)) goto done;
     snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
-        "-restart 2 -maxiter 100 -maxiter_noimp 0 -tol 1e-12",
-        names[method],jacobi?"jacobi":"none");
+        "-restart 2 -maxiter 100 -maxiter_noimp 0 -tol 1e-12%s",
+        names[method],precons[jacobi],suffix[jacobi]);
     if (lis_vector_set_all(0.0,x) || lis_solver_set_option(options,solver) ||
         lis_solve(A,b,x,solver)) goto done;
     if (solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) ||
@@ -52,25 +59,117 @@ done:
     if (x) lis_vector_destroy(x);
     if (b) lis_vector_destroy(b);
     if (A) lis_matrix_destroy(A);
-    if (rc) fprintf(stderr,"FAIL: %s/%s\n",names[method],jacobi?"Jacobi":"identity");
+    if (rc) fprintf(stderr,"FAIL: %s/%s\n",names[method],jacobi==6?"ilut-fp16":jacobi==5?"ilutp-fp32":jacobi==4?"ilutp":precons[jacobi]);
+    return rc;
+}
+
+/* Three fresh SPD CSR systems in one process. Cases 0/1 have exactly
+ * the same sparsity, different values and RHS; case 2 changes column
+ * indices without changing dimensions or number of nonzeros. */
+static int structure_case(int variant)
+{
+    enum { N=4 };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SOLVER solver=NULL;
+    double a[N][N]={{0}},want[N],rhs[N]={0},res=0,norm=0;
+    int i,j,rc=1;
+    for(i=0;i<N;++i) {
+        a[i][i]=4+i+variant;
+        want[i]=1+i+0.25*variant;
+        j=(i+1)%N;
+        if(variant!=2) a[i][j]=a[j][i]=variant?-0.5:-1.0;
+    }
+    if(variant==2) {
+        a[0][1]=a[1][0]=a[0][2]=a[2][0]=-0.75;
+        a[1][3]=a[3][1]=a[2][3]=a[3][2]=-0.75;
+    }
+    fprintf(stderr,"structure-cache case=%d\n",variant);
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;++i) for(j=0;j<N;++j) if(a[i][j]) {
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A)) goto done;
+        rhs[i]+=a[i][j]*want[j];
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) || A->nnz!=3*N ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver)) goto done;
+    for(i=0;i<N;++i) if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b)) goto done;
+    if(lis_vector_set_all(0.0,x) || lis_solver_set_option("-i cg -p jacobi -scale none -print none "
+       "-maxiter 100 -maxiter_noimp 0 -tol 1e-12",solver) || lis_solve(A,b,x,solver) ||
+       solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-12) goto done;
+    for(i=0;i<N;++i) {
+        double ax=0;
+        if(!(fabs(x->value[i]-want[i])<=1e-10)) goto done;
+        for(j=0;j<N;++j) ax+=a[i][j]*x->value[j];
+        res=hypot(res,rhs[i]-ax);norm=hypot(norm,rhs[i]);
+    }
+    if(!(norm>0 && res/norm<=1e-12)) goto done;
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    if(rc) fprintf(stderr,"FAIL: structure-cache case=%d\n",variant);
     return rc;
 }
 
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,require=argc==2 && !strcmp(argv[1],"--require-resident");
-    if(require) argc=1;
-    if (lis_initialize(&argc,&argv)) return 1;
-    for (method=0;method<4;++method)
-        for (pc=0;pc<2;++pc) rc |= solve_case(method,pc);
-    lis_finalize();
-    if(require) {
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
-        if(lis_opencl_certified_count()!=8) { fprintf(stderr,"FAIL: expected 8 actual resident certifications, got %lu\n",lis_opencl_certified_count()); rc=1; }
-#else
-        rc=1;
-#endif
+    int method,pc,rc=0,strict=0,structure=0;
+    unsigned int certified=0;
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache"))) {
+        if(!strcmp(argv[1],"--structure-cache")) structure=1;
+        else strict=1;
+        memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
+        --argc; /* Preserve argv[0] and the terminating NULL. */
     }
-    if (!rc) puts("PASS: native LIS CG/PCG/BiCGSTAB/GMRES/FGMRES and certified residuals");
+#ifndef LIS_TEST_RESIDENT_AVAILABLE
+    if(strict) {
+        fputs("FAIL: --require-resident needs a serial real FP64/int32 OpenCL-enabled build; regenerate configure first\n",stderr);
+        return 1;
+    }
+#endif
+#ifdef USE_HALF_PRECISION
+    const int count=7;
+#else
+    const int count=6;
+#endif
+    if (lis_initialize(&argc,&argv)) return 1;
+    if(structure) {
+        for(method=0;method<3;++method) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            unsigned long before=lis_opencl_certified_count();
+#endif
+            int result=structure_case(method);
+            rc|=result;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            if(!result && lis_opencl_certified_count()-before==1ul) ++certified;
+            else if(strict) rc=1;
+#endif
+        }
+        lis_finalize();
+        printf("Resident OpenCL structure-cache certifications: %u/3\n",certified);
+        if(!rc) puts("PASS: changed-value and changed-pattern CSR solutions");
+        return rc;
+    }
+    for (method=0;method<4;++method) {
+        for (pc=0;pc<(method?count:2);++pc) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            unsigned long before=lis_opencl_certified_count();
+#endif
+            int result=solve_case(method,pc);
+            rc |= result;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            if(!result && lis_opencl_certified_count()-before==1ul) ++certified;
+            else if(strict) {
+                fprintf(stderr,"FAIL: resident OpenCL certification missing for method=%d preconditioner_case=%d\n",method,pc);
+                rc=1;
+            }
+#endif
+        }
+    }
+    lis_finalize();
+    printf("Resident OpenCL certifications: %u/%d\n",certified,2+3*count);
+    if (!rc) puts(strict?"PASS: every native case used certified resident OpenCL":"PASS: native solver correctness (CPU fallback allowed)");
     return rc;
 }

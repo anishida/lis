@@ -1,0 +1,795 @@
+# Experimental native OpenCL GPU support
+
+Base: upstream LIS develop 2.1.27, commit
+3fb08b52937b195887047086acbe1881fc630c8c. This serial, single-device FP64 review stage is experimental, not a qualified release. MPI, multi-device and native FP32/mixed solvers are deferred to later stages.
+
+## Build: no OpenCL SDK or numerical libraries
+
+The default CPU build is unchanged. For GPU support:
+
+```sh
+sh configure-opencl.sh --enable-omp
+make -j
+```
+
+Four original Khronos OpenCL 3.1 headers and the Apache-2.0 license are
+bundled in src/matvec/opencl_headers, from
+https://github.com/KhronosGroup/OpenCL-Headers/tree/669be0b6da0d23988025586045d9514d5a893bcd.
+A C11 thread-local capable host compiler is required. LIS does not link
+libOpenCL and needs no SDK, installed development headers, CLBlast, clBLAS,
+CUDA, rocBLAS, or third-party numerical library. The system loader uses
+dlopen (libdl only where necessary) or Windows LoadLibraryEx/GetProcAddress.
+Actual GPU execution requires a compatible vendor driver/runtime and FP64
+source compilation. Missing runtime or device falls back to CPU. Windows
+UCRT64 loading and resident execution were qualified on AMD RX 9060 XT
+at revision 0f863ffc; see the hardware qualification section below.
+macOS loading has not been qualified.
+
+Git snapshots may contain an older generated configure that merely warns
+about an unknown --enable-opencl option and builds CPU-only. The wrapper
+always runs autoreconf -fi, makes unrecognized options fatal and checks
+LIS_ENABLE_OPENCL in include/lis_config.h. It is an in-tree build helper.
+For manual or out-of-tree builds, regenerate explicitly and use
+--enable-option-checking=fatal; verify the generated configuration.
+GPU-enabled builds
+currently support serial real FP64 and 32-bit indices. Configuring MPI together with OpenCL is rejected at this stage.
+
+## Software OpenCL validation (PoCL, not GPU qualification)
+
+On a Linux machine with PoCL installed, build the test-only CPU device
+variant (use a fresh checkout/build tree):
+
+```sh
+CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+make -j
+export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1
+export LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1
+./test/test_opencl_csr
+./test/test_opencl_cg --require-resident
+```
+
+The strict serial integration test fails if the build lacks OpenCL or
+if any case does not increment the private certification counter exactly
+once. It requires 20 cases without half support or 23 with half support.
+A normal invocation checks solver correctness and permits CPU fallback;
+its output reports the actual resident count separately. The test-only
+CPU selector is not a production GPU build option. PoCL verifies software
+execution of supported kernels, not GPU acceleration.
+
+## Runtime selection
+
+```sh
+export LIS_OPENCL=1
+export LIS_OPENCL_MIN_VERSION=auto
+export LIS_OPENCL_VERBOSE=1
+# Optional: require OpenCL API and OpenCL C 3.1
+export LIS_OPENCL_MIN_VERSION=3.1
+```
+
+CL_TARGET_OPENCL_VERSION=310 targets OpenCL API 3.1 (specification
+revision 3.1.2). Kernel compiler options are CL3.1, CL3.0, CL2.0, CL1.2.
+Default selects the highest supported compiler version on an available
+FP64 GPU, then API version. With equal compiler and API versions, prefer
+more reported compute units; if tied, preserve enumeration order. This
+is not a measured performance ranking, especially across architectures.
+For systems with multiple GPUs, select an explicit compatible ordinal
+for predictable benchmarking and deployment. OpenCL 3.x compiler versions are queried
+explicitly; older runtimes use the legacy compiler-version query.
+Only the 1.2 API uses legacy queue creation. A build or runtime error
+falls back to CPU; an unsupported device is not silently accepted in
+strict mode.
+
+LIS_OPENCL_DEVICE=auto is the default. Set an integer ordinal (zero-based
+among compatible devices in enumeration order) to select a specific GPU.
+An invalid or unavailable ordinal falls back to CPU. These settings are per process, not per thread.
+
+## Native GPU primitives and resource ownership
+
+- FP64 CSR SpMV, COPY, SCALE, AXPY, DOT, stable NRM2 and Jacobi.
+- Multi-pass reductions keep intermediate partials on GPU; only final
+  scalars reach CPU. NRM2 uses hypot instead of naive squaring.
+- A solve-scoped thread-local context owns queues, compiled kernels,
+  buffers, reductions and optional preconditioner plans. Nested solves
+  restore the parent scope; mutable resources are released on return.
+  The opt-in idle context cache described below retains only programs and context.
+- Generic SpMV reuses unchanged CSR arrays via exact host snapshots.
+  This costs additional host memory and comparisons; no borrowed mutable
+  CSR pointers are retained. The generic path transfers x and y each time.
+  Production builds require `LIS_OPENCL_GENERIC_SPMV=1` in addition to
+  `LIS_OPENCL=1`, within an active solve scope. Standalone `lis_matvec` outside a
+  solve uses CPU even with these flags. The resident
+  solver and its CPU certification/fallback do not require this flag.
+- Resident Krylov trials keep working vectors on device, with CPU
+  scalar recurrence and independent native CSR residual certification.
+  Host x and metadata are committed only after certification.
+  A failed or exhausted trial restarts the CPU method from the original
+  state. The speculative trial is limited independently of the CPU budget.
+
+### Limit speculative GPU work
+
+`LIS_OPENCL_TRIAL_MAXITER` limits the resident GPU trial, not the native
+CPU solver. When unset the cap is 256 iterations, bounded by the native
+maxiter. Set a positive decimal integer for another cap, or `0` to allow
+the full native budget. Malformed or overflowing values disable the
+resident trial. The native maxiter and original initial
+guess are unchanged on fallback. This bounds extra iteration count,
+not elapsed time: initialization, device compilation and driver stalls
+can still dominate. The default 256 is a conservative experimental
+policy, not a hardware-tuned crossover.
+
+CG still reads rho, pq and a stable residual norm on each iteration;
+BiCGSTAB and (F)GMRES can require additional scalar synchronization.
+The explicitly enabled generic SpMV path compares exact snapshots on every
+call to detect in-place changes. It repeats structural validation when the
+validated bytes or relevant dimensions change; a lower-level upload alone
+is not a validation certificate. It also
+transfers host vectors and is not expected to accelerate typical host
+Krylov iterations. Resident trials avoid these repeated transfers.
+Do not enable experimental paths as production performance defaults
+without measured, certified CPU/GPU timings.
+
+## SpMV and fused vector tuning
+
+`LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.
+`LIS_OPENCL_SPMV=group` assigns a complete work-group to a row, with
+strided nonzero traversal and a local-memory reduction. It requires at
+least two work-items. `LIS_OPENCL_SPMV=auto` chooses the group kernel for
+mean row length >=64 when supported, otherwise the scalar kernel.
+These policies apply to the resident CSR matrix and the generic local
+CSR path; MFAMG level SpMV retains its scalar kernel. The auto threshold
+is provisional and not tuned on physical hardware.
+
+Both SpMV and vector reductions query device work-item limits, kernel
+work-group limits and available local memory before selecting a
+power-of-two work-group size (up to 128). There are no mandatory
+subgroup or vendor-specific extensions. A failed offload retains
+the existing CPU fallback and certified-residual contract.
+
+CG/PCG and BiCGSTAB use fused vector updates:
+- XPAY (p=z+beta*p) replaces SCALE + AXPY.
+- Simultaneous solution/residual update replaces two AXPY launches.
+- BiCGSTAB direction (p=r+beta*(p-omega*q)) replaces three vector launches.
+- GMRES restart residual uses XPAY (r=b-A*x).
+- BiCGSTAB reduces dot(t,r) and dot(t,t) together with double2 partials,
+  one blocking read of two scalars, and local-memory sizing for both values.
+
+Fused arithmetic and cooperative reductions may change rounding order;
+independent residual certification remains mandatory. No speedup is
+assumed without measurements. LIS_OPENCL_VERBOSE=1 reports successful
+CSR scalar/group enqueue counts, local width and CSR upload count at
+scope teardown. A rejected trial discards its counters along with its
+device state. These counts are not device execution times.
+
+## Experimental adaptive resident policies (opt-in)
+
+All options below leave the default solver and CPU certification unchanged.
+They require no additional OpenCL extensions. GPU performance must be
+qualified on the target hardware; the selections are not vendor profiles.
+
+- `LIS_OPENCL_CONTEXT_CACHE=1`: retain one idle context and successful
+  source programs across certified serial resident solves in one process.
+  The loader/device/API/C version are revalidated on each acquisition.
+  Ownership is exclusive; queues, kernels, factors and all device buffers
+  are recreated. Rejected solves are never cached. The idle entry is
+  released at `lis_finalize` (no concurrent solves at finalization).
+  The cache is disabled for MPI, trusted offline SPIR-V, and builds without
+  C11 atomics. Contention falls back to private resources without waiting.
+- `LIS_OPENCL_SPMV=vector`: multiple work-items per row, multiple rows per
+  group, with local size and lanes derived from device/kernel limits and
+  the nonempty-row distribution. `LIS_OPENCL_CG_SPMV_TUNE=1` with `auto`
+  compares scalar, group, fused scalar/DOT (if enabled) and vector/DOT.
+  Unavailable or equivalent geometries are pruned. Warm-up plus three
+  rotated measurements use an immutable input. The existing choice wins
+  unless another complete median is more than 5% faster. Probe counts are
+  excluded from solver launch counters.
+- `LIS_OPENCL_CG_SPMV_TUNE_MAX_SECONDS`: optional nonnegative elapsed-time
+  budget (zero/unset = no time cap). It is checked between probes; a
+  blocking compilation or driver call cannot be interrupted. Incomplete
+  samples cannot win, and a missing baseline median retains the baseline.
+- `LIS_OPENCL_TUNE_CACHE=1` together with the context cache: reuse a
+  measured choice only for byte-identical CSR pointer/index/value arrays
+  and the same fused/reduction policy on the same validated device.
+  One snapshot of at most 128 MiB is retained; larger matrices are not
+  cached. Availability is rechecked, and failed or rejected solves do
+  not supply cached results. There is no disk cache or hash-only key.
+  Alternatively `LIS_OPENCL_TUNE_CACHE=structure` retains only exact CSR
+  row pointers and column indices plus array sizes. A change of values
+  alone can reuse the performance choice; changing the sparsity pattern,
+  key mode or fused/reduction policy invalidates it. All current values
+  are still uploaded and used for every solve, with CPU certification.
+  Reusing a performance choice does not guarantee unchanged performance.
+- `LIS_OPENCL_ILU_BATCH_LEVELS=auto`: opt-in measured direct (0), full-batch
+  (1), hybrid (2), and cooperative hybrid (3) selection on the first
+  nonaliasing ILU apply. The cooperative candidate is eligible by default
+  in auto mode; `LIS_OPENCL_ILU_COOPERATIVE=0` excludes it. In auto mode
+  `1` enables it as a candidate, not as a forced choice. The ordinary
+  hybrid and full-batch probes never use the cooperative kernel. Warm-up
+  plus three rotated complete applies per available mode; original RHS
+  is unchanged, and probe counts are excluded. Direct wins unless another
+  complete median is more than 5% faster. Aliasing uses direct;
+  command-buffer policy has precedence. A driver failure rejects the
+  whole resident trial. Selection overhead is included in solve time.
+- `LIS_OPENCL_ILU_TUNE_MAX_SECONDS`: optional elapsed-time budget for
+  ILU auto probes (zero/unset = unlimited). Checked between complete
+  applies, not an interrupt for a blocking driver call. Incomplete
+  samples cannot win; missing baseline measurement retains direct.
+- `LIS_OPENCL_ILU_COOPERATIVE=1`: for eligible batches use the optional
+  cooperative row-dot kernel. Work-group and lane limits are queried,
+  and lanes per row depend on factor density and dependency-level width.
+  All work-items attend each barrier; no global spin-waits. FP64, packed
+  FP32 and scaled binary16 storage use FP64 arithmetic. Reduction order
+  can differ, so independent residual certification is mandatory. Direct
+  wide levels and command buffers remain unchanged. The flag is not an
+  assertion of speedup on deep/narrow triangular factors.
+- `LIS_OPENCL_ADAPTIVE=1`: conservative experimental CPU preference pilot
+  for serial, unpermuted FP64 ILU/ILUT only. After device factor setup it
+  measures the same proxy on CPU and GPU: triangular apply, CSR SpMV and
+  stable norm (warm-up then three samples each). If ILU auto is enabled,
+  its measured selection is completed during the GPU warm-up. If the GPU
+  proxy is more than twice as slow, the resident attempt is rejected and
+  the unchanged CPU solver continues. Unknown/marginal results do not
+  reject GPU. This is not a prediction of iteration count, full Krylov
+  cost or total solve time; ordered/packed factors, other preconditioners
+  and MPI are deliberately excluded. The pilot cost is included in the
+  solve; its production apply/SpMV counters are restored. The actual CSR
+  uploads are counted and may be reused by the resident trial.
+- `LIS_OPENCL_GMRES_REUSE_NORM=1`: retain the true residual norm already
+  read at the end of a restart for the next cycle, eliminating one
+  duplicate blocking norm reduction per continued restart. No residual
+  approximation or tolerance change.
+
+For cache performance, the existing `benchmark_opencl.py` starts a fresh
+process for each sample; use the new same-process harness instead:
+
+```sh
+python tools/benchmark_opencl_reuse.py ./bench_opencl_native.exe \
+    poisson-1000000.mtx --repeats 5 --tune --out reuse-results
+```
+
+Each solve creates a fresh solver, resets the initial guess, verifies
+unchanged matrix/RHS and independently certifies the result. It reports
+cold and warm medians separately and requires actual context-cache hits.
+The ordinary single-solve benchmark output is unchanged.
+
+For physical GPU qualification (including the new paths):
+
+```sh
+python tools/qualify_opencl.py --test-dir . --half --optimized --out qualification-next
+```
+
+Omit `--half` if the build does not enable packed binary16. The qualifier
+accepts Unix or `.exe` binaries and rejects CPU fallback as a GPU pass.
+The adaptive CPU preference pilot is not enabled in the strict resident
+suite, since CPU selection is an intended outcome of that policy.
+
+## Resident OpenCL phase profiling (opt-in)
+
+Set `LIS_OPENCL_PROFILE=1` to emit one `LIS OpenCL: profile` line on
+stderr for each eligible serial resident CG, BiCGSTAB, GMRES or FGMRES
+attempt, including rejected attempts. Profiling is off by default and
+independent of `LIS_OPENCL_VERBOSE`. It uses the existing host elapsed-time
+clock (Windows performance counter, POSIX monotonic clock where available,
+otherwise C11 UTC clock), with no new OpenCL events or synchronization.
+It does not change the selected kernels, tolerances, solver timing fields,
+or certification/fallback policy. MPI and standalone/multi-device SpMV
+are not instrumented by this option.
+
+All durations are seconds. `total_s` covers the resident attempt through
+state teardown, not the whole `lis_solve` call. `status=accepted` means the
+resident candidate passed CPU certification; `rejected` means the attempt
+was not accepted. The phases are:
+
+| Field | Host elapsed interval |
+| --- | --- |
+| `discovery_s` | Loader and compatible device selection |
+| `context_queue_s` | Context and queue creation |
+| `base_program_s` | Source or trusted offline program preparation, including initial kernel creation |
+| `optional_program_s` | On-demand optional source program creation/build |
+| `gpu_precon_setup_s` | Device-side ILU/ILUT or MFAMG setup, including any nested initialization |
+| `trial_s` | Resident solver trial, including validation, setup, iterations, certification and trial cleanup |
+| `buffers_s` | Trial buffer allocation and initial data transfer |
+| `optional_prepare_s` | Trial optional kernel and scratch preparation |
+| `iterations_s` | Solver loop, including blocking reads, lazy setup and tuning |
+| `tune_s` | CG SpMV tuning inside the solver loop |
+| `readback_s` | Final event/coarse-status checks and solution readback |
+| `cpu_certify_s` | Independent CPU residual check, acceptance and trial diagnostics |
+| `trial_cleanup_s` | Existing trial completion and resource release |
+| `destroy_s` | Existing state teardown, including queue completion |
+
+These intervals are **inclusive** and can overlap: do not sum them.
+In particular, program creation can occur inside preconditioner setup,
+optional preparation or iterations. Asynchronous operations may complete
+in a later phase; these are not device execution times. Zero means no
+measured elapsed time (including phases not reached), and -1 indicates an
+invalid clock interval. Native CPU factorization/hierarchy construction
+before the resident attempt is outside these timers. Compare `total_s`
+with the benchmark's `wall_s` for the overall cost. Existing
+`solver->ptime` accounting is intentionally unchanged.
+
+## Solver and preconditioner coverage
+
+```sh
+export LIS_OPENCL=1
+export LIS_OPENCL_CG=1
+export LIS_OPENCL_BICGSTAB=1
+export LIS_OPENCL_GMRES=1
+export LIS_OPENCL_VERBOSE=1
+```
+
+Use ordinary LIS options:
+```text
+-i cg       -p none   -scale none -print none -maxiter_noimp 0
+-i cg       -p jacobi -scale none -print none -maxiter_noimp 0
+-i bicgstab -p jacobi -scale none -print none -maxiter_noimp 0
+-i gmres    -p ilut   -scale none -print none -maxiter_noimp 0
+-i fgmres   -p mfamg  -scale none -print none -maxiter_noimp 0
+```
+
+| Path | Implemented experimental subset |
+| --- | --- |
+| CG/PCG | Identity/Jacobi, SPD assumed, positive reciprocal diagonal |
+| BiCGSTAB | Identity/Jacobi/eligible ILU/ILUT(P), deterministic shadow residual |
+| GMRES | Restarted Arnoldi basis, fixed native precon, restart <= 128 |
+| FGMRES | Stored preconditioned basis, fixed native precon or supported MFAMG V-cycle; no application stop hook |
+| Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
+| ILU(k)/ILUT | Native FP64 or row-scaled binary16 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
+| ILUTP | Ordered native FP64 or packed FP32 factors, eligible native scaled FP16 factors, row/column permutations and equilibration on GPU |
+| MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense LU, sparse terminal smoother and eligible Star/Schur on GPU; singular dense fallback on CPU |
+
+The resident paths require unsplit square CSR, real FP64, 32-bit indices,
+one rank for the serial path, NRM2 convergence, no scaling, no output/history or stagnation
+policy, no application monitor/convergence callbacks or nullspace handling.
+CG must be used only with SPD matrices. ILU/ILUT(P) is restricted to
+nonsymmetric Krylov methods and one OpenMP worker to preserve native
+triangular semantics. Native packed FP32 and scaled binary16 factors are
+supported when the native forward apply uses the corresponding packed
+representation. RAS, Schur, FP16 with symbolic ILUTP, unsupported symbolic
+state, non-CSR formats and other modes stay on CPU. MFAMG adapter
+requires an assembled CSR hierarchy, scalar or multivector prolongation,
+weighted or block Jacobi, and supported dense, sparse or Star/Schur terminal.
+Native packed binary16 diagonal, prolongation and block LU coefficients
+remain 16-bit in GPU memory. The kernels decode them exactly to FP64 using
+integer loads and arithmetic (no cl_khr_fp16 required). This is compressed
+storage, not reduced-precision arithmetic; uncompressed inputs stay FP64.
+P and P^T are built on CPU in CSR form and remain resident on device.
+Block Jacobi uses native pivoted LU (sizes 2..16), one work-item per block,
+including a shortened final block and native scalar fallback for invalid
+blocks. The setup checks valid-factor pivots and finite nonzero U diagonals.
+Other unsupported contact-specific variants and SA-AMG remain CPU paths.
+Grouped/vector MFAMG hierarchies with arbitrary row groups and packed,
+variable-width block factors are not exported by the resident OpenCL
+adapter. The native CPU preconditioner path remains available; this does
+not disable independently eligible CSR SpMV acceleration.
+MFAMG hierarchy and LU factor construction stay CPU. Nonsingular dense
+terminal solves are resident on GPU by default; singular terminals preserve
+the native rank-revealing CPU path.
+
+Ordinary initial and final residual certification remain on CPU for
+explicit resident solver modes. The verbose "resident METHOD certified"
+message distinguishes actual OpenCL completion from a CPU fallback.
+Passing a native integration test alone does not establish GPU execution.
+
+## Optional MFAMG and ILU command buffers
+
+Set `LIS_OPENCL_COMMAND_BUFFER=1` (or `auto`) to prefer recording a
+device-only MFAMG V-cycle. The default is off. This path requires the
+advertised final `cl_khr_command_buffer` version 1.0.0, an OpenCL 3.x
+device and compatibility with the existing in-order queue. Older draft
+extension ABIs are deliberately not called. The five entry points are
+resolved per platform at runtime using the ABI subset from the pinned
+Khronos cl_ext.h; no external extension header or link is required.
+
+A single immutable plan records the full sequence of smoothing, SpMV,
+restriction, dense/sparse/Star terminal and prolongation commands.
+Each recorded command explicitly depends on the preceding sync point.
+The plan owns two fixed FP64 staging vectors, so FGMRES can change its
+input/output handles without mutable dispatch. Each replay uses two
+device-to-device vector copies (no new host transfer) and one command
+buffer enqueue instead of one enqueue per recorded kernel. A two-level
+cycle with one smoothing pass on each side and a dense terminal records
+seven kernels: after setup it uses three host submission calls instead
+of seven, not counting argument setup or event queries. This is a
+theoretical API-call reduction, not a measured speedup.
+
+Recording, finalization or enqueue rejection falls back to the existing
+ordinary queue. No simultaneous-use extension is required: if an event
+is still pending, the next cycle uses ordinary in-order submissions.
+A negative event status rejects the resident trial. Final certification
+checks the outstanding event and the existing coarse failure flag.
+Singular dense terminals requiring a host solve are never recorded.
+Command buffers and staging buffers are released before the hierarchy.
+
+The regression uses two distinct input/output buffer pairs, compares
+against CPU arithmetic, checks one recording/two replays, and injects
+an enqueue failure to test direct retry on capable runtimes. Otherwise
+it verifies fallback and reports a skip for actual recording. A policy-only
+mock test checks three chained sync points and pending/error/completed
+event handling without an OpenCL runtime. CI
+requests this path explicitly; an older software-runtime draft
+extension does not establish support for the final 1.0 ABI.
+
+### ILU / ILUT / ILUTP
+
+The same preference enables an immutable command buffer for the native
+ILU forward preconditioner application, including FP64, packed binary32
+and row-scaled binary16 factors. It records all nonempty lower and upper
+triangular dependency levels with explicit sync points, plus input/output
+permutation and scaling kernels when present. The unmapped case performs
+the recorded substitution in place on one fixed device staging vector;
+the mapped case uses two staging vectors and the existing ordered work
+buffer. Each replay makes two device-only copies and one command-buffer
+enqueue. For example, three lower and three upper levels with ordering
+require eight ordinary kernel submissions; replay reduces this to three
+submission calls (one command buffer and two staging copies). These counts do not
+measure speedup and the staging copies may dominate short solves.
+
+The shared event helper guards against simultaneous replay; busy plans
+use the ordinary queue, rejected recording/finalization/enqueue uses
+the direct path, and a negative event status rejects the resident
+trial. Both BiCGSTAB and (F)GMRES certify outstanding ILU events before
+committing the candidate. A command buffer is released before its
+factors. No adjoint, new factorization, or distributed ILU is added.
+
+Regression tests exercise all six combinations of factor format and
+ordering, compare two changing input/output buffer pairs against native
+arithmetic, count the recorded levels and inject replay rejection when
+supported. A runtime without final command-buffer 1.0 tests fallback
+only. CI also runs the 23 solver/preconditioner cases with the preference
+enabled. Verbose diagnostics report actual recording/replay/fallback
+and busy counts. A no-runtime mock test checks that in-place staging
+records the four expected dependency levels and argument setup without
+an extra copy.
+
+## Optional subgroup reductions
+
+`LIS_OPENCL_REDUCE=portable` is the default (also used for invalid
+policy strings). Set `LIS_OPENCL_REDUCE=subgroup` or `auto` to opt in
+to subgroup DOT and paired DOT on selected OpenCL C 3.0/3.1 compilers.
+Both opt-in names currently express the same preference, not a measured
+autotuner or a strict subgroup requirement. The separate optional
+program is built lazily once per solve, guarded by the standard
+`__opencl_c_subgroups` feature, `cl_khr_subgroups` extension, or
+OpenCL C 3.1. A failure to compile/create kernels or select legal local
+sizes leaves the main program usable. A failed optional reduction
+disables this program and restarts the reduction from its original
+device input vectors using the portable kernel; a subsequent portable
+failure retains the existing CPU fallback.
+
+The kernels use FP64 subgroup sums, one local-memory partial per subgroup,
+one work-group barrier and a leader sum of subgroup partials. They do
+not hard-code subgroup width, number of subgroups, or vendor warp
+size. Local memory is conservatively allocated for the full work-group;
+multi-pass scratch and scalar readback remain unchanged. Stable NRM2
+always uses the portable hypot reduction; subgroup reductions do not
+replace it with an unsafe sum of squares. Floating-point addition order
+can differ, so independent final residual certification still applies.
+
+Verbose counters distinguish successful subgroup DOT/paired DOT and
+fallbacks. The standalone runtime test compares both paths on 1027
+elements and a single element, checks stable NRM2, and injects a missing
+optional kernel to exercise retry when the feature is available.
+CI also runs native solver cases with the subgroup preference enabled.
+A software runtime lacking subgroup support tests fallback, not actual
+subgroup execution. Hardware timings and validation remain necessary.
+No additional SDK, extension library, or mandatory compiler is needed.
+
+## ILU compressed factor storage
+
+The existing native CPU factorization and compression policy remain
+authoritative. The adapter borrows the half representation only during
+setup and validates that its symbolic pattern matches the current L/U.
+It never expands half or FP32 factors to FP64 in device memory. GPU
+triangular kernels use integer IEEE decoding to FP64, including native
+row-wise binary16 exponents and binary32 subnormal values, without
+requiring half hardware or single-precision denormal arithmetic.
+FP64 reciprocal diagonal, ordering and scaling remain unchanged.
+
+```text
+# Ordinary native ordered ILUTP packed binary32
+-i fgmres -p ilut -ilutp 2 -ilutp_full 1 -ilutp_threshold 0
+# Native binary16 storage (optional --enable-half build)
+-i fgmres -p ilut -precon_half 1
+```
+
+The above are LIS solver option strings, used with the existing
+LIS_OPENCL=1 and LIS_OPENCL_GMRES=1 environment variables and resident
+path eligibility options. Half mode 1 retains the native quality probe;
+mode 2 skips that probe only if explicitly requested. The GPU does not
+choose a new compression policy or refactor the matrix. Off-diagonal
+values occupy 8/4/2 bytes for FP64/FP32/FP16, respectively; FP16 also
+requires 2 bytes per row per factor for its exponent. Index, level
+scheduling and diagonal memory are not compressed. These are storage
+savings, not measured speedup. Nonfinite restored coefficients, invalid
+triangular dependencies or incomplete packed factors reject the trial.
+
+Verbose diagnostics report the actual ILU format and L/U value-buffer
+bytes. The standalone regression checks all three formats with and
+without row/column permutations; CI integration exercises native FP32
+ILUTP and FP16 ILUT explicitly. The code only implements forward
+preconditioner apply, not a new adjoint, RAS, Schur or distributed solve.
+
+## MFAMG resident dense terminal
+
+The existing native LU factors and pivot sequence are uploaded once.
+One work-item performs pivoting and forward/back substitution for up to
+64 unknowns, with FP64 arithmetic. No coarse RHS/solution host transfer
+is needed during a nonsingular V-cycle. The small serial kernel is a
+latency-oriented baseline, not a claim of faster dense arithmetic.
+
+`LIS_OPENCL_MFAMG_COARSE=auto` (default) uses GPU for finite nonsingular
+LU and retains the native CPU rank-revealing path for zero U diagonals.
+`cpu` forces the reference host solve, and `gpu` rejects any terminal
+that cannot use device LU. An invalid policy/factor or allocation error
+rejects the resident trial. For native sparse/Star terminals, auto and gpu select the supported device
+path; cpu rejects the resident trial and uses the ordinary CPU solver.
+A device numerical error poisons the coarse vector and sets a sticky
+flag checked before final Krylov certification; no per-cycle flag read
+is needed. Existing transactional fallback and true residual certification
+remain mandatory. Verbose teardown reports GPU/CPU coarse launch counts.
+
+For a nonsingular MFAMG hierarchy this removes two blocking coarse-vector
+transfers per V-cycle, while the outer Krylov algorithm still uses CPU
+scalar control and final residual certification.
+
+## Sparse and Star/Schur terminals
+
+A native sparse terminal is not an exact solve. Its already configured
+1..32 weighted- or block-Jacobi passes are enqueued on the resident CSR
+level, with no dense allocation, transfer or change in pass count.
+LIS_MFAMG_SPARSE_TERMINAL and LIS_MFAMG_SPARSE_TERMINAL_PASSES retain their
+native meaning; the OpenCL adapter reads the prepared state, not the
+environment anew.
+
+The native Star/Schur terminal is accepted for up to 8192 unknowns and
+a nonsingular Schur core of at most 64 unknowns. Core/leaf maps, reciprocal
+leaf partners (isolated 1x1 or 2x2 blocks), inverse leaf coefficients,
+F/G coupling and the existing Schur LU are validated and uploaded once.
+Independent work-items compute inverse leaf corrections, core RHS, leaf
+RHS and scatter; the existing dense device LU solves the Schur core.
+A separate CSR kernel evaluates the native componentwise backward-error
+criterion (1e-9 times the row scale), setting a sticky failure flag via
+integer atomics. Final Krylov certification rejects any trial with this
+flag. No terminal vector is read to the host. This preserves the native
+factorization and acceptance criterion, although floating-point ordering
+can differ. Unsupported or failed trials fall back to the CPU solver.
+Single-level hierarchies may use caller-owned device vectors directly.
+
+Diagnostics report star/sparse application counts. Tests cover a
+two-level sparse cycle with three passes, an invalid pass count, a
+single-level nonsymmetric Star/Schur case with noncontiguous core and
+paired/scalar leaves, and rejection against a deliberately altered CSR
+operator. The AMD RX 9060 XT primitive tests and thermal1 sparse-terminal
+FGMRES/MFAMG benchmark exercised device execution in earlier revisions;
+this is not qualification of all MFAMG variants or physical MPI support.
+
+## MFAMG compressed storage
+
+For an already packed native coefficient array, GPU storage is 2 bytes
+per value rather than 8, a 75% reduction in coefficient bytes. The device
+loads uint16 values and decodes IEEE binary16 exactly in FP64. This applies
+to D, P, P^T and block LU independently. Indices, pivots, CSR matrices,
+Krylov vectors and FP64 scratch buffers are not compressed. This is not a
+claim of 75% reduction in total memory or of faster kernels. Existing LIS
+half-storage policy determines which native inputs are packed.
+
+## Deferred distributed support
+
+The existing MPI and multi-device modules remain in the full reference branch and are not included in this stage.
+
+## Optional offline SPIR-V
+
+The default remains embedded OpenCL C. No SPIR-V translator or Python
+is required for normal compilation or runtime. If desired, generate an
+offline module from the exact current kernel source with a matched
+Clang/llvm-spirv pair and spirv-val (optional developer tools):
+
+```sh
+python3 tools/build_opencl_spirv.py lis.lisspv --clang clang-18 --translator llvm-spirv-18
+export LIS_OPENCL_SPIRV="$PWD/lis.lisspv"
+```
+
+The optional builder emits SPIR-V 1.0, spir64, and validates the module
+for OpenCL before writing a source-fingerprinted envelope. The loader
+requires OpenCL >=2.1, a 64-bit-address device advertising SPIR-V,
+bounded little-endian module size, matching current source fingerprint
+and all kernel names/argument counts. Build/ABI/capability rejection
+falls back to embedded OpenCL C. The fingerprint detects stale source
+revisions, not tampering; only use trusted locally generated modules.
+Subgroup kernels remain a separate source-built optional program.
+No precompiled binary is bundled. Actual SPIR-V generation and runtime
+execution require the optional toolchain and compatible runtime; the
+manual CI input `build_spirv=true` enables that separate job.
+
+## Validation
+
+```sh
+cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o test_opencl_csr
+./test_opencl_csr --policy-only
+./test_opencl_csr
+```
+
+Omit -ldl where not needed. Exit 77 means no suitable device/runtime;
+the no-device fallback contract is checked. Tests cover language selection,
+matrix mutation/reuse/resize, ghost columns, vector BLAS, stable norms,
+cooperative SpMV on irregular/empty rows, fused vector operations and alias rejection,
+transactional resident CG/PCG/BiCGSTAB/GMRES, ILU level solve and ordered
+factor mapping, paired DOT and scalar/multivector two-level MFAMG cycles
+against CPU arithmetic, including packed inputs and invalid row rank.
+Block smoothing tests cover all combinations of packed/unpacked diagonal
+and LU, pivoting, singular-block scalar fallback, shortened final blocks,
+invalid pivot rejection and coefficient-buffer byte accounting.
+Dense terminal tests include sizes 1, 2 and 64, pivoting, singular factor
+rejection, nonfinite RHS and a sticky device error after a subsequent
+successful kernel. CPU/GPU V-cycle references and launch counters distinguish
+actual device LU from the native callback.
+
+```sh
+OMP_NUM_THREADS=1 LIS_OPENCL=0 ./test/test_opencl_cg
+OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 \
+  LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1 ./test/test_opencl_cg
+```
+
+The native integration test exercises 20 solver/preconditioner combinations
+without half support, and 23 with the existing optional --enable-half
+configure flag. Software-runtime CI requires successful resident solves
+and actual FP16/FP32 format diagnostics in both CSR kernel modes.
+The OpenCL native validation workflow includes CPU-only and no-SDK builds,
+readelf dependency inspection, a software OpenCL runtime (PoCL) for actual
+kernel execution. PoCL packages are CI-only, not production GPU dependencies.
+LIS_OPENCL_TEST_CPU_DEVICE is an isolated CI build flag, never enabled in
+production. Software execution is not a GPU performance benchmark.
+
+## Benchmark on exported CalculiX matrices
+
+The native benchmark accepts Matrix Market matrix and RHS files, or
+"known" to construct b=A*ones. Use identical input and tolerances:
+
+```sh
+OMP_NUM_THREADS=1 LIS_OPENCL=0 \
+  ./test/bench_opencl_native K.mtx f.mtx cg jacobi 1e-10 > cpu.csv
+OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_VERBOSE=1 \
+  ./test/bench_opencl_native K.mtx f.mtx cg jacobi 1e-10 > gpu.csv 2> gpu.log
+```
+
+The CSV records requested mode, dimensions, actual solver status (not
+just the API return code), iteration count, LIS residual, independent
+CPU relative residual against a snapshot of the original CSR and RHS,
+wall and LIS timing. Snapshot and verification are outside the timed
+solve. Both residuals must meet tolerance. Check gpu.log for actual
+resident completion. Run multiple independent samples, record GPU model,
+driver, FP64 capability, thread count and matrix structure, and compare
+against both single-worker and tuned OpenMP CPU baselines. Do not compare
+fallback runs as GPU timing. Actual CalculiX integration and hardware
+benchmark results are not supplied by this draft.
+
+### Native CalculiX export conversion
+
+The checked CalculiX fork's
+[matrixstorage.c](https://github.com/3rav/CalculiX-1/blob/f3e61d3ccb531215e9e74c3330c2f7e20c8fabdc/matrixstorage.c)
+writes one-based upper-triangle triplets sorted by column and then row
+to .sti/.con, including diagonals. The optional stdlib-only converter
+validates that layout and emits symmetric Matrix Market lower-triangle
+storage without assuming positive definiteness or inventing an RHS.
+
+```sh
+python3 tools/calculix_matrixstorage_to_mtx.py model.sti K.mtx
+python3 tools/benchmark_opencl.py ./test/bench_opencl_native K.mtx known \
+  --solver cg --precon jacobi --repeats 5 --threads 1 --out ccx-run
+```
+
+For real applied loads replace `known` with an independently exported
+compatible RHS vector. The benchmark runner alternates CPU and GPU
+process order, records every raw sample and diagnostic log, hashes
+input files and executable, and computes median speedup only when every
+run converges and every GPU run has resident certification. It refuses
+nonempty output directories. CPU fallback is never counted as a GPU
+measurement. The CI fixture emulates the native triplet format; it is
+not an actual CalculiX solve. The separate CalculiX repository is not
+modified; direct linked solver integration and actual models are still
+qualification work.
+
+## Hardware qualification (real GPU, fail closed)
+
+Build the current source normally with OpenCL enabled (optionally
+`--enable-half`), then run the test binaries on a GPU-equipped system.
+The following optional standard-library Python runner does not install
+dependencies, change the build or submit anything to a server:
+
+```sh
+python3 tools/qualify_opencl.py --test-dir test --device 0 --out qualification-gpu0
+# For a --enable-half build and an OpenCL 3.1 device with required capabilities:
+python3 tools/qualify_opencl.py --test-dir test --device 0 --half \
+  --require-cl31 --require-subgroups --require-command-buffer --out qualification-cl31
+```
+
+Add `--require-multigpu` on a machine with two compatible devices or
+`--spirv /path/to/trusted.lisspv` to require actual offline IL selection.
+Default qualification checks the no-runtime policy suite, native CPU
+reference, actual device primitives, and every native solver/preconditioner
+case with scalar and cooperative CSR kernels. A CPU test device, missing
+GPU diagnostics, any fallback, nonzero process status or missing required
+capability rejects the qualification. The expected case count is 20
+without half and 23 with half. Logs include the selected GPU vendor,
+device, driver and compiler version, and summary.json includes executable
+SHA-256 digests, configuration and failure reasons. Use a fresh output
+directory per device/driver combination. This runner does not cover MPI,
+real CalculiX models, or distributed preconditioner qualification.
+
+The runtime now checks binary64/int32 host representation and matching
+device byte order before uploading raw buffer data. A failed solve-scope
+allocation disables offload for that invocation and any nested invocation;
+it cannot borrow the parent scope. CI includes a test-only injection of
+this failure and policy-only UBSan tests. No production failure-injection
+knob is exposed.
+
+## Private implementation layout (upstream preparation)
+
+`src/matvec/lis_matvec_opencl.h` is the single private include entry point.
+The following implementation fragments are deliberately included in order
+in the same translation unit, not compiled as separate objects or exposed
+as public headers. This preserves static state ownership and inlining.
+
+| Fragment (`src/matvec/`) | Responsibility |
+| --- | --- |
+| `lis_opencl_kernels.h` | Exact embedded base/optional/subgroup OpenCL C |
+| `lis_opencl_device.h` | Runtime/device capabilities and host layout |
+| `lis_opencl_state.h` | Private state, factor layouts and profiling |
+| `lis_opencl_context.h` | Context/program lifetime, cache and buffer ownership |
+| `lis_opencl_spmv.h` | CSR geometry, dispatch and host-staged SpMV |
+| `lis_opencl_vector.h` | Vector operations and reductions |
+| `lis_opencl_krylov_ops.h` | Fused operations, measured tuning and time budgets |
+| `lis_opencl_ilu.h` | Triangular factors, dependency scheduling and application |
+| `lis_opencl_cg_bicgstab.h` | Resident CG/BiCGSTAB and CPU certification |
+| `lis_opencl_gmres.h` | Resident GMRES/FGMRES and CPU certification |
+
+The existing MFAMG and loader headers keep their roles.
+`tools/build_opencl_spirv.py` extracts the same source from its new home.
+This mechanical split does not change kernel text, solver recurrence,
+public ABI, runtime policies or the default-disabled experimental status.
+Regenerate the Autotools build files before rebuilding an existing checkout
+(e.g. rerun `configure-opencl.sh` with the original configure options).
+
+## Recorded hardware evidence (not a release qualification)
+
+- Revision `0f863ffc5506de236e43382bf310fbbd3e6e9447` passed strict
+  optimized qualification on Windows UCRT64, RX 9060 XT, OpenCL 2.0,
+  FP64, half storage enabled: 10/10 test groups, 138/138 resident
+  certifications. The same revision selected cooperative ILUT on sme3Da
+  twice (30.5095 s median, independently certified, versus 9.178 s CPU
+  in the same benchmark). The device-selection pilot chose CPU in that
+  case (10.334 s including the rejected GPU preparation/pilot).
+- Earlier revision `34cbf69a` measured combined context/tuning cache
+  warm-solve speedups of 1.13x to 3.24x on four CG/Jacobi matrices on
+  the same AMD device. These are repeated solves in one process, not
+  single cold solves or a claim of universal acceleration.
+- NVIDIA Quadro K1100M (OpenCL 1.2) measurements and resident tests
+  were obtained on earlier revisions only. Intel and macOS have not
+  been qualified. Latest review fixes require requalification; optional
+  extensions, physical distributed MPI and release status remain open.
+
+The optimized qualification also includes three fresh CG/Jacobi systems
+in one process (unless offline SPIR-V is requested, which disables the
+context cache). It requires a measured tuning miss, a cache hit with
+changed coefficients, and a miss with changed column indices but equal
+matrix dimensions/nnz. Each case must solve the current operator and RHS
+with independent CPU residual verification. This test is added for the
+review fixes and has not yet been run on a physical GPU.
+
+## Open qualification gates
+
+- Full checkout/build of the exact upstream target, current CI results,
+  and physical qualification of the review-fix revision.
+- Fresh NVIDIA and Intel hardware tests; OpenCL C 3.1 and optional
+  capabilities where supported. No unmeasured speedup is claimed.
+- Broader LIS semantics (history, custom convergence, scaling, nullspace,
+  mixed precision, block formats and non-CSR paths).
+- Complete MFAMG/AMG variants beyond the supported scalar/block and terminal subsets and additional parallel ILUTP modes; distributed preconditioners,
+  neighbor-only halo exchange and fully resident single-process multi-GPU Krylov beyond the row-partitioned SpMV baseline.
+- Benchmark and tune the provisional SpMV strategy on representative matrices.
+- Qualify subgroup reductions, generated SPIR-V and command buffers on actual devices; no additional mandatory toolchain or library.
+- Integration with actual CalculiX exports, realistic scale and repeatable
+  performance/memory benchmarks, code review and release qualification.
+
+## Reviewed LIS 2.1.27 serial FP64 stage
+
+This stage reuses the already-tested advanced FP64 snapshot and newer CGS2 optimization. It follows the reviewed resident Krylov stage, retaining its serial-only configure restrictions. ILU/ILUT/ILUTP, MFAMG, autotuning, subgroup reductions, fused kernels, command buffers and offline SPIR-V remain together because their current implementations share state, kernels and fallback contracts. The MPI/multi-device code and tests are removed from this stage, not from the full reference branch. This candidate requires fresh CI, generated Automake template synchronization and physical GPU qualification.

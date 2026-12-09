@@ -14,6 +14,19 @@
 #include "lislib.h"
 #include "lis_solver_options.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#include "../src/matvec/lis_opencl_mfamg_view.h"
+extern int lis_opencl_mfamg_export(LIS_SOLVER,lis_opencl_mfamg_view *);
+#define CHECK_OPENCL_GROUPED_REJECTION(check) do { \
+    lis_opencl_mfamg_view view; \
+    check(!lis_opencl_mfamg_export(solver,&view)); \
+} while(0)
+#else
+#define CHECK_OPENCL_GROUPED_REJECTION(check) do { } while(0)
+#endif
+
 #define TEST_N 240
 #define TEST_LEVEL_CAP 32
 
@@ -427,6 +440,7 @@ static int run_grouped_case(void)
     for(i=0;i<N;i++)truth->value[i]=1.0+0.2*sin(0.13*i);
     GROUP_CHECK(!lis_matvec(A,truth,b) && !lis_vector_set_all(0,x));
     solver->precon=pc;
+    CHECK_OPENCL_GROUPED_REJECTION(GROUP_CHECK);
     GROUP_CHECK(!lis_solve_kernel(A,b,x,solver,pc));
     GROUP_CHECK(!lis_solver_get_status(solver,&status) && status==LIS_SUCCESS);
     GROUP_CHECK(!lis_matvec(A,x,r) && !lis_vector_axpy(-1,b,r) &&
@@ -505,6 +519,7 @@ static int run_mixed_grouped_case(void)
     for(i=0;i<n;i++)truth->value[i]=1.0+0.1*sin(0.13*i);
     MIX_CHECK(!lis_matvec(A,truth,b) && !lis_vector_set_all(0,x));
     solver->precon=pc;
+    CHECK_OPENCL_GROUPED_REJECTION(MIX_CHECK);
     MIX_CHECK(!lis_solve_kernel(A,b,x,solver,pc));
     MIX_CHECK(!lis_matvec(A,x,r) && !lis_vector_axpy(-1,b,r) &&
               !lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn/bn<=1e-10);

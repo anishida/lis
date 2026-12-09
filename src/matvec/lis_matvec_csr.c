@@ -59,7 +59,7 @@
 #include "lis_matvec_opencl.h"
 
 /* A solve owns one thread-local scope; nested solves restore their parent.
- * An idle context/program cache retains no mutable solve resources.
+ * Optional idle context cache has exclusive ownership; no public ABI change.
  */
 typedef struct lis_opencl_scope {
     lis_opencl_state state;
@@ -68,9 +68,18 @@ typedef struct lis_opencl_scope {
 } lis_opencl_scope;
 
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
-static _Thread_local unsigned long lis_opencl_certifications;
-unsigned long lis_opencl_certified_count(void) { return lis_opencl_certifications; }
 
+/* Called by lis_finalize after the application has stopped its solves. */
+void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); }
+#ifndef USE_MPI
+/* Private per-thread witness for the strict integration test. Increment
+ * only after a resident candidate has actually passed certification. */
+static _Thread_local unsigned long lis_opencl_certifications;
+unsigned long lis_opencl_certified_count(void)
+{
+    return lis_opencl_certifications;
+}
+#endif
 /* A failed nested allocation must never borrow the parent's resources.
  * Suspension tokens require no heap allocation and nest in LIFO order. */
 static _Thread_local size_t lis_opencl_suspended;
@@ -109,9 +118,58 @@ void *lis_opencl_solve_begin(void)
 
 static void lis_opencl_report_spmv(const lis_opencl_state *state)
 {
-    if(lis_opencl_verbose() && state->spmv_scalar_calls)
-        fprintf(stderr,"LIS OpenCL: scalar CSR SpMV launches=%zu, CSR uploads=%zu\n",
-            state->spmv_scalar_calls,state->matrix_uploads);
+    if(lis_opencl_verbose() && (state->spmv_scalar_calls || state->spmv_group_calls))
+        fprintf(stderr,"LIS OpenCL: SpMV launches scalar=%zu group=%zu local=%zu, CSR uploads=%zu\n",
+            state->spmv_scalar_calls,state->spmv_group_calls,
+            state->spmv_local,state->matrix_uploads);
+    if(lis_opencl_verbose() && state->spmv_vector_calls)
+        fprintf(stderr,"LIS OpenCL: SpMV vector launches=%zu local=%zu lanes=%zu\n",
+            state->spmv_vector_calls,state->spmv_vector_local,state->spmv_vector_lanes);
+    if(lis_opencl_verbose() && (state->amg.coarse_gpu_calls || state->amg.coarse_cpu_calls))
+        fprintf(stderr,"LIS OpenCL: MFAMG coarse launches gpu=%zu cpu=%zu\n",
+            state->amg.coarse_gpu_calls,state->amg.coarse_cpu_calls);
+    if(lis_opencl_verbose() && state->amg.ready)
+        fprintf(stderr,"LIS OpenCL: MFAMG direct restriction calls=%zu fused SpMV/restrict=%zu\n",
+            state->amg.restrict_direct_calls,state->amg.restrict_fused_calls);
+    if(lis_opencl_verbose() && state->amg.ready)
+        fprintf(stderr,"LIS OpenCL: MFAMG fused SpMV/smooth launches=%zu\n",
+            state->amg.smooth_fused_calls);
+    if(lis_opencl_verbose() && state->subgroup_policy)
+        fprintf(stderr,"LIS OpenCL: subgroup reductions dot=%zu pair=%zu fallback=%zu\n",
+            state->subgroup_dot_calls,state->subgroup_pair_calls,state->subgroup_fallbacks);
+    if(lis_opencl_verbose() && state->ilu.ready) {
+        const char *fmt=state->ilu.tri[0].mode==2?"fp16":state->ilu.tri[0].mode==1?"fp32":"fp64";
+        int k,l,max_width[2]={0,0};
+        for(k=0;k<2;++k) {
+            const lis_opencl_tri *t=&state->ilu.tri[k];
+            for(l=0;l<t->levels;++l) {
+                int width=t->offset[l+1]-t->offset[l];
+                if(width>max_width[k]) max_width[k]=width;
+            }
+        }
+        fprintf(stderr,"LIS OpenCL: ILU schedule levels_L=%d levels_U=%d max_width_L=%d max_width_U=%d direct_applies=%zu direct_level_launches=%zu\n",
+            state->ilu.tri[0].levels,state->ilu.tri[1].levels,max_width[0],max_width[1],
+            state->ilu.direct_applies,state->ilu.direct_level_launches);
+        if(state->ilu.direct_batch_launches)
+            fprintf(stderr,"LIS OpenCL: ILU batched levels local_L=%zu local_U=%zu batch_launches=%zu batched_levels=%zu\n",
+                state->ilu.tri[0].batch_local,state->ilu.tri[1].batch_local,
+                state->ilu.direct_batch_launches,state->ilu.direct_batched_levels);
+        fprintf(stderr,"LIS OpenCL: ILU storage %s L=%zu U=%zu bytes (values only)\n",fmt,
+            state->ilu.tri[0].coeff_bytes,state->ilu.tri[1].coeff_bytes);
+    }
+    if(lis_opencl_verbose() && state->ilu.cmd_policy)
+        fprintf(stderr,"LIS OpenCL: ILU command buffer records=%zu replays=%zu kernels=%zu fallback=%zu busy=%zu\n",
+            state->ilu.cmd_records,state->ilu.cmd_replays,state->ilu.cmd_kernels,
+            state->ilu.cmd_fallbacks,state->ilu.cmd_busy);
+    if(lis_opencl_verbose() && state->ilu.cooperative_launches)
+        fprintf(stderr,"LIS OpenCL: ILU cooperative batch launches=%zu\n",state->ilu.cooperative_launches);
+    if(lis_opencl_verbose() && state->amg.cmd_policy)
+        fprintf(stderr,"LIS OpenCL: MFAMG command buffer records=%zu replays=%zu kernels=%zu fallback=%zu busy=%zu\n",
+            state->amg.cmd_records,state->amg.cmd_replays,state->amg.cmd_kernels,
+            state->amg.cmd_fallbacks,state->amg.cmd_busy);
+    if(lis_opencl_verbose() && (state->amg.star_calls || state->amg.sparse_calls))
+        fprintf(stderr,"LIS OpenCL: MFAMG terminal star=%zu sparse=%zu\n",
+            state->amg.star_calls,state->amg.sparse_calls);
 }
 
 void lis_opencl_solve_end(void *token)
@@ -125,16 +183,19 @@ void lis_opencl_solve_end(void *token)
     if (lis_opencl_suspended || !scope || scope != lis_opencl_current_scope) return;
     lis_opencl_current_scope = scope->previous;
     lis_opencl_report_spmv(&scope->state);
-    lis_opencl_state_release(&scope->state,1);
+    lis_opencl_state_destroy(&scope->state);
     free(scope);
 }
-void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); }
 
+#ifndef USE_MPI /* Fully resident Krylov is serial only. */
+extern int lis_opencl_mfamg_export(LIS_SOLVER,lis_opencl_mfamg_view *);
+extern int lis_opencl_half_ilu_export(LIS_PRECON,uint16_t ***,uint16_t ***,
+                                      const int16_t **,const int16_t **);
 static int lis_opencl_krylov_requested(int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
         method == 1 ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_GMRES");
-    return lis_opencl_requested() && enabled && !strcmp(enabled,"1");
+    return lis_opencl_requested() && !getenv("LIS_OPENCL_DEVICES") && enabled && !strcmp(enabled,"1");
 }
 
 /* Keep native initial/final certification and rejected trials on CPU. */
@@ -148,6 +209,94 @@ void lis_opencl_cg_prepare(void) { lis_opencl_krylov_prepare(0); }
 void lis_opencl_bicgstab_prepare(void) { lis_opencl_krylov_prepare(1); }
 void lis_opencl_gmres_prepare(void) { lis_opencl_krylov_prepare(2); }
 
+/* Opt-in measured rejection for serial, unpermuted FP64 ILU/ILUT.
+ * Measure comparable triangular apply + SpMV + norm on both devices.
+ * This is a per-step proxy, not a prediction of iteration count or
+ * total solve time. No LIS vectors/factors are modified by the pilot. */
+static int lis_opencl_ilu_cpu_preferred(lis_opencl_state *s,LIS_MATRIX A,
+                                        LIS_PRECON pc,const double *r)
+{
+    const char *opt=getenv("LIS_OPENCL_ADAPTIVE");
+    int n=A->n,i,j,k,rep,decision=0;
+    double *x=NULL,cpu[3],gpu[3],cpu_time,gpu_time;
+    size_t bytes,sizes[3],applies,levels,batches,batched,coop,scalar,group,vector;
+    cl_mem in=NULL,out=NULL,ax=NULL;
+    cl_int err;
+    if(!opt || strcmp(opt,"1") || pc->half || pc->ilut_perm || pc->ilutp_colperm ||
+       pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilut_row_scale || pc->ilut_col_scale ||
+       s->ilu.cmd_policy || !r || n<=0 || !A->ptr || !A->index || !A->value ||
+       A->nnz<=0 || A->ptr[0]!=0 || A->ptr[n]!=A->nnz ||
+       sizeof(int)!=sizeof(cl_int) || sizeof(double)!=sizeof(cl_double) ||
+       !lis_opencl_size_mul((uintmax_t)n,sizeof(double),&bytes) ||
+       !lis_opencl_size_mul((uintmax_t)n+1,sizeof(cl_int),&sizes[0]) ||
+       !lis_opencl_size_mul((uintmax_t)A->nnz,sizeof(cl_int),&sizes[1]) ||
+       !lis_opencl_size_mul((uintmax_t)A->nnz,sizeof(cl_double),&sizes[2])) return 0;
+    for(i=0;i<n;++i) if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || !isfinite(r[i])) return 0;
+    for(j=0;j<A->nnz;++j) if(A->index[j]<0 || A->index[j]>=n || !isfinite(A->value[j])) return 0;
+    x=malloc(bytes);
+    if(!x) return 0;
+    for(rep=-1;rep<3;++rep) {
+        double start=lis_opencl_spmv_tune_now(),end,scale=0,ssq=1,norm;
+        memcpy(x,r,bytes);
+        for(i=0;i<n;++i)
+            for(j=0;j<pc->L->nnz[i];++j) x[i]-=pc->L->value[i][j]*x[pc->L->index[i][j]];
+        for(i=n-1;i>=0;--i) {
+            for(j=0;j<pc->U->nnz[i];++j) x[i]-=pc->U->value[i][j]*x[pc->U->index[i][j]];
+            x[i]*=pc->D->value[i];
+        }
+        for(i=0;i<n;++i) {
+            double a=0;
+            for(k=A->ptr[i];k<A->ptr[i+1];++k) a+=A->value[k]*x[A->index[k]];
+            a=fabs(a);
+            if(!isfinite(a)) goto done;
+            if(a>scale) { double q=scale/a;ssq=1+ssq*q*q;scale=a; }
+            else if(a>0) { double q=a/scale;ssq+=q*q; }
+        }
+        norm=scale*sqrt(ssq);
+        end=lis_opencl_spmv_tune_now();
+        if(!isfinite(norm) || start<0 || end<=start) goto done;
+        if(rep>=0) cpu[rep]=end-start;
+    }
+    /* The uploaded CSR can be reused by the resident trial. Never cache
+     * or reuse the pilot output as the actual solution. */
+    for(i=0;i<3;++i) if(!lis_opencl_reserve(s,i,sizes[i])) { decision=-1;goto done; }
+    if(!lis_opencl_upload_matrix(s,0,A->ptr) || !lis_opencl_upload_matrix(s,1,A->index) ||
+       !lis_opencl_upload_matrix(s,2,A->value)) { decision=-1;goto done; }
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)r,&err);
+    if(err!=CL_SUCCESS || !in) { decision=-1;goto done; }
+    out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !out) { decision=-1;goto done; }
+    ax=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !ax) { decision=-1;goto done; }
+    applies=s->ilu.direct_applies;levels=s->ilu.direct_level_launches;batches=s->ilu.direct_batch_launches;
+    batched=s->ilu.direct_batched_levels;coop=s->ilu.cooperative_launches;
+    scalar=s->spmv_scalar_calls;group=s->spmv_group_calls;vector=s->spmv_vector_calls;
+    for(rep=-1;rep<3;++rep) {
+        double start=lis_opencl_spmv_tune_now(),end,norm;
+        if(!lis_opencl_ilu_apply(s,n,in,out) || !lis_opencl_spmv_device(s,n,out,ax) ||
+           !lis_opencl_vec_nrm2(s,n,ax,&norm) || !isfinite(norm) || s->cl.clFinish(s->queue)!=CL_SUCCESS) {
+            decision=-1;break;
+        }
+        end=lis_opencl_spmv_tune_now();
+        if(rep>=0) gpu[rep]=start>=0 && end>start?end-start:-1;
+    }
+    s->ilu.direct_applies=applies;s->ilu.direct_level_launches=levels;s->ilu.direct_batch_launches=batches;
+    s->ilu.direct_batched_levels=batched;s->ilu.cooperative_launches=coop;
+    s->spmv_scalar_calls=scalar;s->spmv_group_calls=group;s->spmv_vector_calls=vector;
+    if(decision<0) goto done;
+    cpu_time=lis_opencl_spmv_tune_median(cpu[0],cpu[1],cpu[2]);
+    gpu_time=lis_opencl_spmv_tune_median(gpu[0],gpu[1],gpu[2]);
+    decision=lis_opencl_ilu_cpu_choice(cpu_time,gpu_time);
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: adaptive ILU pilot cpu_proxy_s=%.9g gpu_proxy_s=%.9g selected=%s\n",
+        cpu_time,gpu_time,decision?"cpu":"gpu");
+done:
+    if(in) s->cl.clReleaseMemObject(in);
+    if(out) s->cl.clReleaseMemObject(out);
+    if(ax) s->cl.clReleaseMemObject(ax);
+    free(x);
+    return decision;
+}
+
 /* Called only after the native initial-residual helper succeeded. */
 static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
 {
@@ -156,8 +305,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted, budget;
-    double resid;
+    int iter, precon, accepted, ilu, amg, budget;
+    double resid,profile_started;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
         !solver->precon ||
@@ -173,11 +322,18 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         A->matrix_type != LIS_MATRIX_CSR || A->is_splited || A->np != A->n ||
         solver->x->n != A->n || solver->b->n != A->n || r->n != A->n)
         return 0;
-    precon = solver->options[LIS_OPTIONS_PRECON];
-    if (precon != solver->precon->precon_type ||
-        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI) ||
-        (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]))
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    if(!budget) {
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid trial budget; using CPU\n");
         return 0;
+    }
+    precon = solver->options[LIS_OPTIONS_PRECON];
+    ilu = precon == LIS_PRECON_TYPE_ILU || precon == LIS_PRECON_TYPE_ILUT;
+    amg = precon == LIS_PRECON_TYPE_MFAMG;
+    if (precon != solver->precon->precon_type ||
+        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI && !ilu && !amg) ||
+        (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) ||
+        (ilu && method == 0) || (amg && method != 3)) return 0;
     if (precon == LIS_PRECON_TYPE_JACOBI) {
         if (!solver->precon->D || solver->precon->D->n != A->n ||
             !solver->precon->D->value) return 0;
@@ -185,8 +341,56 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     state = &lis_opencl_current_scope->state;
     if (state->disabled) return 0;
-    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
-    if(!budget) return 0;
+    state->cache_allowed=1;
+    if (ilu) {
+        LIS_PRECON pc=solver->precon;
+        uint16_t **hl=NULL,**hu=NULL;
+        const int16_t *sl=NULL,*su=NULL;
+        int fp32=!!(pc->ilutp_fp32_l || pc->ilutp_fp32_u);
+#ifdef _OPENMP
+        /* Preserve the native serial triangular semantics. */
+        if (omp_get_max_threads()!=1) return 0;
+#endif
+        if (!pc->L || !pc->U || !pc->D || pc->L->n!=A->n ||
+            pc->U->n!=A->n || pc->D->n!=A->n ||
+            pc->L->bs!=1 || pc->U->bs!=1 ||
+            pc->ilut_ras ||
+            (fp32 && (!pc->ilutp_fp32_l || !pc->ilutp_fp32_u || !pc->ilut_perm || pc->half)) ||
+            (pc->half && pc->ilutp_colperm && pc->ilutp_symbolic_factor) ||
+            pc->ilut_apply_active || solver->ilut_schur ||
+            (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid))
+            return 0;
+        if (pc->half && !lis_opencl_half_ilu_export(pc,&hl,&hu,&sl,&su)) return 0;
+        lis_opencl_profile_begin(&state->profile);
+        profile_started=lis_opencl_profile_now(&state->profile);
+        accepted=lis_opencl_ilu_setup_packed(state,A->n,
+            pc->L->nnz,pc->L->index,pc->L->value,
+            pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
+            pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
+            pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su);
+        if(accepted && lis_opencl_ilu_cpu_preferred(state,A,pc,r->value)!=0) accepted=0;
+        lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
+        if (!accepted) {
+            lis_opencl_state_destroy(state);
+            state->disabled=1;
+            return 0;
+        }
+    }
+    if (amg) {
+        lis_opencl_mfamg_view view;
+        if (!lis_opencl_mfamg_export(solver,&view)) return 0;
+        lis_opencl_profile_begin(&state->profile);
+        profile_started=lis_opencl_profile_now(&state->profile);
+        accepted=lis_opencl_amg_setup(state,&view);
+        lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
+        if (!accepted) {
+            lis_opencl_state_destroy(state);
+            state->disabled=1;
+            return 0;
+        }
+    }
+    lis_opencl_profile_begin(&state->profile);
+    profile_started=lis_opencl_profile_now(&state->profile);
     if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
@@ -196,11 +400,13 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         accepted = lis_opencl_krylov_trial(state,method,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,&iter,&resid);
+    lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_TRIAL,profile_started);
+    state->profile.accepted=accepted;
     if (!accepted) {
         lis_opencl_state_destroy(state);
         state->disabled = 1;
         if (lis_opencl_verbose())
-            fprintf(stderr,"LIS OpenCL: %s trial rejected; retrying on CPU\n",name);
+            fprintf(stderr,"LIS OpenCL: %s trial rejected; retrying on CPU (GPU budget=%d)\n",name,budget);
         return 0;
     }
     solver->retcode = LIS_SUCCESS;
@@ -222,16 +428,19 @@ int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
 int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
 { return lis_opencl_try_krylov(solver,r,flexible ? 3 : 2); }
 
+#endif /* USE_MPI */
 
 static int lis_opencl_dispatch_csr(LIS_MATRIX A,const LIS_SCALAR *x,LIS_SCALAR *y)
 {
     lis_opencl_scope *scope=lis_opencl_current_scope;
-    if (!lis_opencl_requested() || A->is_splited || A->np!=A->n ||
-        (scope && scope->cpu_only_spmv) ||
-        !lis_opencl_generic_allowed(scope!=NULL,getenv("LIS_OPENCL_GENERIC_SPMV")))
-        return 0;
-    return lis_opencl_csr_spmv_cached(&scope->state,A->n,A->nnz,A->ptr,A->index,A->value,x,y);
+    if(!lis_opencl_requested() || getenv("LIS_OPENCL_DEVICES") ||
+       A->is_splited || A->np!=A->n ||
+       !lis_opencl_generic_allowed(scope!=NULL,scope && scope->cpu_only_spmv,
+                                   getenv("LIS_OPENCL_GENERIC_SPMV"))) return 0;
+    return lis_opencl_csr_spmv_local(&scope->state,A->n,A->np,A->nnz,A->ptr,
+                                     A->index,A->value,x,y);
 }
+
 #endif
 
 void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
@@ -246,6 +455,7 @@ void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 
 	n     = A->n;
 #ifdef LIS_OPENCL_CSR_ENABLED
+	/* A failed offload leaves y untouched for the CPU path. */
 	if (lis_opencl_dispatch_csr(A, x, y)) return;
 #endif
 	if( A->is_splited )

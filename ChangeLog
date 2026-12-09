@@ -1,3 +1,7 @@
+Next release (unreleased)
+
+  - Experimental opt-in native OpenCL backend for real FP64/int32 CSR, resident Krylov methods, supported ILU/MFAMG preconditioners and optional single-device optimizations. Dynamic runtime loading, CPU fallback, and independent FP64 residual certification; no new mandatory external numerical dependencies. Performance-branch hardware results predate this release synchronization.
+
 Version 2.1.27 (December 8, 2026)
 
   - Fixed an uninitialized memory read in lis_text2args() and dangling output pointers on failed preconditioner creation (thanks to Rafal Brzegowy).

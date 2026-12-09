@@ -1,0 +1,243 @@
+name: OpenCL native validation
+on:
+  push:
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-serial-fp64-reviewed]
+  workflow_dispatch:
+    inputs:
+      build_spirv:
+        description: Build and validate optional offline SPIR-V module
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: opencl-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tracked-autotools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify configure with tracked macros
+        run: |
+          autoconf -f
+          printf 'MINIMAL_CONFIGURE %s\n' "$(git hash-object configure)"
+          git diff --no-ext-diff -- configure
+          git diff --exit-code -- configure
+      - name: Regenerate project-specific templates
+        run: |
+          autoreconf -fi
+          git diff --name-only -z | while IFS= read -r -d '' path; do
+            printf 'GENERATED %s %s\n' "$(git hash-object "$path")" "$path"
+          done
+          git diff --no-ext-diff -- Makefile.in ':(glob)**/Makefile.in' include/lis_config.h.in
+          git diff --exit-code -- Makefile.in ':(glob)**/Makefile.in' include/lis_config.h.in
+  no-sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject MPI in this serial-only integration stage
+        run: |
+          autoreconf -fi
+          if ./configure --enable-mpi --enable-opencl > /tmp/mpi-opencl.log 2>&1; then cat /tmp/mpi-opencl.log; exit 1; fi
+          grep -F 'OpenCL scalar CSR backend does not support MPI builds' /tmp/mpi-opencl.log
+      - name: Regenerate and build without OpenCL SDK
+        run: |
+          sh configure-opencl.sh --enable-omp --disable-shared
+          make -C src -j2
+      - name: Build native tests without linking OpenCL
+        run: |
+          cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
+          if readelf -d /tmp/opencl-csr /tmp/opencl-cg | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
+          /tmp/opencl-csr --policy-only
+          python3 test/test_opencl_tools.py
+          python3 tools/build_opencl_spirv.py /tmp/lis-kernels.cl --source-only
+          for lang in CL1.2 CL2.0 CL3.0; do
+            clang -x cl -cl-std=$lang -Xclang -finclude-default-header -fsyntax-only -Werror /tmp/lis-kernels.cl
+          done
+          cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-policy-ubsan
+          /tmp/opencl-policy-ubsan --policy-only
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/opencl-cg
+          mkdir -p /tmp/lis-empty-icd
+          export OCL_ICD_VENDORS=/tmp/lis-empty-icd
+          export LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 OMP_NUM_THREADS=1
+          rc=0; /tmp/opencl-csr || rc=$?
+          test "$rc" = 77
+          /tmp/opencl-cg
+          if /tmp/opencl-cg --require-resident; then echo 'FAIL: missing runtime passed strict test'; exit 1; fi
+  kernel-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install software OpenCL runtime for CI only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+          ldconfig -p | grep 'libOpenCL.so.1'
+      - name: Build with test-only CPU device selection
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
+      - name: Verify native grouped MFAMG and OpenCL export rejection
+        run: |
+          make -C test testmfamgfineagg
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 ./test/testmfamgfineagg
+          OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 ./test/testmfamgfineagg
+      - name: Require actual kernel execution and all twenty-three resident solves
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_MIN_VERSION: auto
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-csr
+          if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
+          /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
+          cat /tmp/opencl-cg.log
+          test "$(grep -c 'resident CG certified' /tmp/opencl-cg.log)" = 2
+          test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'resident GMRES certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'ILU storage fp32' /tmp/opencl-cg.log)" = 3
+          test "$(grep -c 'ILU storage fp16' /tmp/opencl-cg.log)" = 3
+      - name: Device-resident CGS2 coefficient updates
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_GMRES_CGS2: "1"
+          LIS_OPENCL_GMRES_DEVICE_CGS2: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-csr
+          /tmp/opencl-cg --require-resident
+      - name: Verify native CPU fallback after injected solve-scope allocation failure
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_TEST_SCOPE_FAIL=1 LIS_OPENCL_VERBOSE=1
+          /tmp/opencl-cg > /tmp/opencl-scope-fail.log 2>&1 || { cat /tmp/opencl-scope-fail.log; exit 1; }
+          cat /tmp/opencl-scope-fail.log
+          if grep -Eq 'resident .* certified|OpenCL: API' /tmp/opencl-scope-fail.log; then exit 1; fi
+      - name: Bound speculative GPU iterations and retain full CPU fallback
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg > /tmp/opencl-budget.log 2>&1 || { cat /tmp/opencl-budget.log; exit 1; }
+          cat /tmp/opencl-budget.log
+          grep -q 'CG trial rejected; retrying on CPU (GPU budget=1)' /tmp/opencl-budget.log
+          if grep -Eq 'resident .* certified in ([2-9]|[1-9][0-9]+) iterations' /tmp/opencl-budget.log; then exit 1; fi
+          LIS_OPENCL_TRIAL_MAXITER=invalid /tmp/opencl-cg > /tmp/opencl-invalid-budget.log 2>&1 || { cat /tmp/opencl-invalid-budget.log; exit 1; }
+          grep -q 'invalid trial budget' /tmp/opencl-invalid-budget.log
+          if grep -Eq 'resident .* certified|OpenCL: API' /tmp/opencl-invalid-budget.log; then exit 1; fi
+      - name: Require cooperative SpMV in native solver integration
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_SPMV: group
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg --require-resident > /tmp/opencl-group.log 2>&1 || { cat /tmp/opencl-group.log; exit 1; }
+          cat /tmp/opencl-group.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-group.log)" = 23
+          test "$(grep -Ec 'SpMV launches scalar=0 group=[1-9][0-9]*' /tmp/opencl-group.log)" = 23
+          test "$(grep -c 'ILU storage fp32' /tmp/opencl-group.log)" = 3
+          test "$(grep -c 'ILU storage fp16' /tmp/opencl-group.log)" = 3
+
+      - name: Exercise optional subgroup compiler and portable fallback
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_REDUCE: subgroup
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg --require-resident > /tmp/opencl-subgroup.log 2>&1 || { cat /tmp/opencl-subgroup.log; exit 1; }
+          cat /tmp/opencl-subgroup.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-subgroup.log)" = 23
+          grep -E 'subgroup reductions dot=[0-9]+ pair=[0-9]+ fallback=[0-9]+' /tmp/opencl-subgroup.log
+
+      - name: Exercise optional MFAMG and ILU command buffers and portable fallback
+        env:
+          LIS_OPENCL_COMMAND_BUFFER: "1"
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          OMP_NUM_THREADS: "1"
+          LIS_OPENCL_VERBOSE: "1"
+        run: |
+          /tmp/opencl-csr > /tmp/opencl-command.log 2>&1 || { cat /tmp/opencl-command.log; exit 1; }
+          cat /tmp/opencl-command.log
+          grep -E 'PASS: actual MFAMG command-buffer replay|SKIP: command-buffer 1.0 unavailable' /tmp/opencl-command.log
+          grep -E 'PASS: actual ILU command-buffer replay|SKIP: ILU command-buffer 1.0 unavailable' /tmp/opencl-command.log
+          /tmp/opencl-cg --require-resident > /tmp/opencl-ilu-command.log 2>&1 || { cat /tmp/opencl-ilu-command.log; exit 1; }
+          cat /tmp/opencl-ilu-command.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-ilu-command.log)" = 23
+          grep -E 'ILU command buffer records=[0-9]+ replays=[0-9]+ kernels=[0-9]+ fallback=[0-9]+ busy=[0-9]+' /tmp/opencl-ilu-command.log
+
+      - name: Check optional SPIR-V rejection and CalculiX export benchmark
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          printf 'invalid module' >/tmp/bad.lisspv
+          LIS_OPENCL_SPIRV=/tmp/bad.lisspv /tmp/opencl-cg --require-resident > /tmp/il-fallback.log 2>&1 || { cat /tmp/il-fallback.log; exit 1; }
+          cat /tmp/il-fallback.log
+          test "$(grep -c 'resident .* certified' /tmp/il-fallback.log)" = 23
+          grep -q 'SPIR-V unavailable or rejected; building source' /tmp/il-fallback.log
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
+          printf '1 1 4\n1 2 -1\n2 2 3\n2 3 -2\n3 3 5\n' >/tmp/model.sti
+          python3 tools/calculix_matrixstorage_to_mtx.py /tmp/model.sti /tmp/K.mtx
+          python3 tools/benchmark_opencl.py /tmp/opencl-bench /tmp/K.mtx known --repeats 2 --out /tmp/ccx-benchmark
+          python3 test/test_opencl_tools.py
+  cpu-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify unchanged CPU build and native solver cases
+        run: |
+          autoreconf -fi
+          ./configure --disable-opencl --enable-omp --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/lis-cpu
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu
+          if readelf -d /tmp/lis-cpu | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+  spirv-offline:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_spirv
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install optional matched offline toolchain (CI only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-spirv-18 spirv-tools ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Generate and validate SPIR-V 1.0 from the exact current kernel source
+        run: |
+          python3 tools/build_opencl_spirv.py /tmp/lis.lisspv --clang clang-18 --translator llvm-spirv-18
+          python3 test/test_opencl_tools.py
+      - name: Test generated module selection or source fallback
+        run: |
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          LIS_OPENCL_SPIRV=/tmp/lis.lisspv LIS_OPENCL_VERBOSE=1 /tmp/opencl-csr > /tmp/spirv.log 2>&1 || { cat /tmp/spirv.log; exit 1; }
+          cat /tmp/spirv.log
+          grep -E 'trusted offline SPIR-V module selected|SPIR-V unavailable or rejected; building source' /tmp/spirv.log

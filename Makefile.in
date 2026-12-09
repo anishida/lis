@@ -197,8 +197,8 @@ am__DIST_COMMON = $(srcdir)/Makefile.in $(top_srcdir)/config/compile \
 	$(top_srcdir)/config/missing \
 	$(top_srcdir)/config/mkinstalldirs AUTHORS COPYING ChangeLog \
 	INSTALL NEWS README config/compile config/config.guess \
-	config/config.sub config/depcomp config/install-sh \
-	config/ltmain.sh config/missing config/mkinstalldirs
+	config/config.sub config/install-sh config/ltmain.sh \
+	config/missing config/mkinstalldirs
 DISTFILES = $(DIST_COMMON) $(DIST_SOURCES) $(TEXINFOS) $(EXTRA_DIST)
 distdir = $(PACKAGE)-$(VERSION)
 top_distdir = $(distdir)
@@ -760,8 +760,13 @@ EXTRA_DIST = doc/ilutp.md doc/parametric-csr.md \
 	test/testilutp_direct_fp32.c test/test_native_nd.c \
 	test/test_native_nd_solver.c test/test_native_nd_alloc.c \
 	test/test_nd_unsplit.c test/test_native_nd_quality.c \
-	test/test_native_nd_guard_alloc.c doc/opencl-loader.md \
-	configure-opencl.sh doc/opencl-spmv.md doc/opencl-krylov.md
+	test/test_native_nd_guard_alloc.c configure-opencl.sh \
+	OPENCL.md tools/build_opencl_spirv.py \
+	tools/benchmark_opencl.py \
+	tools/calculix_matrixstorage_to_mtx.py tools/qualify_opencl.py \
+	test/test_opencl_tools.py OPENCL_AUDIT_FOLLOWUP.md \
+	tools/benchmark_opencl_reuse.py tools/benchmark_spmv_policy.py \
+	tools/benchmark_spmv_tune.py
 man_MANS = doc/man/man1/lsolve.1 \
              doc/man/man1/esolve.1 \
              doc/man/man1/esolver.1 \
