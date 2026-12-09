@@ -20,8 +20,12 @@
 
 enum { COLD, MFAMG_ADAPTIVE, SEQUENCE_SAFE, SEQUENCE_JACOBI, SEQUENCE_LU, SEQUENCE_LU_ADAPTIVE };
 struct profile { const char *name, *options; int basis, balanced, sequence; };
+#define FEA_SPD_JACOBI "-i cg -p jacobi"
+#define FEA_SPD_SSOR "-i cg -p ssor"
+#define FEA_SEQUENCE_JACOBI "-i fgmres -p jacobi"
+#define FEA_SEQUENCE_RECYCLE "-i fgcrodr -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2 -restart 30"
 static const struct profile profiles[]={
-    {"spd", "-i cg -p jacobi", 0,0,0},
+    {"spd", FEA_SPD_JACOBI, 0,0,0},
     {"general", "-i fgmres -p jacobi", 0,0,0},
     {"ilutp", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2", 0,0,0},
     {"ilutp-light", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.05 -ilut_rate 1", 0,0,0},
@@ -31,18 +35,18 @@ static const struct profile profiles[]={
     {"balanced", "-i cg -p jacobi", 1,1,0},
     {"sequence", "-i fgmres -p mfamg -mfamg_fine_agg_factor 2", 1,0,1},
     {"contact-penalty", "-i fgmres -p mfamg_ilutp -mfamg_fine_agg_factor 2 -ilutp_threshold 0.5", 1,0,0},
-    {"spd-ssor", "-i cg -p ssor", 0,0,COLD},
+    {"spd-ssor", FEA_SPD_SSOR, 0,0,COLD},
     {"spd-amg", "-i fgmres -p mfamg", 0,0,COLD},
     {"symmetric-indefinite", "-i minres -p none", 0,0,COLD},
     {"indefinite-robust", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.001 -ilut_rate 4", 0,0,COLD},
     {"general-low-memory", "-i bicgstab -p jacobi", 0,0,COLD},
     {"general-fp32", "-i fgmres -p ilut -ilutp 2 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2", 0,0,COLD},
-    {"sequence-jacobi", "-i fgmres -p jacobi", 0,0,SEQUENCE_JACOBI},
-    {"sequence-recycle", "-i fgcrodr -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2 -restart 30", 0,0,SEQUENCE_SAFE},
-    {"contrast-robust", "-i fgcrodr -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2 -restart 30", 0,0,COLD},
-    {"dynamic-implicit", "-i cg -p ssor", 0,0,COLD},
-    {"dynamic-implicit-jacobi", "-i cg -p jacobi", 0,0,COLD},
-    {"dynamic-implicit-sequence", "-i fgmres -p jacobi", 0,0,SEQUENCE_JACOBI},
+    {"sequence-jacobi", FEA_SEQUENCE_JACOBI, 0,0,SEQUENCE_JACOBI},
+    {"sequence-recycle", FEA_SEQUENCE_RECYCLE, 0,0,SEQUENCE_SAFE},
+    {"contrast-robust", FEA_SEQUENCE_RECYCLE, 0,0,COLD},
+    {"dynamic-implicit", FEA_SPD_SSOR, 0,0,COLD},
+    {"dynamic-implicit-jacobi", FEA_SPD_JACOBI, 0,0,COLD},
+    {"dynamic-implicit-sequence", FEA_SEQUENCE_JACOBI, 0,0,SEQUENCE_JACOBI},
     {"sequence-amg", "-i fgmres -p mfamg", 0,0,MFAMG_ADAPTIVE},
     {"sequence-symbolic", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU},
     {"sequence-symbolic-adaptive", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU_ADAPTIVE},

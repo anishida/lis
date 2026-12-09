@@ -49,13 +49,18 @@ class Profiles(unittest.TestCase):
         cls.duplicate = matrix(p/"duplicate.mtx",2,[(0,0,4),(1,1,5),(0,1,-1),(0,1,-2),(1,0,-1)],False)
         cls.asymmetric_pattern = matrix(p/"asym_pattern.mtx",2,[(0,0,4),(1,1,5),(0,1,-1)],False)
 
-    def invoke(self, tool, *args, expected=0):
+    def invoke(self, tool, *args, expected=0, env=None, diagnostic=None):
+        child_env = dict(ENV)
+        if env is not None:
+            child_env.update(env)
         result = subprocess.run([str(HERE/tool),*map(str,args)],
-                                capture_output=True,text=True,env=ENV,timeout=45)
+                                capture_output=True,text=True,env=child_env,timeout=45)
         if expected is None:
             self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
         else:
             self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
+        if diagnostic is not None:
+            self.assertIn(diagnostic,result.stderr,result.stdout+result.stderr)
         return result.stdout
 
     def records(self, output, header, profile, count):
@@ -154,6 +159,30 @@ class Profiles(unittest.TestCase):
                     self.assertLessEqual(float(row["relative_residual"]),1e-8)
                     self.assertLess(float(row["relative_forward_error"]),1e-6)
 
+        # For this strongly diagonally dominant tangent, algebraic
+        # aggregation can stall at the fine dimension (2304 > dense
+        # terminal limit). The generic profile must not silently enable
+        # an experimental terminal smoother or allocate an oversized
+        # dense factor. Exercise both sides of the existing policy.
+        for profile,count in (("spd-amg",1),("sequence-amg",3)):
+            with self.subTest(profile=profile,sparse_terminal="disabled"):
+                self.invoke("fea_bench",path,profile,expected=1,
+                            env={"LIS_MFAMG_SPARSE_TERMINAL":"0"},
+                            diagnostic="MFAMG HIERARCHY STALLED:")
+            with self.subTest(profile=profile,sparse_terminal="enabled"):
+                rows = self.records(self.invoke("fea_bench",path,profile,
+                                    env={"LIS_MFAMG_SPARSE_TERMINAL":"1",
+                                         "LIS_MFAMG_SPARSE_TERMINAL_PASSES":"8"},
+                                    diagnostic="MFAMG SPARSE TERMINAL:"),
+                                    "profile,n,nnz,",profile,count)
+                for row in rows:
+                    self.assertEqual(row["rank"],"1")
+                    self.assertEqual(row["certified"],"1")
+                    self.assertEqual(row["status"],"0")
+                    self.assertLessEqual(float(row["relative_residual"]),1e-8)
+                    self.assertLess(float(row["relative_forward_error"]),1e-6)
+                print(f"MASS AMG PASS {profile} rows={count} sparse terminal opt-in",flush=True)
+
     def test_contrast_robust_contract(self):
         # Manufactured positive definite, strongly varying coefficient chain.
         n = 64
@@ -175,6 +204,32 @@ class Profiles(unittest.TestCase):
                 self.assertEqual(row["status"],"0")
                 self.assertLessEqual(float(row["relative_residual"]),1e-8)
                 self.assertTrue(math.isfinite(float(row["relative_forward_error"])))
+
+    def test_contrast_2d_contract(self):
+        # Shifted weighted graph Laplacian: genuinely 2D fill, 1e6 edge
+        # contrast, SPD with lambda_min >= shift and lambda_max <= shift+8e6.
+        side, shift = 12, 100.0
+        n = side*side
+        diag = [shift]*n
+        entries = []
+        for i in range(n):
+            for j in (i-1 if i%side else -1, i-side if i>=side else -1):
+                if j<0:
+                    continue
+                w = 1e6 if i%side>=side//2 and j%side>=side//2 else 1.0
+                diag[i] += w
+                diag[j] += w
+                entries.append((i,j,-w))
+        entries += [(i,i,d) for i,d in enumerate(diag)]
+        path = matrix(Path(self.temp.name)/"contrast_2d.mtx",n,entries)
+        rows = self.records(self.invoke("fea_bench",path,"contrast-robust"),
+                            "profile,n,nnz,","contrast-robust",1)
+        row = rows[0]
+        self.assertEqual(row["certified"],"1")
+        self.assertEqual(row["status"],"0")
+        self.assertLessEqual(float(row["relative_residual"]),1e-8)
+        # Bound from kappa_2(A)*relative residual, plus roundoff margin.
+        self.assertLess(float(row["relative_forward_error"]),1e-3)
 
     def test_invalid_args(self):
         for profile,extra in (("balanced",()),("saddle-point",()),
