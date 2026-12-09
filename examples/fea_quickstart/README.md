@@ -49,7 +49,7 @@ See the adjacent reference driver for configuration and sanitizer flags.
 | saddle-point | FGMRES / lower KKT | Explicit contiguous split, positive primal/Schur diagonals |
 | saddle-point-small | FGMRES / SGS + dense Schur | Same split; <=64 multiplier equations, numerically SPD Schur |
 
-The four application-oriented aliases do not add solvers or change defaults.
+The three dynamic-* application-oriented aliases do not add solvers or change defaults. The separate contrast-robust profile uses sequence-recycle options in cold mode; it is a candidate, not a robustness guarantee.
 For a mass-dominated effective tangent, compare simple Jacobi/SSOR with AMG
 rather than assuming AMG is faster. Large contrast or penalty stiffness may
 make a small relative residual coexist with significant forward error; the
@@ -355,7 +355,7 @@ python3 examples/fea_quickstart/test_profiles.py
 ```
 
 This tests all 27 scalar and three typed profile names advertised by
-the drivers, including six three-step sequences, physical residual
+the drivers, including seven three-step sequences, physical residual
 and output contracts, a nonidentity SPD mass pencil with known
 eigenvalues, sorted and unsorted symbolic input, unsupported sparse
 patterns, and invalid input rejection. Tests run with one OpenMP
