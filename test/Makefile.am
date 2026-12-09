@@ -567,3 +567,5 @@ test_ilutp_tri_levels$(EXEEXT):
 EXTRA_DIST += test_opencl_loader.c
 
 EXTRA_DIST += test_opencl_spmv.c test_opencl_spmv_native.c
+
+EXTRA_DIST += test_opencl_cg.c test_opencl_csr.c

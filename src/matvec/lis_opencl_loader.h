@@ -21,7 +21,7 @@ typedef void *lis_cl_handle;
     X(clCreateCommandQueue) X(clReleaseCommandQueue) X(clFinish) \
     X(clCreateProgramWithSource) X(clBuildProgram) X(clGetProgramBuildInfo) \
     X(clReleaseProgram) X(clCreateKernel) X(clReleaseKernel) \
-    X(clSetKernelArg) X(clGetEventInfo) X(clReleaseEvent) \
+    X(clSetKernelArg) X(clGetEventInfo) X(clReleaseEvent) X(clGetKernelWorkGroupInfo) \
     X(clCreateBuffer) X(clReleaseMemObject) X(clEnqueueWriteBuffer) \
     X(clEnqueueReadBuffer) X(clEnqueueNDRangeKernel)
 

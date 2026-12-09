@@ -63,10 +63,13 @@
  */
 typedef struct lis_opencl_scope {
     lis_opencl_state state;
+    int cpu_only_spmv;
     struct lis_opencl_scope *previous;
 } lis_opencl_scope;
 
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
+static _Thread_local unsigned long lis_opencl_certifications;
+unsigned long lis_opencl_certified_count(void) { return lis_opencl_certifications; }
 
 /* A failed nested allocation must never borrow the parent's resources.
  * Suspension tokens require no heap allocation and nest in LIFO order. */
@@ -76,8 +79,7 @@ static _Thread_local char lis_opencl_suspended_token;
 static int lis_opencl_requested(void)
 {
     const char *enabled = getenv("LIS_OPENCL");
-    return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0 &&
-        lis_opencl_generic_allowed(1,getenv("LIS_OPENCL_GENERIC_SPMV"));
+    return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0;
 }
 
 void *lis_opencl_solve_begin(void)
@@ -128,10 +130,104 @@ void lis_opencl_solve_end(void *token)
 }
 void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); }
 
+static int lis_opencl_krylov_requested(int method)
+{
+    const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
+        method == 1 ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_GMRES");
+    return lis_opencl_requested() && enabled && !strcmp(enabled,"1");
+}
+
+/* Keep native initial/final certification and rejected trials on CPU. */
+static void lis_opencl_krylov_prepare(int method)
+{
+    if (lis_opencl_current_scope && lis_opencl_krylov_requested(method))
+        lis_opencl_current_scope->cpu_only_spmv = 1;
+}
+
+void lis_opencl_cg_prepare(void) { lis_opencl_krylov_prepare(0); }
+void lis_opencl_bicgstab_prepare(void) { lis_opencl_krylov_prepare(1); }
+void lis_opencl_gmres_prepare(void) { lis_opencl_krylov_prepare(2); }
+
+/* Called only after the native initial-residual helper succeeded. */
+static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
+{
+    LIS_MATRIX A = solver->A;
+    lis_opencl_state *state;
+    const double *diagonal = NULL;
+    const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
+        method == 2 ? "GMRES" : "FGMRES";
+    int iter, precon, accepted, budget;
+    double resid;
+    if (!lis_opencl_krylov_requested(method) ||
+        !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
+        !solver->precon ||
+        solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE ||
+        solver->options[LIS_OPTIONS_OUTPUT] != LIS_PRINT_NONE ||
+        solver->options[LIS_OPTIONS_MAXITER_NO_IMP] != 0 ||
+        (solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_R &&
+         solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_B) ||
+        (method == 1 && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID] == LIS_RANDOM) ||
+        solver->monitor || solver->convergence || solver->nullspace_dim ||
+        solver->left_nullspace_dim || solver->near_nullspace_dim ||
+        solver->precision != LIS_PRECISION_DOUBLE ||
+        A->matrix_type != LIS_MATRIX_CSR || A->is_splited || A->np != A->n ||
+        solver->x->n != A->n || solver->b->n != A->n || r->n != A->n)
+        return 0;
+    precon = solver->options[LIS_OPTIONS_PRECON];
+    if (precon != solver->precon->precon_type ||
+        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI) ||
+        (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]))
+        return 0;
+    if (precon == LIS_PRECON_TYPE_JACOBI) {
+        if (!solver->precon->D || solver->precon->D->n != A->n ||
+            !solver->precon->D->value) return 0;
+        diagonal = solver->precon->D->value;
+    }
+    state = &lis_opencl_current_scope->state;
+    if (state->disabled) return 0;
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    if(!budget) return 0;
+    if (method >= 2)
+        accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
+            solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
+            solver->tol,budget,
+            solver->options[LIS_OPTIONS_RESTART],&iter,&resid);
+    else
+        accepted = lis_opencl_krylov_trial(state,method,A->n,A->nnz,A->ptr,A->index,A->value,
+            solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
+            solver->tol,budget,&iter,&resid);
+    if (!accepted) {
+        lis_opencl_state_destroy(state);
+        state->disabled = 1;
+        if (lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: %s trial rejected; retrying on CPU\n",name);
+        return 0;
+    }
+    solver->retcode = LIS_SUCCESS;
+    solver->iter = iter;
+    solver->resid = resid;
+    solver->ptime = 0.0;
+    ++lis_opencl_certifications;
+    if (lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations\n",name,iter);
+    return 1;
+}
+
+int lis_opencl_try_cg(LIS_SOLVER solver,LIS_VECTOR r)
+{ return lis_opencl_try_krylov(solver,r,0); }
+
+int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
+{ return lis_opencl_try_krylov(solver,r,1); }
+
+int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
+{ return lis_opencl_try_krylov(solver,r,flexible ? 3 : 2); }
+
+
 static int lis_opencl_dispatch_csr(LIS_MATRIX A,const LIS_SCALAR *x,LIS_SCALAR *y)
 {
     lis_opencl_scope *scope=lis_opencl_current_scope;
     if (!lis_opencl_requested() || A->is_splited || A->np!=A->n ||
+        (scope && scope->cpu_only_spmv) ||
         !lis_opencl_generic_allowed(scope!=NULL,getenv("LIS_OPENCL_GENERIC_SPMV")))
         return 0;
     return lis_opencl_csr_spmv_cached(&scope->state,A->n,A->nnz,A->ptr,A->index,A->value,x,y);

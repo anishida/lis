@@ -50,6 +50,14 @@
 #endif
 #include "lislib.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_OPENCL_GMRES_ENABLED
+extern void lis_opencl_gmres_prepare(void);
+extern int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible);
+#endif
+
 #define NWORK 4
 /************************************************
  * lis_gmres_check_params
@@ -206,6 +214,9 @@ LIS_INT lis_gmres(LIS_SOLVER solver)
 	sn      = (m+2)*h_dim;
 
 	/* Initial residual is computed once by the checked shared helper. */
+#ifdef LIS_OPENCL_GMRES_ENABLED
+	lis_opencl_gmres_prepare();
+#endif
 	if( lis_solver_get_initial_residual(solver,NULL,NULL,v[0],&bnrm2) )
 	{
 		lis_free(h);
@@ -219,6 +230,15 @@ LIS_INT lis_gmres(LIS_SOLVER solver)
 		return LIS_SUCCESS;
 	}
 	tol     = solver->tol;
+
+#ifdef LIS_OPENCL_GMRES_ENABLED
+	if (lis_opencl_try_gmres(solver,v[0],0))
+	{
+		lis_free(h);
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+#endif
 	if(solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
 		isfinite(bnrm2) && bnrm2>0.0)
 		nrm2 = 1.0;
@@ -1568,6 +1588,9 @@ LIS_INT lis_fgmres_with_stop(LIS_SOLVER solver,LIS_FGMRES_STOP stop,void *data)
 	sn      = (m+2)*h_dim;
 
 	/* Initial Residual */
+#ifdef LIS_OPENCL_GMRES_ENABLED
+	if (!stop) lis_opencl_gmres_prepare();
+#endif
 	if( lis_solver_get_initial_residual(solver,NULL,NULL,v[0],&bnrm2) )
 	{
 		lis_free(h);
@@ -1581,6 +1604,15 @@ LIS_INT lis_fgmres_with_stop(LIS_SOLVER solver,LIS_FGMRES_STOP stop,void *data)
 		return LIS_SUCCESS;
 	}
 	tol     = solver->tol;
+
+#ifdef LIS_OPENCL_GMRES_ENABLED
+	if (!stop && lis_opencl_try_gmres(solver,v[0],1))
+	{
+		lis_free(h);
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+#endif
 	if(solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
 		isfinite(bnrm2) && bnrm2>0.0)
 		nrm2 = 1.0;

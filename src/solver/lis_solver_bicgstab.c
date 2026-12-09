@@ -48,6 +48,14 @@
 #include <math.h>
 #include "lislib.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_OPENCL_BICGSTAB_ENABLED
+extern void lis_opencl_bicgstab_prepare(void);
+extern int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r);
+#endif
+
 /***************************************************
  * Preconditioned BiConjugate Gradient STABilized  *
  ***************************************************
@@ -177,6 +185,9 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 	lis_vector_set_all(0.0,s);
 	lis_vector_set_all(0.0,shat);
 
+#ifdef LIS_OPENCL_BICGSTAB_ENABLED
+	lis_opencl_bicgstab_prepare();
+#endif
 	/* Initial Residual */
 	if( lis_solver_get_initial_residual(solver,NULL,NULL,r,&bnrm2) )
 	{
@@ -184,6 +195,14 @@ LIS_INT lis_bicgstab(LIS_SOLVER solver)
 		return LIS_SUCCESS;
 	}
 	tol     = solver->tol;
+
+#ifdef LIS_OPENCL_BICGSTAB_ENABLED
+	if (lis_opencl_try_bicgstab(solver,r))
+	{
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+#endif
 
 	lis_solver_set_shadowresidual(solver,r,rtld);
 

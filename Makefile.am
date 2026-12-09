@@ -771,3 +771,5 @@ EXTRA_DIST += tools/differential_schur_stdlib.py \
 EXTRA_DIST += doc/opencl-loader.md
 
 EXTRA_DIST += configure-opencl.sh doc/opencl-spmv.md
+
+EXTRA_DIST += doc/opencl-krylov.md

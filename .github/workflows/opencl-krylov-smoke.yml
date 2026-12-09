@@ -1,0 +1,62 @@
+name: OpenCL resident Krylov baseline
+on:
+  push:
+    branches: [opencl-upstream-pr3-krylov, opencl-review-r2-03-krylov, opencl-upstream-v2.1.27-krylov, opencl-upstream-v2.1.27-krylov-reviewed]
+  pull_request:
+    paths:
+      - 'src/matvec/**'
+      - 'src/solver/**'
+      - 'test/test_opencl_cg.c'
+      - 'test/test_opencl_csr.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resident:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: SDK-free build and fallback
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/csr
+          cc -std=c11 -O2 -fopenmp -DHAVE_CONFIG_H -Iinclude test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/krylov
+          if readelf -d /tmp/csr /tmp/krylov | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+          /tmp/csr --policy-only
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/krylov
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_DEVICE=999999
+          /tmp/krylov
+          if /tmp/krylov --require-resident; then exit 1; fi
+      - name: Require actual kernels and eight resident certifications
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1
+          /tmp/csr
+          /tmp/krylov --require-resident > /tmp/krylov.log 2>&1 || { cat /tmp/krylov.log; exit 1; }
+          cat /tmp/krylov.log
+          test "$(grep -c 'LIS OpenCL: context cache hit' /tmp/krylov.log)" = 7
+          for method in CG BiCGSTAB GMRES FGMRES; do
+            test "$(grep -c "resident $method certified" /tmp/krylov.log)" = 2
+          done
+          LIS_OPENCL_CONTEXT_CACHE=0 /tmp/krylov --require-resident
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/krylov
+          if LIS_OPENCL_TEST_SCOPE_FAIL=1 /tmp/krylov --require-resident; then exit 1; fi
+          LIS_OPENCL_TEST_SCOPE_FAIL=1 /tmp/krylov
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tracked Automake files match regeneration
+        run: |
+          autoreconf -fi
+          git diff --exit-code -- Makefile.in include/Makefile.in src/matrix/Makefile.in src/matvec/Makefile.in src/precon/Makefile.in test/Makefile.in include/lis_config.h.in
+      - name: Default CPU build
+        run: |
+          ./configure --enable-omp --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -DHAVE_CONFIG_H -Iinclude test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/krylov-cpu
+          OMP_NUM_THREADS=1 LIS_OPENCL=1 /tmp/krylov-cpu
