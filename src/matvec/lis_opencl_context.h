@@ -425,10 +425,16 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
             char *end;long v;
             s->spmv_policy=4;s->sell_c=32;s->sell_sigma=256;
             if(c){errno=0;v=strtol(c,&end,10);
-                if(errno || end==c || *end || (v!=16 && v!=32 && v!=64))return 0;
+                if(errno || end==c || *end || (v!=16 && v!=32 && v!=64)) {
+                    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SELL_C (expected 16, 32 or 64)\n");
+                    return 0;
+                }
                 s->sell_c=(int)v;}
             if(sigma){errno=0;v=strtol(sigma,&end,10);
-                if(errno || end==sigma || *end || v<s->sell_c || v>4096 || v%s->sell_c)return 0;
+                if(errno || end==sigma || *end || v<s->sell_c || v>4096 || v%s->sell_c) {
+                    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SELL_SIGMA (expected a multiple of C in [C,4096])\n");
+                    return 0;
+                }
                 s->sell_sigma=(int)v;}
         }
         else if(policy && strcmp(policy,"scalar")) {
@@ -640,7 +646,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     if(slot==0 || slot==1) {
         s->staged_structure_valid=0;
         lis_opencl_sell_invalidate(s);
-    }else if(s->sell_buffers[3])s->sell_values_dirty=1;
+    }else if(slot==2 && s->sell_buffers[3])s->sell_values_dirty=1;
     s->valid[slot]=0;
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
