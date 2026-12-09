@@ -192,7 +192,7 @@ am__define_uniq_tagged_files = \
 DIST_SUBDIRS = include src test
 am__DIST_COMMON = $(srcdir)/Makefile.in $(top_srcdir)/config/compile \
 	$(top_srcdir)/config/config.guess \
-	$(top_srcdir)/config/config.sub \
+	$(top_srcdir)/config/config.sub $(top_srcdir)/config/depcomp \
 	$(top_srcdir)/config/install-sh $(top_srcdir)/config/ltmain.sh \
 	$(top_srcdir)/config/missing \
 	$(top_srcdir)/config/mkinstalldirs AUTHORS COPYING ChangeLog \
