@@ -110,9 +110,9 @@ LTLIBRARIES = $(noinst_LTLIBRARIES)
 libmatvec_la_LIBADD =
 am_libmatvec_la_OBJECTS = lis_matvec.lo lis_matvec_bsc.lo \
 	lis_matvec_bsr.lo lis_matvec_csc.lo lis_matvec_coo.lo \
-	lis_matvec_csr.lo lis_matvec_dia.lo lis_matvec_dns.lo \
-	lis_matvec_ell.lo lis_matvec_jad.lo lis_matvec_msr.lo \
-	lis_matvec_vbr.lo
+	lis_matvec_csr.lo lis_opencl_fp32_backend.lo lis_matvec_dia.lo \
+	lis_matvec_dns.lo lis_matvec_ell.lo lis_matvec_jad.lo \
+	lis_matvec_msr.lo lis_matvec_vbr.lo
 libmatvec_la_OBJECTS = $(am_libmatvec_la_OBJECTS)
 AM_V_lt = $(am__v_lt_@AM_V@)
 am__v_lt_ = $(am__v_lt_@AM_DEFAULT_V@)
@@ -139,7 +139,8 @@ am__depfiles_remade = ./$(DEPDIR)/lis_matvec.Plo \
 	./$(DEPDIR)/lis_matvec_csr.Plo ./$(DEPDIR)/lis_matvec_dia.Plo \
 	./$(DEPDIR)/lis_matvec_dns.Plo ./$(DEPDIR)/lis_matvec_ell.Plo \
 	./$(DEPDIR)/lis_matvec_jad.Plo ./$(DEPDIR)/lis_matvec_msr.Plo \
-	./$(DEPDIR)/lis_matvec_vbr.Plo
+	./$(DEPDIR)/lis_matvec_vbr.Plo \
+	./$(DEPDIR)/lis_opencl_fp32_backend.Plo
 am__mv = mv -f
 AM_V_CC = $(am__v_CC_@AM_V@)
 am__v_CC_ = $(am__v_CC_@AM_DEFAULT_V@)
@@ -343,6 +344,7 @@ lis_matvec_bsr.c \
 lis_matvec_csc.c \
 lis_matvec_coo.c \
 lis_matvec_csr.c \
+lis_opencl_fp32_backend.c \
 lis_matvec_dia.c \
 lis_matvec_dns.c \
 lis_matvec_ell.c \
@@ -372,7 +374,9 @@ noinst_HEADERS = lis_matvec_opencl.h lis_opencl_loader.h \
                  lis_opencl_state.h lis_opencl_context.h \
                  lis_opencl_spmv.h lis_opencl_vector.h \
                  lis_opencl_krylov_ops.h lis_opencl_ilu.h \
-                 lis_opencl_cg_bicgstab.h lis_opencl_gmres.h
+                 lis_opencl_cg_bicgstab.h lis_opencl_gmres.h \
+                 lis_opencl_fp32_backend.h lis_opencl_fp32_bridge.h lis_opencl_fp32.h \
+                 lis_opencl_fp32_krylov.h lis_opencl_fp32_precon.h lis_opencl_fp32_mpi.h lis_opencl_fp32_multigpu.h
 
 opencl_api_headers = opencl_headers/CL/cl.h opencl_headers/CL/cl_platform.h \
                      opencl_headers/CL/cl_version.h opencl_headers/CL/cl_function_types.h
@@ -443,6 +447,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matvec_jad.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matvec_msr.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matvec_vbr.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_opencl_fp32_backend.Plo@am__quote@ # am--include-marker
 
 $(am__depfiles_remade):
 	@$(MKDIR_P) $(@D)
@@ -615,6 +620,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/lis_matvec_jad.Plo
 	-rm -f ./$(DEPDIR)/lis_matvec_msr.Plo
 	-rm -f ./$(DEPDIR)/lis_matvec_vbr.Plo
+	-rm -f ./$(DEPDIR)/lis_opencl_fp32_backend.Plo
 	-rm -f Makefile
 distclean-am: clean-am distclean-compile distclean-generic \
 	distclean-tags
@@ -672,6 +678,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/lis_matvec_jad.Plo
 	-rm -f ./$(DEPDIR)/lis_matvec_msr.Plo
 	-rm -f ./$(DEPDIR)/lis_matvec_vbr.Plo
+	-rm -f ./$(DEPDIR)/lis_opencl_fp32_backend.Plo
 	-rm -f Makefile
 maintainer-clean-am: distclean-am maintainer-clean-generic
 
@@ -709,7 +716,7 @@ uninstall-am:
 .PRECIOUS: Makefile
 
 # Keep the libtool object current even with --disable-dependency-tracking.
-@ENABLE_OPENCL_TRUE@lis_matvec_csr.lo: $(noinst_HEADERS) $(opencl_api_headers)
+@ENABLE_OPENCL_TRUE@lis_matvec_csr.lo lis_opencl_fp32_backend.lo: $(noinst_HEADERS) $(opencl_api_headers)
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.

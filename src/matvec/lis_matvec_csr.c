@@ -57,6 +57,7 @@
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CSR_ENABLED
 #include "lis_matvec_opencl.h"
+#include "lis_opencl_fp32_bridge.h"
 #ifndef USE_MPI
 #include "lis_opencl_multigpu.h"
 #endif
@@ -69,14 +70,14 @@ typedef struct lis_opencl_scope {
 #ifndef USE_MPI
     lis_opencl_multi multi;
 #endif
-    int cpu_only_spmv;
+    int cpu_only_spmv, precision;
     struct lis_opencl_scope *previous;
 } lis_opencl_scope;
 
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
 
 /* Called by lis_finalize after the application has stopped its solves. */
-void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); }
+void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); lis_opencl_fp32_finalize_cache(); }
 #ifndef USE_MPI
 /* Private per-thread witness for the strict integration test. Increment
  * only after a resident candidate has actually passed certification. */
@@ -94,7 +95,7 @@ static _Thread_local char lis_opencl_suspended_token;
 static int lis_opencl_requested(void)
 {
     const char *enabled = getenv("LIS_OPENCL");
-    return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0;
+    return !lis_opencl_suspended && ((enabled && strcmp(enabled, "1") == 0) || lis_opencl_performance_auto());
 }
 
 void *lis_opencl_solve_begin(void)
@@ -116,6 +117,22 @@ void *lis_opencl_solve_begin(void)
     if (!scope) {
         ++lis_opencl_suspended;
         return &lis_opencl_suspended_token;
+    }
+    scope->precision=lis_opencl_requested_precision(getenv("LIS_OPENCL_PRECISION"));
+    if(lis_opencl_performance_auto()) {
+        scope->cpu_only_spmv=1;
+        if(!getenv("LIS_OPENCL_PRECISION"))scope->precision=3;
+    }
+    if(scope->precision==3 && !lis_opencl_performance_auto()) {
+        lis_cl_api probe={0};
+        scope->precision=-1;
+        if(lis_cl_load(&probe)) {
+            scope->precision=lis_opencl_auto_precision(&probe,getenv("LIS_OPENCL_DEVICES")!=NULL);
+            lis_cl_unload(&probe);
+        }
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: auto precision=%s\n",
+                    scope->precision==0?"fp64":scope->precision==2?"mixed":"cpu");
     }
     scope->previous = lis_opencl_current_scope;
     lis_opencl_current_scope = scope;
@@ -204,7 +221,11 @@ static int lis_opencl_krylov_requested(int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
         method == 1 ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_GMRES");
-    return lis_opencl_requested() && !getenv("LIS_OPENCL_DEVICES") && enabled && !strcmp(enabled,"1");
+    /* FP64 multi-device remains generic SpMV. FP32/mixed has its own
+     * resident multi-device adapter and must pass independent certification. */
+    return lis_opencl_requested() && (enabled?!strcmp(enabled,"1"):lis_opencl_performance_auto()) &&
+        (!getenv("LIS_OPENCL_DEVICES") ||
+         (lis_opencl_current_scope && lis_opencl_current_scope->precision>0));
 }
 
 /* Keep native initial/final certification and rejected trials on CPU. */
@@ -225,13 +246,12 @@ void lis_opencl_gmres_prepare(void) { lis_opencl_krylov_prepare(2); }
 static int lis_opencl_ilu_cpu_preferred(lis_opencl_state *s,LIS_MATRIX A,
                                         LIS_PRECON pc,const double *r)
 {
-    const char *opt=getenv("LIS_OPENCL_ADAPTIVE");
     int n=A->n,i,j,k,rep,decision=0;
     double *x=NULL,cpu[3],gpu[3],cpu_time,gpu_time;
     size_t bytes,sizes[3],applies,levels,batches,batched,coop,scalar,group,vector;
     cl_mem in=NULL,out=NULL,ax=NULL;
     cl_int err;
-    if(!opt || strcmp(opt,"1") || pc->half || pc->ilut_perm || pc->ilutp_colperm ||
+    if(!lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) || pc->half || pc->ilut_perm || pc->ilutp_colperm ||
        pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilut_row_scale || pc->ilut_col_scale ||
        s->ilu.cmd_policy || !r || n<=0 || !A->ptr || !A->index || !A->value ||
        A->nnz<=0 || A->ptr[0]!=0 || A->ptr[n]!=A->nnz ||
@@ -306,6 +326,42 @@ done:
     return decision;
 }
 
+/* Same identity/Jacobi + SpMV + norm proxy in the selected FP64 context.
+ * Timing is a warm per-step proxy, not a whole-solve prediction. */
+static int lis_opencl_fp64_proxy(lis_opencl_state *s,LIS_MATRIX A,const double *r,const double *diag)
+{
+    int n=A->n,i,rep,ok=0;size_t bytes,sizes[3];cl_int err;
+    cl_mem in=NULL,z=NULL,q=NULL,d=NULL;double cpu,gpu=-1,times[3],norm;
+    cpu=lis_opencl_cpu_proxy(n,A->nnz,A->ptr,A->index,A->value,r,diag,1);
+    if(cpu<=0 || !lis_opencl_size_mul(n,sizeof(double),&bytes) ||
+       !lis_opencl_size_mul((uintmax_t)n+1,sizeof(int),&sizes[0]) ||
+       !lis_opencl_size_mul(A->nnz,sizeof(int),&sizes[1]) ||
+       !lis_opencl_size_mul(A->nnz,sizeof(double),&sizes[2]) || !lis_opencl_state_init(s))goto done;
+    for(i=0;i<3;++i)if(!lis_opencl_reserve(s,i,sizes[i]))goto done;
+    if(!lis_opencl_upload_matrix(s,0,A->ptr) || !lis_opencl_upload_matrix(s,1,A->index) ||
+       !lis_opencl_upload_matrix(s,2,A->value))goto done;
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)r,&err);
+    if(err!=CL_SUCCESS || !in)goto done;
+    z=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !z)goto done;
+    q=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !q)goto done;
+    if(diag){d=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)diag,&err);if(err!=CL_SUCCESS || !d)goto done;}
+    for(rep=-1;rep<3;++rep){
+        double start=lis_opencl_proxy_now(),end;
+        if(!lis_opencl_apply_diag(s,n,d,in,z) || !lis_opencl_spmv_device(s,n,z,q) ||
+           !lis_opencl_vec_nrm2(s,n,q,&norm) || !isfinite(norm) || s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
+        end=lis_opencl_proxy_now();if(start<0 || end<=start)goto done;
+        if(rep>=0)times[rep]=end-start;
+    }
+    gpu=lis_opencl_proxy_median(times[0],times[1],times[2]);ok=lis_opencl_proxy_gpu(cpu,gpu);
+done:
+    if(in)s->cl.clReleaseMemObject(in);if(z)s->cl.clReleaseMemObject(z);
+    if(q)s->cl.clReleaseMemObject(q);if(d)s->cl.clReleaseMemObject(d);
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive FP64 pilot cpu_proxy_s=%.9g gpu_proxy_s=%.9g selected=%s\n",cpu,gpu,ok?"gpu":"cpu");
+    return ok;
+}
+
 /* Called only after the native initial-residual helper succeeded. */
 static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
 {
@@ -349,8 +405,43 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         diagonal = solver->precon->D->value;
     }
     state = &lis_opencl_current_scope->state;
-    if (state->disabled) return 0;
+    if(lis_opencl_performance_auto()){
+        if(!lis_opencl_auto_matrix(A->n,A->nnz)){
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: auto size gate selected=cpu rows=%d nnz=%d\n",(int)A->n,(int)A->nnz);
+            return 0;
+        }
+        if(lis_opencl_current_scope->precision==3){
+            lis_cl_api probe={0};int mode=-1,multi=getenv("LIS_OPENCL_DEVICES")!=NULL;
+            if(lis_cl_load(&probe)){
+                mode=lis_opencl_auto_precision(&probe,multi);
+                if(!multi && !ilu && !amg && isfinite(solver->tol) && solver->tol>=1e-8 &&
+                   lis_opencl_select_gpu_precision(&probe,-2,1).device)mode=2;
+                lis_cl_unload(&probe);
+            }
+            lis_opencl_current_scope->precision=mode;
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: performance auto precision=%s\n",mode==0?"fp64":mode==2?"mixed":"cpu");
+        }
+    }
+    if (state->disabled || lis_opencl_current_scope->precision<0 ||
+       (!lis_opencl_current_scope->precision && getenv("LIS_OPENCL_DEVICES"))) return 0;
+    if(lis_opencl_current_scope->precision>0) {
+        int mode=lis_opencl_current_scope->precision;
+        accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
+        if(!accepted) {
+            state->disabled=1;
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: %s %s trial rejected; retrying on CPU\n",mode==1?"FP32":"mixed",name);
+            return 0;
+        }
+        solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
+        ++lis_opencl_certifications;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations (%s)\n",name,iter,mode==1?"FP32":"mixed");
+        return 1;
+    }
     state->cache_allowed=1;
+    if(!ilu && !amg && !getenv("LIS_OPENCL_DEVICES") && lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) &&
+       !lis_opencl_fp64_proxy(state,A,r->value,diagonal)){
+        lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
     if (ilu) {
         LIS_PRECON pc=solver->precon;
         uint16_t **hl=NULL,**hu=NULL;
@@ -457,12 +548,13 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     LIS_MATRIX A=solver->A;
     lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
     const double *diagonal=NULL;
-    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[7],all[7],budget;
+    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[9],all[9],budget;
+    int mode=lis_opencl_current_scope?lis_opencl_current_scope->precision:-1;
     double resid;
     const char *name=method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES";
     /* All ranks enter the eligibility vote even when their environment
      * differs or a local scope allocation failed. */
-    ok=lis_opencl_mpi_requested(method) && state && !state->disabled &&
+    ok=lis_opencl_mpi_requested(method) && state && !state->disabled && mode>=0 &&
         r && solver->x && solver->b && solver->precon &&
         solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
         solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE &&
@@ -487,13 +579,14 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     votes[0]=!!ok;votes[1]=!lis_opencl_mpi_requested(method);
     votes[2]=method;votes[3]=-method;
     votes[4]=ok?precon:0;votes[5]=ok?-precon:0;
-    votes[6]=budget;
-    if(MPI_Allreduce(votes,all,7,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
+    votes[6]=budget;votes[7]=mode;votes[8]=-mode;
+    if(MPI_Allreduce(votes,all,9,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
     budget=all[6];
     if(!all[1] && !lis_opencl_suspended && lis_opencl_current_scope)
         lis_opencl_current_scope->cpu_only_spmv=1;
-    if(!all[0] || all[2]!=-all[3] || all[4]!=-all[5]) return 0;
-    if(!(method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,budget,&iter,&resid):
+    if(!all[0] || all[2]!=-all[3] || all[4]!=-all[5] || all[7]!=-all[8]) return 0;
+    if(!(mode>0?lis_opencl_fp32_mpi_dispatch(solver,method,mode,diagonal,budget,&iter,&resid):
+        method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,budget,&iter,&resid):
         lis_opencl_mpi_krylov_trial(state,solver,r,method,diagonal,budget,&iter,&resid))) {
         lis_opencl_state_destroy(state);state->disabled=1;
         if(lis_opencl_verbose())
@@ -527,7 +620,8 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
 #else
     const int software_test=0;
 #endif
-    if (!lis_opencl_requested() || A->is_splited || A->np < A->n ||
+    if (!lis_opencl_requested() || (scope?scope->precision:lis_opencl_requested_precision(getenv("LIS_OPENCL_PRECISION")))!=0 ||
+        A->is_splited || A->np < A->n ||
         !lis_opencl_generic_allowed(scope!=NULL,scope && scope->cpu_only_spmv,
             getenv("LIS_OPENCL_GENERIC_SPMV"),multi,software_test)) return 0;
 #ifdef LIS_OPENCL_TEST_CPU_DEVICE

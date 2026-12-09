@@ -772,3 +772,5 @@ EXTRA_DIST += configure-opencl.sh OPENCL.md tools/build_opencl_spirv.py tools/be
               tools/calculix_matrixstorage_to_mtx.py tools/qualify_opencl.py test/test_opencl_tools.py \
               OPENCL_AUDIT_FOLLOWUP.md tools/benchmark_opencl_reuse.py \
               tools/benchmark_spmv_policy.py tools/benchmark_spmv_tune.py
+
+EXTRA_DIST += doc/opencl-fp32.md doc/opencl-upstream-review.md tools/qualify_opencl_fp32.py

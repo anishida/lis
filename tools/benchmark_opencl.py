@@ -64,6 +64,10 @@ def main():
     p.add_argument("--solver", choices=("cg", "bicgstab", "gmres", "fgmres"), default="cg")
     p.add_argument("--precon", choices=("none", "jacobi", "ilu", "ilut", "mfamg"), default="jacobi")
     p.add_argument("--tol", type=float, default=1e-10)
+    p.add_argument("--precision", choices=("fp64","fp32","mixed","auto"), default="fp64")
+    p.add_argument("--require-gpu", action="store_true", help="reject runtime devices not reporting GPU type")
+    p.add_argument("--devices", help="explicit FP32/mixed multi-device ordinal list")
+    p.add_argument("--weights", help="comma-separated positive weights or auto; requires --devices")
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--timeout", type=float, default=600)
@@ -71,6 +75,8 @@ def main():
     args = p.parse_args()
     if args.repeats < 1 or args.threads < 1 or not math.isfinite(args.tol) or args.tol <= 0 or not math.isfinite(args.timeout) or args.timeout <= 0:
         p.error("invalid repeats, threads, tolerance or timeout")
+    if (args.weights and not args.devices) or (args.devices and args.precision=="fp64"):
+        p.error("multi-device benchmark requires fp32/mixed/auto; weights require devices")
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
         p.error("output directory must be empty")
@@ -78,11 +84,13 @@ def main():
     # Do not let a previous multi-GPU or MPI experiment change this
     # single-rank resident benchmark. Other optional GPU knobs are kept
     # and recorded, so configurations can be reproduced.
-    for key in ("LIS_OPENCL_DEVICES", "LIS_OPENCL_MPI_CG", "LIS_OPENCL_MPI_BICGSTAB",
+    for key in ("LIS_OPENCL_DEVICES", "LIS_OPENCL_FP32_MULTI_WEIGHTS", "LIS_OPENCL_BENCH_REUSE_REPEATS", "LIS_OPENCL_MPI_CG", "LIS_OPENCL_MPI_BICGSTAB",
                 "LIS_OPENCL_MPI_GMRES", "LIS_OPENCL_MPI_OVERLAP"):
         env.pop(key, None)
     env.update(OMP_NUM_THREADS=str(args.threads), LIS_OPENCL_VERBOSE="1",
-               LIS_OPENCL_CG="1", LIS_OPENCL_BICGSTAB="1", LIS_OPENCL_GMRES="1")
+               LIS_OPENCL_CG="1", LIS_OPENCL_BICGSTAB="1", LIS_OPENCL_GMRES="1", LIS_OPENCL_PRECISION=args.precision)
+    if args.devices: env["LIS_OPENCL_DEVICES"]=args.devices
+    if args.weights: env["LIS_OPENCL_FP32_MULTI_WEIGHTS"]=args.weights
     cmd = [str(args.binary.resolve()), str(args.matrix.resolve()),
            args.rhs if args.rhs == "known" else str(Path(args.rhs).resolve()),
            args.solver, args.precon, format(args.tol, ".17g")]
@@ -109,6 +117,12 @@ def main():
                 row = read_result(stdout_path.read_text(errors="replace"),
                                   stderr_path.read_text(errors="replace"),
                                   mode, args.solver, args.tol, run.returncode)
+                if mode=="opencl" and args.require_gpu:
+                    types=re.findall(r"^LIS OpenCL: device type=(\w+) ",stderr_path.read_text(errors="replace"),re.M)
+                    if not types or any(t!="GPU" for t in types):
+                        row["valid"]=False
+                if mode=="opencl" and args.devices and "FP32 multi-device CSR SpMV completed" not in stderr_path.read_text(errors="replace"):
+                    row["valid"]=False
                 if row["precon"] != args.precon:
                     raise ValueError("unexpected preconditioner")
                 row["repeat"] = repeat + 1

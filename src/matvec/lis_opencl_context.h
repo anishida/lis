@@ -42,8 +42,8 @@ static inline void lis_opencl_cache_clear(void)
 
 static inline int lis_opencl_cache_enabled(const lis_opencl_state *s)
 {
-    const char *on=getenv("LIS_OPENCL_CONTEXT_CACHE"),*il=getenv("LIS_OPENCL_SPIRV");
-    return s->cache_allowed && on && !strcmp(on,"1") && (!il || !*il);
+    const char *il=getenv("LIS_OPENCL_SPIRV");
+    return s->cache_allowed && lis_opencl_policy_on("LIS_OPENCL_CONTEXT_CACHE",1) && (!il || !*il);
 }
 
 static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
@@ -99,6 +99,7 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
 static inline void lis_opencl_cache_put(lis_opencl_state *s)
 {
     const char *tune=getenv("LIS_OPENCL_TUNE_CACHE");
+    if(!tune && lis_opencl_performance_auto())tune="structure";
     lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),lis_opencl_tune_key_mode(tune));
 }
 #else

@@ -204,7 +204,19 @@ static inline int lis_opencl_size_mul(uintmax_t count,size_t item_bytes,size_t *
     return 1;
 }
 
-static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long requested)
+/* The public LIS host remains FP64. FP32 offload additionally requires a
+ * native IEEE binary32 layout and never queries FP64 device capability. */
+static inline int lis_opencl_host_layout_fp32(cl_bool *little)
+{
+    float one=1.0f;
+    uint32_t bits=0;
+    if(!lis_opencl_host_layout(little) || sizeof(float)!=sizeof(cl_float) ||
+       sizeof(float)!=4 || FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128) return 0;
+    memcpy(&bits,&one,sizeof(bits));
+    return bits==UINT32_C(0x3f800000);
+}
+
+static lis_opencl_device lis_opencl_select_gpu_precision(const lis_cl_api *cl,long requested,int fp32)
 {
     cl_uint np = 0, nd = 0, i, j, selected_cu=0;
     size_t bytes;
@@ -218,11 +230,11 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
 #else
     const cl_device_type device_type = CL_DEVICE_TYPE_GPU;
 #endif
-    cl_device_fp_config fp64;
+    cl_device_fp_config fp_config;
     cl_bool available, compiler, host_little, device_little;
     int minimum = lis_opencl_minimum(), api, language;
     long ordinal, seen=0;
-    if (!cl->handle || !lis_opencl_host_layout(&host_little)) return selected;
+    if (!cl->handle || !(fp32?lis_opencl_host_layout_fp32(&host_little):lis_opencl_host_layout(&host_little))) return selected;
     ordinal=requested;
     if (requested==-2 && !lis_opencl_device_ordinal(&ordinal)) {
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid device selection\n");
@@ -261,8 +273,8 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
                     cl->clGetDeviceInfo(devices[j], CL_DEVICE_COMPILER_AVAILABLE,
                                     sizeof(compiler), &compiler, NULL) != CL_SUCCESS ||
                     !compiler ||
-                    cl->clGetDeviceInfo(devices[j], CL_DEVICE_DOUBLE_FP_CONFIG,
-                                    sizeof(fp64), &fp64, NULL) != CL_SUCCESS || !fp64 ||
+                    cl->clGetDeviceInfo(devices[j], fp32?CL_DEVICE_SINGLE_FP_CONFIG:CL_DEVICE_DOUBLE_FP_CONFIG,
+                                    sizeof(fp_config), &fp_config, NULL) != CL_SUCCESS || !fp_config ||
                     cl->clGetDeviceInfo(devices[j], CL_DEVICE_ENDIAN_LITTLE,
                                     sizeof(device_little), &device_little, NULL) != CL_SUCCESS ||
                     device_little!=host_little)
@@ -306,8 +318,107 @@ done:
     return selected;
 }
 
+static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long requested)
+{
+    return lis_opencl_select_gpu_precision(cl,requested,0);
+}
+
 static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
 {
     return lis_opencl_select_gpu_ordinal(cl,-2);
 }
 
+/* Capability-only auto policy; no speed or conditioning prediction.
+ * The explicitly selected multi-device path requires typed FP32 slices.
+ * Ordinals are interpreted in the selected precision's compatible list. */
+static inline int lis_opencl_auto_precision(const lis_cl_api *cl,int multi)
+{
+    if(!multi && lis_opencl_select_gpu(cl).device)return 0;
+    if(lis_opencl_select_gpu_precision(cl,-2,1).device)return 2;
+    return -1;
+}
+
+/* Opt-in serial performance profile. Explicit switches always override
+ * its defaults; MPI retains the existing collective opt-in contract. */
+static inline int lis_opencl_performance_auto(void)
+{
+#ifndef USE_MPI
+    const char *v=getenv("LIS_OPENCL");
+    return v && !strcmp(v,"auto");
+#else
+    return 0;
+#endif
+}
+static inline int lis_opencl_policy_on(const char *name,int auto_default)
+{
+    const char *v=getenv(name);
+    return v?!strcmp(v,"1"):(auto_default && lis_opencl_performance_auto());
+}
+static inline int lis_opencl_auto_matrix(int n,int nnz)
+{return n>=8192 && nnz>=65536;}
+static inline int lis_opencl_proxy_gpu(double cpu,double gpu)
+{return isfinite(cpu) && isfinite(gpu) && cpu>0 && gpu>0 && gpu<0.8*cpu;}
+static inline double lis_opencl_proxy_median(double a,double b,double c)
+{
+    double q;
+    if(a>b){q=a;a=b;b=q;}if(b>c){q=b;b=c;c=q;}if(a>b)b=a;return b;
+}
+#include <time.h>
+static inline double lis_opencl_proxy_now(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER count,freq;
+    if(!QueryPerformanceFrequency(&freq) || freq.QuadPart<=0 || !QueryPerformanceCounter(&count))return -1;
+    return (double)count.QuadPart/(double)freq.QuadPart;
+#else
+    struct timespec ts;
+#ifdef CLOCK_MONOTONIC
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)!=0)return -1;
+#else
+    if(timespec_get(&ts,TIME_UTC)!=TIME_UTC)return -1;
+#endif
+    return (double)ts.tv_sec+1e-9*(double)ts.tv_nsec;
+#endif
+}
+/* Native FP64 identity/Jacobi + SpMV + stable norm proxy. The temporary
+ * vectors never alias LIS state. OpenMP uses the current host team. */
+static inline double lis_opencl_cpu_proxy(int n,int nnz,const int *ptr,const int *idx,
+    const double *val,const double *r,const double *diag,double scale)
+{
+    double *z=NULL,*ax=NULL,*input=NULL,times[3],result=-1;size_t bytes;int i,j,rep;
+    if(n<=0 || nnz<=0 || !ptr || !idx || !val || !r || !isfinite(scale) || scale<=0 ||
+       ptr[0]!=0 || ptr[n]!=nnz || !lis_opencl_size_mul(n,sizeof(double),&bytes))return -1;
+    for(i=0;i<n;++i)if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz ||
+        !isfinite(r[i]) || (diag && !isfinite(diag[i])))return -1;
+    for(j=0;j<nnz;++j)if(idx[j]<0 || idx[j]>=n || !isfinite(val[j]))return -1;
+    z=malloc(bytes);ax=malloc(bytes);input=malloc(bytes);if(!z || !ax || !input)goto done;
+    for(i=0;i<n;++i){input[i]=r[i]/scale;if(!isfinite(input[i]))goto done;}
+    for(rep=-1;rep<3;++rep){
+        double start=lis_opencl_proxy_now(),end,s=0,ssq=0;
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for(i=0;i<n;++i)z[i]=input[i]*(diag?diag[i]:1);
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for(i=0;i<n;++i){
+            int k;double a=0;
+            for(k=ptr[i];k<ptr[i+1];++k)a+=val[k]*z[idx[k]];
+            ax[i]=a;
+        }
+        for(i=0;i<n;++i){
+            double v=fabs(ax[i]),q;
+            if(!isfinite(v))goto done;
+            if(v>s){q=s/v;ssq=1+ssq*q*q;s=v;}
+            else if(v>0){q=v/s;ssq+=q*q;}
+        }
+        if(!isfinite(s*sqrt(ssq)))goto done;
+        end=lis_opencl_proxy_now();
+        if(start<0 || end<=start)goto done;
+        if(rep>=0)times[rep]=end-start;
+    }
+    result=lis_opencl_proxy_median(times[0],times[1],times[2]);
+done:
+    free(z);free(ax);free(input);return result;
+}

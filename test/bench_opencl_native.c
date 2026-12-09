@@ -129,7 +129,7 @@ int main(int argc,char **argv)
     actual=bnorm>0?actual/bnorm:actual;
     puts("requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s,lis_s,iteration_s,precon_s");
     printf("%s,%s,%s,%lld,%lld,%lld,%lld,%.17g,%.17g,%.9g,%.9g,%.9g,%.9g\n",
-           enabled&&!strcmp(enabled,"1")?"opencl":"cpu",argv[3],argv[4],
+           enabled&&(!strcmp(enabled,"1")||!strcmp(enabled,"auto"))?"opencl":"cpu",argv[3],argv[4],
            (long long)n,(long long)nnz,(long long)status,(long long)iter,
            (double)residual,actual,elapsed,time,itime,ptime);
     rc=(status!=LIS_SUCCESS || !isfinite((double)residual) || residual<0 || residual>tol ||

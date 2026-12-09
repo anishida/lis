@@ -28,6 +28,12 @@ class OfflineTools(unittest.TestCase):
     def test_extract(self):
         source = spv.extract(spv.HEADER.read_text(encoding="utf-8"))
         self.assertIn(b"__kernel void lis_halo_spmv(", source)
+        fp32=spv.extract(spv.HEADER.with_name("lis_opencl_fp32.h").read_text(encoding="utf-8"),"fp32")
+        self.assertIn(b"__kernel void csr_spmv_group32(",fp32)
+        self.assertIn(b"__kernel void lis_amg_block32(",fp32)
+        self.assertIn(b"__kernel void lis_ilu_batch32(",fp32)
+        self.assertNotIn(b"double",fp32)
+        self.assertNotEqual(spv.fingerprint(fp32),spv.fingerprint(source))
         self.assertNotIn(b"lis_dot_subgroup(", source)
         self.assertEqual(spv.fingerprint(b"hello"), 0x4f9f2cab)
         self.assertNotEqual(spv.fingerprint(source), spv.fingerprint(source + b"\n"))
@@ -81,6 +87,13 @@ class OfflineTools(unittest.TestCase):
             reuse.samples((header+data)*3,log*2,"cg","jacobi",1e-12,3,0)
         with self.assertRaises(ValueError):
             reuse.samples((header+data)*3,log.replace("3 iterations", "2 iterations")*3,"cg","jacobi",1e-12,3,0)
+        mixed=log.replace("3 iterations\n","3 iterations (mixed)\n").replace("LIS OpenCL: profile status=accepted total_s=0.1\n","")
+        self.assertEqual(len(reuse.samples((header+data)*3,mixed*3,"cg","jacobi",1e-12,3,0,"mixed")),3)
+        with self.assertRaises(ValueError):
+            reuse.samples((header+data)*3,mixed*3,"cg","jacobi",1e-12,3,0,"fp32")
+        self.assertEqual(len(reuse.cpu_samples((header+data.replace("opencl","cpu"))*3,"","cg","jacobi",1e-12,3,0)),3)
+        with self.assertRaises(ValueError):
+            reuse.cpu_samples((header+data.replace("opencl","cpu"))*3,mixed,"cg","jacobi",1e-12,3,0)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "test_opencl_csr.exe"
             path.touch()

@@ -905,3 +905,7 @@ review fixes and has not yet been run on a physical GPU.
 ## Reviewed LIS 2.1.27 FP64 stage
 
 This integration reuses the historical advanced FP64 snapshot (`947ecb8c`) and the newer device-resident CGS2 kernels and tests (`1e779c68`). It intentionally supersedes the earlier scalar/Krylov smoke suite with the existing full native suite. MPI is now supported by the advanced FP64 implementation; the earlier scalar-only MPI restriction no longer applies. Host-staged CSR validates kernel completion and preserves diagnostics on failure. FP32/mixed modules remain in the full reference branch for the next stage. Physical GPU qualification and regenerated distribution files remain release gates.
+
+## Reviewed FP32/mixed integration
+
+The full FP32/mixed modules, adaptive precision selection, bounded CSR/work caches, weighted multi-device partition and qualification tools are reused from the performance reference 1e779c68. See [doc/opencl-fp32.md](doc/opencl-fp32.md) and [doc/opencl-upstream-review.md](doc/opencl-upstream-review.md). The reviewed FP64 host-staged event checks remain in place. No new hardware performance result is implied by integration.

@@ -203,6 +203,7 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
     double med[4],pq,start,end,total_start,total_end,deadline;
     size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls,vector=s->spmv_vector_calls;
     const char *cache=getenv("LIS_OPENCL_TUNE_CACHE");
+    if(!cache && lis_opencl_performance_auto())cache="structure";
     size_t subgroup=s->subgroup_dot_calls;
     if(s->tune_cached && s->tune_cached_n==n && s->tune_cached_uploads==s->matrix_uploads &&
        s->tune_cached_fused==allow_fused) {

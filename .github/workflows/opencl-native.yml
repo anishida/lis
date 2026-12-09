@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -14,25 +14,6 @@ concurrency:
   group: opencl-native-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  tracked-autotools:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify configure with tracked macros
-        run: |
-          autoconf -f
-          printf 'MINIMAL_CONFIGURE %s\n' "$(git hash-object configure)"
-          git diff --no-ext-diff -- configure
-          git diff --exit-code -- configure
-      - name: Regenerate project-specific templates
-        run: |
-          autoreconf -fi
-          git diff --name-only -z | while IFS= read -r -d '' path; do
-            printf 'GENERATED %s %s\n' "$(git hash-object "$path")" "$path"
-          done
-          git diff --no-ext-diff -- Makefile.in ':(glob)**/Makefile.in' include/lis_config.h.in
-          git diff --exit-code -- Makefile.in ':(glob)**/Makefile.in' include/lis_config.h.in
   no-sdk:
     runs-on: ubuntu-latest
     timeout-minutes: 30

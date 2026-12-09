@@ -197,8 +197,8 @@ am__DIST_COMMON = $(srcdir)/Makefile.in $(top_srcdir)/config/compile \
 	$(top_srcdir)/config/missing \
 	$(top_srcdir)/config/mkinstalldirs AUTHORS COPYING ChangeLog \
 	INSTALL NEWS README config/compile config/config.guess \
-	config/config.sub config/depcomp config/install-sh \
-	config/ltmain.sh config/missing config/mkinstalldirs
+	config/config.sub config/install-sh config/ltmain.sh \
+	config/missing config/mkinstalldirs
 DISTFILES = $(DIST_COMMON) $(DIST_SOURCES) $(TEXINFOS) $(EXTRA_DIST)
 distdir = $(PACKAGE)-$(VERSION)
 top_distdir = $(distdir)
@@ -766,7 +766,8 @@ EXTRA_DIST = doc/ilutp.md doc/parametric-csr.md \
 	tools/calculix_matrixstorage_to_mtx.py tools/qualify_opencl.py \
 	test/test_opencl_tools.py OPENCL_AUDIT_FOLLOWUP.md \
 	tools/benchmark_opencl_reuse.py tools/benchmark_spmv_policy.py \
-	tools/benchmark_spmv_tune.py
+	tools/benchmark_spmv_tune.py doc/opencl-fp32.md \
+	doc/opencl-upstream-review.md tools/qualify_opencl_fp32.py
 man_MANS = doc/man/man1/lsolve.1 \
              doc/man/man1/esolve.1 \
              doc/man/man1/esolver.1 \

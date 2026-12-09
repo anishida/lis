@@ -575,8 +575,20 @@ if ENABLE_OPENCL
   bench_opencl_native_SOURCES = bench_opencl_native.c
   test_opencl_cg_SOURCES = test_opencl_cg.c
   TESTS += test_opencl_cg$(EXEEXT)
+  test_PROGRAMS += test_opencl_fp32
+  test_opencl_fp32_SOURCES = test_opencl_fp32.c
+  test_opencl_fp32_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+  test_opencl_fp32_LDADD =
+  TESTS += test_opencl_fp32$(EXEEXT)
 if ENABLE_MPI
   test_PROGRAMS += test_opencl_mpi
   test_opencl_mpi_SOURCES = test_opencl_mpi.c
+  test_PROGRAMS += test_opencl_fp32_mpi
+  test_opencl_fp32_mpi_SOURCES = test_opencl_fp32_mpi.c
+else
+  test_PROGRAMS += test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
+  test_opencl_fp32_krylov_native_SOURCES = test_opencl_fp32_krylov_native.c
+  test_opencl_fp32_precon_native_SOURCES = test_opencl_fp32_precon_native.c
 endif
 endif
+

@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "src/matvec/lis_opencl_kernels.h"
 
 
-def extract(header):
-    marker = "static const char lis_opencl_csr_source[] ="
+def extract(header, precision="fp64"):
+    marker = "static const char lis_opencl_fp32_source[] =" if precision == "fp32" else "static const char lis_opencl_csr_source[] ="
     start = header.index(marker) + len(marker)
     parts = []
     for line in header[start:].splitlines():
@@ -53,10 +53,12 @@ def main():
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--translator", default="llvm-spirv")
     parser.add_argument("--validator", default="spirv-val")
+    parser.add_argument("--precision", choices=("fp64", "fp32"), default="fp64")
     parser.add_argument("--source-only", action="store_true",
                         help="extract exact OpenCL C instead of compiling IL")
     args = parser.parse_args()
-    source = extract(HEADER.read_text(encoding="utf-8"))
+    header = HEADER if args.precision == "fp64" else HEADER.with_name("lis_opencl_fp32.h")
+    source = extract(header.read_text(encoding="utf-8"), args.precision)
     if args.source_only:
         args.output.write_bytes(source)
         return
