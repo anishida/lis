@@ -2569,7 +2569,7 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
     CHECK(s.api_version == selected.api_version);
     CHECK(s.c_version == selected.c_version);
-    if(argc==2 && !strcmp(argv[1],"--sell-only")) {
+    if(argc==2 && (!strcmp(argv[1],"--sell-only") || !strcmp(argv[1],"--sell"))) {
         CHECK(test_spmv_sell(&s));rc=0;goto done;
     }
     printf("OpenCL runtime %d.%d, kernel language %s\n",
@@ -2651,6 +2651,7 @@ int main(int argc, char **argv)
     CHECK(test_bicg_spmv_dots(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
+    CHECK(test_spmv_sell(&s));
     { double before[4];size_t uploads=s.matrix_uploads;
       memcpy(before,y,sizeof(y));
       s.cl.clGetEventInfo=failed_spmv_event_status;
