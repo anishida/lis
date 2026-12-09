@@ -71,18 +71,18 @@ class Profiles(unittest.TestCase):
 
     def test_all_scalar(self):
         cases = {}
-        for profile in ("spd","spd-ssor","spd-amg"):
+        for profile in ("spd","spd-ssor","spd-amg","dynamic-implicit","dynamic-implicit-jacobi"):
             cases[profile] = (self.chain,(),1)
         for profile in ("general","ilutp","ilutp-light","ilutp-strong","ilutp-max",
                         "general-low-memory","general-fp32"):
             cases[profile] = (self.general,(),1)
         for profile in ("elasticity","balanced","contact-penalty"):
             cases[profile] = (self.chain,(self.geo,),1)
-        for profile in ("symmetric-indefinite","indefinite-robust"):
+        for profile in ("symmetric-indefinite","indefinite-robust","contrast-robust"):
             cases[profile] = (self.kkt,(),1)
         for profile in ("saddle-point","saddle-point-small"):
             cases[profile] = (self.kkt,("2",),1)
-        for profile in ("sequence-jacobi","sequence-recycle","sequence-amg",
+        for profile in ("sequence-jacobi","dynamic-implicit-sequence","sequence-recycle","sequence-amg",
                         "sequence-symbolic","sequence-symbolic-adaptive"):
             cases[profile] = (self.chain,(),3)
         cases["sequence"] = (self.chain,(self.geo,),3)
@@ -134,6 +134,47 @@ class Profiles(unittest.TestCase):
             for path in (self.duplicate,self.asymmetric_pattern):
                 with self.subTest(profile=profile,rejected=path):
                     self.invoke("fea_bench",path,profile,expected=None)
+
+    def test_mass_dominated_contract(self):
+        # SPD effective tangent K + s*I, not an arbitrary dynamic tangent.
+        n, shift = 48, 10000.0
+        entries = [(i,i,4.0+shift) for i in range(n*n)]
+        entries += [(i,i-1,-1.0) for i in range(n*n) if i % n]
+        entries += [(i,i-n,-1.0) for i in range(n,n*n)]
+        path = matrix(Path(self.temp.name)/"mass_dominated.mtx",n*n,entries)
+        for profile,count in (("spd-ssor",1),("dynamic-implicit",1),
+                              ("dynamic-implicit-jacobi",1),("sequence-jacobi",3),
+                              ("dynamic-implicit-sequence",3)):
+            with self.subTest(profile=profile):
+                rows = self.records(self.invoke("fea_bench",path,profile),
+                                    "profile,n,nnz,",profile,count)
+                for row in rows:
+                    self.assertEqual(row["certified"],"1")
+                    self.assertEqual(row["status"],"0")
+                    self.assertLessEqual(float(row["relative_residual"]),1e-8)
+                    self.assertLess(float(row["relative_forward_error"]),1e-6)
+
+    def test_contrast_robust_contract(self):
+        # Manufactured positive definite, strongly varying coefficient chain.
+        n = 64
+        diag = [1.0]*n
+        entries = []
+        for i in range(1,n):
+            w = 1.0 if i < n//2 else 1e6
+            diag[i-1] += w
+            diag[i] += w
+            entries.append((i,i-1,-w))
+        entries += [(i,i,d) for i,d in enumerate(diag)]
+        path = matrix(Path(self.temp.name)/"contrast.mtx",n,entries)
+        for fixture in (path,self.general,self.kkt):
+            with self.subTest(fixture=fixture):
+                rows = self.records(self.invoke("fea_bench",fixture,"contrast-robust"),
+                                    "profile,n,nnz,","contrast-robust",1)
+                row = rows[0]
+                self.assertEqual(row["certified"],"1")
+                self.assertEqual(row["status"],"0")
+                self.assertLessEqual(float(row["relative_residual"]),1e-8)
+                self.assertTrue(math.isfinite(float(row["relative_forward_error"])))
 
     def test_invalid_args(self):
         for profile,extra in (("balanced",()),("saddle-point",()),

@@ -39,11 +39,22 @@ See the adjacent reference driver for configuration and sanitizer flags.
 | general-fp32 | FGMRES / packed FP32 ILUTP | Real double arithmetic, reduced coefficient storage, one thread |
 | sequence-jacobi | FGMRES / Jacobi numeric refresh | Fixed-pattern numerical changes, usable diagonal |
 | sequence-recycle | FGCRO-DR / ILUTP, AUTO SAFE | Related general systems; recycle state |
+| contrast-robust | FGCRO-DR / column-pivoted ILUT | Cold solve using sequence-recycle options; candidate for strong coefficient contrast or penalty stiffness |
+| dynamic-implicit | CG / SSOR | Alias of spd-ssor; only verified SPD effective tangents |
+| dynamic-implicit-jacobi | CG / Jacobi | Alias of spd; SPD, mass-dominated and usable positive diagonal |
+| dynamic-implicit-sequence | FGMRES / Jacobi numeric refresh | Alias of sequence-jacobi; fixed CSR pattern and usable diagonal |
 | sequence-amg | FGMRES / adaptive MFAMG | Suitable scalar operator; explicit constant basis |
 | sequence-symbolic | FGMRES / full symbolic ND ILUTP | Structurally symmetric sorted CSR, no dynamic pivoting, bounded fill |
 | sequence-symbolic-adaptive | FGMRES / adaptive symbolic ILUTP | Same, stale age max 3 with physical acceptance gate |
 | saddle-point | FGMRES / lower KKT | Explicit contiguous split, positive primal/Schur diagonals |
 | saddle-point-small | FGMRES / SGS + dense Schur | Same split; <=64 multiplier equations, numerically SPD Schur |
+
+The four application-oriented aliases do not add solvers or change defaults.
+For a mass-dominated effective tangent, compare simple Jacobi/SSOR with AMG
+rather than assuming AMG is faster. Large contrast or penalty stiffness may
+make a small relative residual coexist with significant forward error; the
+example reports both for its manufactured solution. These synthetic checks
+do not establish performance or accuracy on arbitrary CalculiX matrices.
 
 Profiles are starting points, not automatic classification or a guarantee
 of convergence. The benchmark never assumes SPD just from Matrix Market
@@ -319,7 +330,7 @@ operator; the analysis name alone is not a certificate.
 | Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty | Condensed operator is not automatically a KKT system; geometry-dependent composite optional |
 | Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
 | Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; explicit constant AMG basis |
-| Transient thermal, diffusion, implicit dynamics | sequence-amg, sequence-jacobi, sequence-symbolic | Application assembles effective tangent; fixed pattern only in demo |
+| Transient thermal, diffusion, implicit dynamics | dynamic-implicit, dynamic-implicit-jacobi, dynamic-implicit-sequence, sequence-amg, sequence-symbolic | Application assembles effective tangent; confirm SPD for CG; fixed pattern only in demo |
 | Thermomechanical, coupled fields, flow/advection | general, general-low-memory, sequence-recycle, indefinite-robust | General nonsymmetric baseline, no automatic field split |
 | Modal vibration, free vibration | modal-lowest | Symmetric stiffness and SPD mass; zero/rigid modes may be returned |
 | Shift-invert, interior eigenvalues, buckling, implicit dynamics | symmetric-indefinite, indefinite-robust, sequence-symbolic | Linear inner solve on application-supplied effective/shifted matrix only; not outer eigensolver |
@@ -343,7 +354,7 @@ After building both drivers, run:
 python3 examples/fea_quickstart/test_profiles.py
 ```
 
-This tests all 23 scalar and three typed profile names advertised by
+This tests all 27 scalar and three typed profile names advertised by
 the drivers, including six three-step sequences, physical residual
 and output contracts, a nonidentity SPD mass pencil with known
 eigenvalues, sorted and unsorted symbolic input, unsupported sparse
