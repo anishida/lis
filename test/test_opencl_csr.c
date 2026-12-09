@@ -2229,6 +2229,142 @@ static cl_int CL_API_CALL failed_event_release(cl_event event)
     return CL_INVALID_EVENT;
 }
 
+static int test_spmv_sell(lis_opencl_state *s)
+{
+    enum { N=257, NP=N+2, MAXNNZ=256*12 };
+    int ptr[N+1],idx[MAXNNZ],i,j,nnz=0,pass,ok=0;
+    int previous=s->spmv_policy, old_c=s->sell_c, old_sigma=s->sell_sigma;
+    size_t calls=s->sell_calls,builds=s->sell_builds,falls=s->sell_fallbacks;
+    size_t scalar=s->spmv_scalar_calls,refreshes=s->sell_refreshes;
+    cl_mem mirror[4]={0};
+    int *map=NULL;
+    double val[MAXNNZ],x[NP],ref[N],y[N];
+    for(i=0;i<NP;++i) x[i]=(double)(i%11-5);
+    for(i=0;i<N;++i) {
+        ptr[i]=nnz;
+        for(j=0;j<4*(i%4);++j) {
+            idx[nnz]=(i+j*17+2)%NP;
+            val[nnz]=(double)(j%7-3)*0.125;
+            ++nnz;
+        }
+    }
+    ptr[N]=nnz;
+    s->spmv_policy=4;s->sell_c=32;s->sell_sigma=256;
+    lis_opencl_sell_invalidate(s);
+    /* New vector and unchanged values reuse the mirror. Numeric-only
+     * changes write the existing values buffer; structural changes repack. */
+    for(pass=0;pass<8;++pass) {
+        if(pass==1) x[0]+=1;
+        if(pass==2) val[0]+=1;
+        if(pass==3) val[0]=0;
+        if(pass==5) idx[1]=NP-1;
+        if(pass==6) ++ptr[2]; /* shift one stored entry to preceding row */
+        if(pass==7) val[nnz-1]-=2;
+        for(i=0;i<N;++i) {
+            ref[i]=0;
+            for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+        }
+        if(!lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) ||
+           !matches(y,ref,N) || s->sell_calls!=calls+(size_t)pass+1 ||
+           s->sell_builds!=builds+(size_t)(pass>=6?3:pass>=5?2:1) ||
+           s->sell_refreshes!=refreshes+(size_t)(pass>=7?3:pass>=3?2:pass>=2?1:0) ||
+           s->sell_fallbacks!=falls || s->spmv_scalar_calls!=scalar || s->sell_values_dirty)
+            goto done;
+        if(pass==0 || pass==5 || pass==6) {
+            memcpy(mirror,s->sell_buffers,sizeof(mirror));
+            map=s->sell_csr_to_slot;
+        } else {
+            if(map!=s->sell_csr_to_slot) goto done;
+            for(j=0;j<4;++j) if(mirror[j]!=s->sell_buffers[j]) goto done;
+        }
+    }
+    /* One long row and many empty rows must exceed the padding cap.
+     * Two calls must both use scalar CSR, without a new SELL build. */
+    nnz=64;
+    for(i=0;i<N;++i) { ptr[i]=0;ref[i]=0; }
+    ptr[N]=nnz;
+    for(j=0;j<nnz;++j) ref[N-1]+=val[j]*x[idx[j]];
+    for(pass=0;pass<2;++pass)
+        if(!lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) ||
+           !matches(y,ref,N) || s->sell_calls!=calls+8 ||
+           s->sell_builds!=builds+3 || s->sell_refreshes!=refreshes+3 ||
+           s->sell_fallbacks!=falls+(size_t)pass+1 ||
+           s->spmv_scalar_calls!=scalar+(size_t)pass+1)
+            goto done;
+    puts("PASS: actual SELL SpMV, numeric-only refresh, structural rebuild and padding fallback");
+    ok=1;
+done:
+    lis_opencl_sell_invalidate(s);
+    s->spmv_policy=previous;s->sell_c=old_c;s->sell_sigma=old_sigma;
+    return ok;
+}
+
+static int test_sell_host_refresh(void)
+{
+    enum { N=258, NP=N+2, MAXNNZ=N*12 };
+    int ptr[N+1],col[MAXNNZ],nnz=0,c,sigma,i,j,pass,slot,ok=0;
+    double value[MAXNNZ],x[NP],reference[N],actual[N];
+    lis_sell m={0}, fresh={0};
+    for(i=0;i<NP;++i) x[i]=(i%13-6)*0.25;
+    for(i=0;i<N;++i) {
+        ptr[i]=nnz;
+        for(j=0;j<4*(i%4);++j) {
+            col[nnz]=(i+j*17+2)%NP;
+            value[nnz]=(j%7-3)*0.125;
+            ++nnz;
+        }
+    }
+    ptr[N]=nnz;
+    for(c=16;c<=64;c*=2) for(sigma=128;sigma<=512;sigma*=2) {
+        if(!lis_sell_pack(&m,N,nnz,ptr,col,value,c,sigma)) goto done;
+        if(m.nnz!=nnz) goto done;
+        for(pass=0;pass<6;++pass) {
+            for(j=0;j<nnz;++j) value[j]=(j+pass)%5?((j%17)-8)*0.25*(pass+1):-0.0;
+            lis_sell_refresh_values(nnz,m.csr_to_sell,value,m.value);
+            if(!lis_sell_pack(&fresh,N,nnz,ptr,col,value,c,sigma)) goto done;
+            if(m.slots!=fresh.slots || m.nslices!=fresh.nslices ||
+               memcmp(m.offset,fresh.offset,((size_t)m.nslices+1)*sizeof(int)) ||
+               memcmp(m.row,fresh.row,(size_t)N*sizeof(int)) ||
+               memcmp(m.col,fresh.col,(size_t)m.slots*sizeof(int)) ||
+               memcmp(m.csr_to_sell,fresh.csr_to_sell,(size_t)nnz*sizeof(int)) ||
+               memcmp(m.value,fresh.value,(size_t)m.slots*sizeof(double))) goto done;
+            for(j=0;j<nnz;++j) {
+                slot=m.csr_to_sell[j];
+                if(slot<0 || slot>=m.slots || m.col[slot]!=col[j]) goto done;
+            }
+            for(i=0;i<m.slots;++i)
+                if(m.col[i]<0 && (m.value[i]!=0.0 || signbit(m.value[i]))) goto done;
+            for(i=0;i<N;++i) {
+                reference[i]=0;actual[i]=NAN;
+                for(j=ptr[i];j<ptr[i+1];++j) reference[i]+=value[j]*x[col[j]];
+            }
+            for(i=0;i<N;++i) {
+                double sum=0;
+                size_t k=(size_t)m.offset[i/c]+(size_t)(i%c);
+                for(;k<(size_t)m.offset[i/c+1];k+=(size_t)c) {
+                    if(m.col[k]<0) break;
+                    sum+=m.value[k]*x[m.col[k]];
+                }
+                actual[m.row[i]]=sum;
+            }
+            for(i=0;i<N;++i) if(actual[i]!=reference[i]) goto done;
+            lis_sell_free(&fresh);
+        }
+        lis_sell_free(&m);
+    }
+    /* Badly padded and malformed input must leave no owned allocations. */
+    for(i=0;i<N;++i) ptr[i]=0;
+    ptr[N]=64;
+    if(lis_sell_pack(&m,N,64,ptr,col,value,32,256) ||
+       m.offset || m.row || m.col || m.value || m.csr_to_sell) goto done;
+    ptr[0]=1;
+    if(lis_sell_pack(&m,N,64,ptr,col,value,32,256)) goto done;
+    ok=1;
+done:
+    lis_sell_free(&fresh);lis_sell_free(&m);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2368,6 +2504,8 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(1000,"1x"));
     CHECK(!lis_opencl_trial_budget(0,NULL));
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
+    CHECK(test_sell_host_refresh());
+    puts("PASS: host SELL numeric refresh equals fresh packing (54 updates)");
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
     CHECK(!lis_opencl_generic_allowed(0,0,NULL,0,0));
@@ -2431,6 +2569,9 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
     CHECK(s.api_version == selected.api_version);
     CHECK(s.c_version == selected.c_version);
+    if(argc==2 && !strcmp(argv[1],"--sell-only")) {
+        CHECK(test_spmv_sell(&s));rc=0;goto done;
+    }
     printf("OpenCL runtime %d.%d, kernel language %s\n",
            s.api_version / 100, (s.api_version % 100) / 10,
            lis_opencl_build_option(s.c_version));

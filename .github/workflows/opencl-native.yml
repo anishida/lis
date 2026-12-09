@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -77,6 +77,250 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           /tmp/opencl-csr
+          /tmp/opencl-csr --sell-only
+          LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256 LIS_OPENCL_ADAPTIVE=0 /tmp/opencl-cg --sell --require-resident > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }
+          cat /tmp/sell.log
+          grep -q '^Resident SELL certifications: 2/2 then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
+          /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
+          cat /tmp/opencl-cg.log
+          test "$(grep -c 'resident CG certified' /tmp/opencl-cg.log)" = 2
+          test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'resident GMRES certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'ILU storage fp32' /tmp/opencl-cg.log)" = 3
+          test "$(grep -c 'ILU storage fp16' /tmp/opencl-cg.log)" = 3
+      - name: Device-resident CGS2 coefficient updates
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_GMRES_CGS2: "1"
+          LIS_OPENCL_GMRES_DEVICE_CGS2: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-csr
+          /tmp/opencl-cg --require-resident
+      - name: Verify native CPU fallback after injected solve-scope allocation failure
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_TEST_SCOPE_FAIL=1 LIS_OPENCL_VERBOSE=1
+          /tmp/opencl-cg > /tmp/opencl-scope-fail.log 2>&1 || { cat /tmp/opencl-scope-fail.log; exit 1; }
+          cat /tmp/opencl-scope-fail.log
+          if grep -Eq 'resident .* certified|OpenCL: API' /tmp/opencl-scope-fail.log; then exit 1; fi
+      - name: Bound speculative GPU iterations and retain full CPU fallback
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg > /tmp/opencl-budget.log 2>&1 || { cat /tmp/opencl-budget.log; exit 1; }
+          cat /tmp/opencl-budget.log
+          grep -q 'CG trial rejected; retrying on CPU (GPU budget=1)' /tmp/opencl-budget.log
+          if grep -Eq 'resident .* certified in ([2-9]|[1-9][0-9]+) iterations' /tmp/opencl-budget.log; then exit 1; fi
+          LIS_OPENCL_TRIAL_MAXITER=invalid /tmp/opencl-cg > /tmp/opencl-invalid-budget.log 2>&1 || { cat /tmp/opencl-invalid-budget.log; exit 1; }
+          grep -q 'invalid trial budget' /tmp/opencl-invalid-budget.log
+          if grep -Eq 'resident .* certified|OpenCL: API' /tmp/opencl-invalid-budget.log; then exit 1; fi
+      - name: Require cooperative SpMV in native solver integration
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_SPMV: group
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg --require-resident > /tmp/opencl-group.log 2>&1 || { cat /tmp/opencl-group.log; exit 1; }
+          cat /tmp/opencl-group.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-group.log)" = 23
+          test "$(grep -Ec 'SpMV launches scalar=0 group=[1-9][0-9]*' /tmp/opencl-group.log)" = 23
+          test "$(grep -c 'ILU storage fp32' /tmp/opencl-group.log)" = 3
+          test "$(grep -c 'ILU storage fp16' /tmp/opencl-group.log)" = 3
+
+      - name: Exercise optional subgroup compiler and portable fallback
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_REDUCE: subgroup
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg --require-resident > /tmp/opencl-subgroup.log 2>&1 || { cat /tmp/opencl-subgroup.log; exit 1; }
+          cat /tmp/opencl-subgroup.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-subgroup.log)" = 23
+          grep -E 'subgroup reductions dot=[0-9]+ pair=[0-9]+ fallback=[0-9]+' /tmp/opencl-subgroup.log
+
+      - name: Exercise optional MFAMG and ILU command buffers and portable fallback
+        env:
+          LIS_OPENCL_COMMAND_BUFFER: "1"
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          OMP_NUM_THREADS: "1"
+          LIS_OPENCL_VERBOSE: "1"
+        run: |
+          /tmp/opencl-csr > /tmp/opencl-command.log 2>&1 || { cat /tmp/opencl-command.log; exit 1; }
+          cat /tmp/opencl-command.log
+          grep -E 'PASS: actual MFAMG command-buffer replay|SKIP: command-buffer 1.0 unavailable' /tmp/opencl-command.log
+          grep -E 'PASS: actual ILU command-buffer replay|SKIP: ILU command-buffer 1.0 unavailable' /tmp/opencl-command.log
+          /tmp/opencl-cg --require-resident > /tmp/opencl-ilu-command.log 2>&1 || { cat /tmp/opencl-ilu-command.log; exit 1; }
+          cat /tmp/opencl-ilu-command.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-ilu-command.log)" = 23
+          grep -E 'ILU command buffer records=[0-9]+ replays=[0-9]+ kernels=[0-9]+ fallback=[0-9]+ busy=[0-9]+' /tmp/opencl-ilu-command.log
+
+      - name: Check optional SPIR-V rejection and CalculiX export benchmark
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          printf 'invalid module' >/tmp/bad.lisspv
+          LIS_OPENCL_SPIRV=/tmp/bad.lisspv /tmp/opencl-cg --require-resident > /tmp/il-fallback.log 2>&1 || { cat /tmp/il-fallback.log; exit 1; }
+          cat /tmp/il-fallback.log
+          test "$(grep -c 'resident .* certified' /tmp/il-fallback.log)" = 23
+          grep -q 'SPIR-V unavailable or rejected; building source' /tmp/il-fallback.log
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
+          printf '1 1 4\n1 2 -1\n2 2 3\n2 3 -2\n3 3 5\n' >/tmp/model.sti
+          python3 tools/calculix_matrixstorage_to_mtx.py /tmp/model.sti /tmp/K.mtx
+          python3 tools/benchmark_opencl.py /tmp/opencl-bench /tmp/K.mtx known --repeats 2 --out /tmp/ccx-benchmark
+          python3 test/test_opencl_tools.py
+  cpu-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify unchanged CPU build and native solver cases
+        run: |
+          autoreconf -fi
+          ./configure --disable-opencl --enable-omp --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/lis-cpu
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu
+          if readelf -d /tmp/lis-cpu | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+  mpi-kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MPI and software OpenCL runtime for CI only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin ocl-icd-libopencl1 pocl-opencl-icd
+          ldconfig -p | grep 'libOpenCL.so.1'
+          mpirun --version
+      - name: Build native MPI local CSR path
+        run: |
+          CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-mpi --disable-shared
+          make -C src -j2
+          mpicc -std=c11 -O2 -Iinclude -DHAVE_CONFIG_H test/test_opencl_mpi.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-mpi
+          # Keep a single MPI application context, with explicit per-rank
+          # injection. This avoids dependence on MPMD launcher syntax and
+          # retains the original device/iteration/budget/opt-in assertions.
+          cat > /tmp/opencl-mpi-rank-env <<'EOF'
+          #!/bin/sh
+          set -eu
+          case "${OMPI_COMM_WORLD_RANK:-}" in
+            0) value=$2 ;;
+            1) value=$3 ;;
+            *) echo "Unexpected MPI rank" >&2; exit 2 ;;
+          esac
+          export "$1=$value"
+          printf 'MPI test rank=%s %s=%s\n' "$OMPI_COMM_WORLD_RANK" "$1" "$value" >&2
+          exec /tmp/opencl-mpi "$4"
+          EOF
+          chmod +x /tmp/opencl-mpi-rank-env
+      - name: Compare CPU and actual two-rank OpenCL ghost SpMV
+        run: |
+          LIS_OPENCL=0 mpirun -n 2 /tmp/opencl-mpi
+          export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          mpirun -n 2 /tmp/opencl-mpi > /tmp/opencl-mpi.log 2>&1 || { cat /tmp/opencl-mpi.log; exit 1; }
+          cat /tmp/opencl-mpi.log
+          test "$(grep -c 'local CSR SpMV completed' /tmp/opencl-mpi.log)" = 2
+      - name: Require collective resident CG and Jacobi PCG on both ranks
+        run: |
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --cg
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi --cg > /tmp/opencl-mpi-cg.log 2>&1 || { cat /tmp/opencl-mpi-cg.log; exit 1; }
+          cat /tmp/opencl-mpi-cg.log
+          test "$(grep -c 'MPI resident CG certified' /tmp/opencl-mpi-cg.log)" = 4
+          test "$(grep -Ec 'MPI resident CG certified.*halo=[1-9][0-9]* exports=2 imports=2' /tmp/opencl-mpi-cg.log)" = 4
+      - name: Reject rank-local device failure collectively, without deadlock
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_DEVICE 0 999999 --cg > /tmp/opencl-mpi-fail.log 2>&1 || { cat /tmp/opencl-mpi-fail.log; exit 1; }
+          cat /tmp/opencl-mpi-fail.log
+          test "$(grep -c 'MPI resident CG rejected; collective CPU fallback' /tmp/opencl-mpi-fail.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-fail.log; then exit 1; fi
+      - name: Reject rank-local iteration failure collectively, without deadlock
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --cg > /tmp/opencl-mpi-iter.log 2>&1 || { cat /tmp/opencl-mpi-iter.log; exit 1; }
+          cat /tmp/opencl-mpi-iter.log
+          test "$(grep -c 'MPI resident CG rejected; collective CPU fallback' /tmp/opencl-mpi-iter.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-iter.log; then exit 1; fi
+      - name: Agree minimum trial budget across MPI ranks
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TRIAL_MAXITER 1 0 --cg > /tmp/opencl-mpi-budget.log 2>&1 || { cat /tmp/opencl-mpi-budget.log; exit 1; }
+          cat /tmp/opencl-mpi-budget.log
+          test "$(grep -c 'collective CPU fallback.*GPU budget=1' /tmp/opencl-mpi-budget.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-budget.log; then exit 1; fi
+      - name: Reject mismatched rank opt-in
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_MPI_CG 1 0 --cg > /tmp/opencl-mpi-opt.log 2>&1 || { cat /tmp/opencl-mpi-opt.log; exit 1; }
+          cat /tmp/opencl-mpi-opt.log
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-opt.log; then exit 1; fi
+
+
+      - name: Require MPI nonsymmetric Krylov with blocking and overlapped halos
+        run: |
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --krylov
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          for mode in 0 1; do
+            export LIS_OPENCL_MPI_OVERLAP=$mode
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi --krylov > /tmp/mpi-krylov-$mode.log 2>&1 || { cat /tmp/mpi-krylov-$mode.log; exit 1; }
+            cat /tmp/mpi-krylov-$mode.log
+            for method in BiCGSTAB GMRES FGMRES; do
+              test "$(grep -c "MPI resident $method certified" /tmp/mpi-krylov-$mode.log)" = 4
+            done
+            if test "$mode" = 1; then
+              test "$(grep -Ec 'MPI resident .* certified.*overlap=[1-9][0-9]*' /tmp/mpi-krylov-$mode.log)" = 12
+            fi
+          done
+      - name: Reject rank-local nonsymmetric iteration failure
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_MPI_OVERLAP=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --krylov > /tmp/mpi-krylov-fail.log 2>&1 || { cat /tmp/mpi-krylov-fail.log; exit 1; }
+          cat /tmp/mpi-krylov-fail.log
+          test "$(grep -c 'collective CPU fallback' /tmp/mpi-krylov-fail.log)" = 12
+          if grep -q 'MPI resident .* certified' /tmp/mpi-krylov-fail.log; then exit 1; fi
+
+  spirv-offline:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_spirv
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install optional matched offline toolchain (CI only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-spirv-18 spirv-tools ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Generate and validate SPIR-V 1.0 from the exact current kernel source
+        run: |
+          python3 tools/build_opencl_spirv.py /tmp/lis.lisspv --clang clang-18 --translator llvm-spirv-18
+          python3 test/test_opencl_tools.py
+      - name: Test generated module selection or source fallback
+        run: |
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          LIS_OPENCL_SPIRV=/tmp/lis.lisspv LIS_OPENCL_VERBOSE=1 /tmp/opencl-csr > /tmp/spirv.log 2>&1 || { cat /tmp/spirv.log; exit 1; }
+          cat /tmp/spirv.log
+          grep -E 'trusted offline SPIR-V module selected|SPIR-V unavailable or rejected; building source' /tmp/spirv.log
+ /tmp/sell.log
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 ' /tmp/sell.log)" = 2
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
           /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log
