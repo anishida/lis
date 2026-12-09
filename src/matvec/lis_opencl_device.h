@@ -50,10 +50,15 @@ static int lis_opencl_verbose(void)
     return v && !strcmp(v, "1");
 }
 
-/* Host-staged SpMV is explicitly opt-in and solve-scoped. */
-static inline int lis_opencl_generic_allowed(int scoped,int cpu_only,const char *policy)
+/* Generic host-staged SpMV is not the resident solver. Keep the costly
+ * path explicitly opt-in, and never create a one-shot production context
+ * outside a solve. The software-device CI build retains its old probe. */
+static inline int lis_opencl_generic_allowed(int scoped,int cpu_only,
+    const char *policy,int multi,int software_test)
 {
-    return scoped && !cpu_only && policy && !strcmp(policy,"1");
+    if(cpu_only) return 0;
+    if(software_test) return 1;
+    return scoped && (multi || (policy && !strcmp(policy,"1")));
 }
 
 /* Capability first, then reported compute units only as a tie-breaker.
@@ -148,13 +153,19 @@ static unsigned lis_opencl_languages(const lis_cl_api *cl, cl_device_id device, 
     return mask;
 }
 
-/* Explicit ordinal among compatible devices in ICD enumeration order. */
+/* Explicit ordinal among compatible devices in ICD enumeration order.
+ * No MPI calls or collectives: ranks can set this independently. */
 static int lis_opencl_device_ordinal(long *ordinal)
 {
     const char *v=getenv("LIS_OPENCL_DEVICE");
     char *end;
     *ordinal=-1;
     if(!v || !strcmp(v,"auto")) return 1;
+    if(!strcmp(v,"local-rank")) {
+        v=getenv("OMPI_COMM_WORLD_LOCAL_RANK");
+        if(!v) v=getenv("MPI_LOCALRANKID");
+        if(!v) v=getenv("SLURM_LOCALID");
+    }
     if(!v || *v<'0' || *v>'9') return 0;
     errno=0;
     *ordinal=strtol(v,&end,10);

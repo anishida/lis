@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-serial-fp64-reviewed]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -38,11 +38,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Reject MPI in this serial-only integration stage
-        run: |
-          autoreconf -fi
-          if ./configure --enable-mpi --enable-opencl > /tmp/mpi-opencl.log 2>&1; then cat /tmp/mpi-opencl.log; exit 1; fi
-          grep -F 'OpenCL scalar CSR backend does not support MPI builds' /tmp/mpi-opencl.log
       - name: Regenerate and build without OpenCL SDK
         run: |
           sh configure-opencl.sh --enable-omp --disable-shared
@@ -221,6 +216,105 @@ jobs:
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/lis-cpu
           OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu
           if readelf -d /tmp/lis-cpu | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+  mpi-kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MPI and software OpenCL runtime for CI only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin ocl-icd-libopencl1 pocl-opencl-icd
+          ldconfig -p | grep 'libOpenCL.so.1'
+          mpirun --version
+      - name: Build native MPI local CSR path
+        run: |
+          CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-mpi --disable-shared
+          make -C src -j2
+          mpicc -std=c11 -O2 -Iinclude -DHAVE_CONFIG_H test/test_opencl_mpi.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-mpi
+          # Keep a single MPI application context, with explicit per-rank
+          # injection. This avoids dependence on MPMD launcher syntax and
+          # retains the original device/iteration/budget/opt-in assertions.
+          cat > /tmp/opencl-mpi-rank-env <<'EOF'
+          #!/bin/sh
+          set -eu
+          case "${OMPI_COMM_WORLD_RANK:-}" in
+            0) value=$2 ;;
+            1) value=$3 ;;
+            *) echo "Unexpected MPI rank" >&2; exit 2 ;;
+          esac
+          export "$1=$value"
+          printf 'MPI test rank=%s %s=%s\n' "$OMPI_COMM_WORLD_RANK" "$1" "$value" >&2
+          exec /tmp/opencl-mpi "$4"
+          EOF
+          chmod +x /tmp/opencl-mpi-rank-env
+      - name: Compare CPU and actual two-rank OpenCL ghost SpMV
+        run: |
+          LIS_OPENCL=0 mpirun -n 2 /tmp/opencl-mpi
+          export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          mpirun -n 2 /tmp/opencl-mpi > /tmp/opencl-mpi.log 2>&1 || { cat /tmp/opencl-mpi.log; exit 1; }
+          cat /tmp/opencl-mpi.log
+          test "$(grep -c 'local CSR SpMV completed' /tmp/opencl-mpi.log)" = 2
+      - name: Require collective resident CG and Jacobi PCG on both ranks
+        run: |
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --cg
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi --cg > /tmp/opencl-mpi-cg.log 2>&1 || { cat /tmp/opencl-mpi-cg.log; exit 1; }
+          cat /tmp/opencl-mpi-cg.log
+          test "$(grep -c 'MPI resident CG certified' /tmp/opencl-mpi-cg.log)" = 4
+          test "$(grep -Ec 'MPI resident CG certified.*halo=[1-9][0-9]* exports=2 imports=2' /tmp/opencl-mpi-cg.log)" = 4
+      - name: Reject rank-local device failure collectively, without deadlock
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_DEVICE 0 999999 --cg > /tmp/opencl-mpi-fail.log 2>&1 || { cat /tmp/opencl-mpi-fail.log; exit 1; }
+          cat /tmp/opencl-mpi-fail.log
+          test "$(grep -c 'MPI resident CG rejected; collective CPU fallback' /tmp/opencl-mpi-fail.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-fail.log; then exit 1; fi
+      - name: Reject rank-local iteration failure collectively, without deadlock
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --cg > /tmp/opencl-mpi-iter.log 2>&1 || { cat /tmp/opencl-mpi-iter.log; exit 1; }
+          cat /tmp/opencl-mpi-iter.log
+          test "$(grep -c 'MPI resident CG rejected; collective CPU fallback' /tmp/opencl-mpi-iter.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-iter.log; then exit 1; fi
+      - name: Agree minimum trial budget across MPI ranks
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TRIAL_MAXITER 1 0 --cg > /tmp/opencl-mpi-budget.log 2>&1 || { cat /tmp/opencl-mpi-budget.log; exit 1; }
+          cat /tmp/opencl-mpi-budget.log
+          test "$(grep -c 'collective CPU fallback.*GPU budget=1' /tmp/opencl-mpi-budget.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-budget.log; then exit 1; fi
+      - name: Reject mismatched rank opt-in
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_MPI_CG 1 0 --cg > /tmp/opencl-mpi-opt.log 2>&1 || { cat /tmp/opencl-mpi-opt.log; exit 1; }
+          cat /tmp/opencl-mpi-opt.log
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-opt.log; then exit 1; fi
+
+
+      - name: Require MPI nonsymmetric Krylov with blocking and overlapped halos
+        run: |
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --krylov
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          for mode in 0 1; do
+            export LIS_OPENCL_MPI_OVERLAP=$mode
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi --krylov > /tmp/mpi-krylov-$mode.log 2>&1 || { cat /tmp/mpi-krylov-$mode.log; exit 1; }
+            cat /tmp/mpi-krylov-$mode.log
+            for method in BiCGSTAB GMRES FGMRES; do
+              test "$(grep -c "MPI resident $method certified" /tmp/mpi-krylov-$mode.log)" = 4
+            done
+            if test "$mode" = 1; then
+              test "$(grep -Ec 'MPI resident .* certified.*overlap=[1-9][0-9]*' /tmp/mpi-krylov-$mode.log)" = 12
+            fi
+          done
+      - name: Reject rank-local nonsymmetric iteration failure
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_MPI_OVERLAP=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --krylov > /tmp/mpi-krylov-fail.log 2>&1 || { cat /tmp/mpi-krylov-fail.log; exit 1; }
+          cat /tmp/mpi-krylov-fail.log
+          test "$(grep -c 'collective CPU fallback' /tmp/mpi-krylov-fail.log)" = 12
+          if grep -q 'MPI resident .* certified' /tmp/mpi-krylov-fail.log; then exit 1; fi
+
   spirv-offline:
     if: github.event_name == 'workflow_dispatch' && inputs.build_spirv
     runs-on: ubuntu-24.04

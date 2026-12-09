@@ -4359,11 +4359,6 @@ else case e in #(
 esac
 fi
 
-# Reject an explicit MPI request before LIS can downgrade it to a non-MPI build.
-if test "x$enable_opencl" = xyes && test "x$enable_mpi" = xyes
-then :
-  as_fn_error $? "OpenCL scalar CSR backend does not support MPI builds" "$LINENO" 5
-fi
 
 # Opt-in allocation-failure injection for native C regression tests.
 # Check whether --enable-oom-tests was given.
@@ -6064,7 +6059,7 @@ _ACEOF
 	# flags.
 	ac_save_CFLAGS=$CFLAGS
 	CFLAGS="$CFLAGS $ac_verb"
-	(eval echo $as_me:6067: \"$ac_link\") >&5
+	(eval echo $as_me:6062: \"$ac_link\") >&5
 	ac_c_v_output=`eval $ac_link 5>&1 2>&1 | grep -v 'Driving:'`
 	echo "$ac_c_v_output" >&5
 	CFLAGS=$ac_save_CFLAGS
@@ -6140,7 +6135,7 @@ _ACEOF
 	# flags.
 	ac_save_CFLAGS=$CFLAGS
 	CFLAGS="$CFLAGS $ac_cv_prog_c_v"
-	(eval echo $as_me:6143: \"$ac_link\") >&5
+	(eval echo $as_me:6138: \"$ac_link\") >&5
 	ac_c_v_output=`eval $ac_link 5>&1 2>&1 | grep -v 'Driving:'`
 	echo "$ac_c_v_output" >&5
 	CFLAGS=$ac_save_CFLAGS
@@ -23548,11 +23543,6 @@ fi
 # Configurations for Library Functions
 
 # Experimental OpenCL backend (real double, 32-bit indices).
-# Also reject MPI enabled indirectly by compiler or platform detection.
-if test "x$enable_opencl" = xyes && test "x$enable_mpi" = xyes
-then :
-  as_fn_error $? "OpenCL scalar CSR backend does not support MPI builds" "$LINENO" 5
-fi
 if test "x$enable_opencl" = xyes
 then :
 
@@ -23561,13 +23551,11 @@ then :
 then :
   as_fn_error $? "OpenCL currently requires a real double, 32-bit index build" "$LINENO" 5
 fi
-  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for C11 thread-local storage and atomic flag" >&5
-printf %s "checking for C11 thread-local storage and atomic flag... " >&6; }
+  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for C11 thread-local storage" >&5
+printf %s "checking for C11 thread-local storage... " >&6; }
   cat confdefs.h - <<_ACEOF >conftest.$ac_ext
 /* end confdefs.h.  */
-#include <stdatomic.h>
-    static atomic_flag lis_lock = ATOMIC_FLAG_INIT;
-    static _Thread_local int lis_tls;
+static _Thread_local int lis_tls;
 #ifdef F77_DUMMY_MAIN
 
 #  ifdef __cplusplus
@@ -23579,7 +23567,7 @@ printf %s "checking for C11 thread-local storage and atomic flag... " >&6; }
 int
 main (void)
 {
-lis_tls = 1; atomic_flag_test_and_set(&lis_lock); atomic_flag_clear(&lis_lock); return lis_tls - 1;
+lis_tls = 1; return lis_tls - 1;
   ;
   return 0;
 }
@@ -23591,7 +23579,7 @@ printf "%s\n" "yes" >&6; }
 else case e in #(
   e) { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
 printf "%s\n" "no" >&6; }
-     as_fn_error $? "OpenCL solve scopes require C11 thread-local storage and atomic flag" "$LINENO" 5 ;;
+     as_fn_error $? "OpenCL solve scopes require C11 thread-local storage" "$LINENO" 5 ;;
 esac
 fi
 rm -f core conftest.err conftest.$ac_objext conftest.beam \

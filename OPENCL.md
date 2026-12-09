@@ -1,7 +1,8 @@
 # Experimental native OpenCL GPU support
 
 Base: upstream LIS develop 2.1.27, commit
-3fb08b52937b195887047086acbe1881fc630c8c. This serial, single-device FP64 review stage is experimental, not a qualified release. MPI, multi-device and native FP32/mixed solvers are deferred to later stages.
+3fb08b52937b195887047086acbe1881fc630c8c. This branch is a draft,
+not a qualified release.
 
 ## Build: no OpenCL SDK or numerical libraries
 
@@ -32,7 +33,8 @@ LIS_ENABLE_OPENCL in include/lis_config.h. It is an in-tree build helper.
 For manual or out-of-tree builds, regenerate explicitly and use
 --enable-option-checking=fatal; verify the generated configuration.
 GPU-enabled builds
-currently support serial real FP64 and 32-bit indices. Configuring MPI together with OpenCL is rejected at this stage.
+currently support real FP64 and 32-bit indices. MPI is optional; resident
+CG/PCG, BiCGSTAB, GMRES and FGMRES are also available experimentally for compatible MPI CSR matrices.
 
 ## Software OpenCL validation (PoCL, not GPU qualification)
 
@@ -81,7 +83,10 @@ strict mode.
 
 LIS_OPENCL_DEVICE=auto is the default. Set an integer ordinal (zero-based
 among compatible devices in enumeration order) to select a specific GPU.
-An invalid or unavailable ordinal falls back to CPU. These settings are per process, not per thread.
+LIS_OPENCL_DEVICE=local-rank reads OMPI_COMM_WORLD_LOCAL_RANK,
+MPI_LOCALRANKID, or SLURM_LOCALID. It does not modulo-wrap when ranks
+outnumber compatible devices; an invalid or unavailable ordinal falls
+back to CPU. These settings are per process, not per thread.
 
 ## Native GPU primitives and resource ownership
 
@@ -96,8 +101,10 @@ An invalid or unavailable ordinal falls back to CPU. These settings are per proc
   This costs additional host memory and comparisons; no borrowed mutable
   CSR pointers are retained. The generic path transfers x and y each time.
   Production builds require `LIS_OPENCL_GENERIC_SPMV=1` in addition to
-  `LIS_OPENCL=1`, within an active solve scope. Standalone `lis_matvec` outside a
-  solve uses CPU even with these flags. The resident
+  `LIS_OPENCL=1`, within an active solve scope. An explicit multi-device
+  list also opts into the generic path. Standalone `lis_matvec` outside a
+  solve uses CPU even with these flags; a software-device CI build retains
+  the legacy standalone probe solely for regression testing. The resident
   solver and its CPU certification/fallback do not require this flag.
 - Resident Krylov trials keep working vectors on device, with CPU
   scalar recurrence and independent native CSR residual certification.
@@ -111,7 +118,8 @@ An invalid or unavailable ordinal falls back to CPU. These settings are per proc
 CPU solver. When unset the cap is 256 iterations, bounded by the native
 maxiter. Set a positive decimal integer for another cap, or `0` to allow
 the full native budget. Malformed or overflowing values disable the
-resident trial. The native maxiter and original initial
+resident trial. MPI ranks agree on the minimum effective cap and reject
+invalid settings collectively. The native maxiter and original initial
 guess are unchanged on fallback. This bounds extra iteration count,
 not elapsed time: initialization, device compilation and driver stalls
 can still dominate. The default 256 is a conservative experimental
@@ -335,6 +343,7 @@ Use ordinary LIS options:
 | ILU(k)/ILUT | Native FP64 or row-scaled binary16 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
 | ILUTP | Ordered native FP64 or packed FP32 factors, eligible native scaled FP16 factors, row/column permutations and equilibration on GPU |
 | MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense LU, sparse terminal smoother and eligible Star/Schur on GPU; singular dense fallback on CPU |
+| MPI | Local CSR GPU SpMV and opt-in distributed resident Krylov, host-staged packed halos, global scalar reductions and per-rank device selection |
 
 The resident paths require unsplit square CSR, real FP64, 32-bit indices,
 one rank for the serial path, NRM2 convergence, no scaling, no output/history or stagnation
@@ -572,9 +581,111 @@ Krylov vectors and FP64 scratch buffers are not compressed. This is not a
 claim of 75% reduction in total memory or of faster kernels. Existing LIS
 half-storage policy determines which native inputs are packed.
 
-## Deferred distributed support
+## MPI and multiple devices
 
-The existing MPI and multi-device modules remain in the full reference branch and are not included in this stage.
+```sh
+./configure --enable-mpi --enable-opencl
+make -j
+LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=local-rank \
+    mpirun -n 2 ./test/test_opencl_mpi --cg
+```
+
+The standalone ghost-column test without `--cg` now uses CPU in production
+builds; the software-device CI build still exercises the standalone GPU
+code using PoCL. For experimental host-staged MPI SpMV within a solve,
+set `LIS_OPENCL_GENERIC_SPMV=1` in addition to the normal opt-in.
+
+For two physical GPUs on one node, local rank 0/1 can use compatible
+device 0/1 respectively. This is one GPU per MPI rank. A separate
+non-MPI multi-device CSR path is described below.
+
+### Experimental distributed resident Krylov
+
+```sh
+export LIS_OPENCL=1
+export LIS_OPENCL_MPI_CG=1
+export LIS_OPENCL_DEVICE=local-rank
+export LIS_OPENCL_VERBOSE=1
+mpirun -n 2 ./test/test_opencl_mpi --cg
+```
+
+Use ordinary LIS CG options (`-i cg -p none` or `-i cg -p jacobi`)
+and the resident convergence/scale/output restrictions above. For nonsymmetric
+matrices use `LIS_OPENCL_MPI_BICGSTAB=1` or `LIS_OPENCL_MPI_GMRES=1` with
+BiCGSTAB, GMRES or FGMRES; all use identity or native Jacobi. GMRES/FGMRES
+support restart sizes 1..128 and retain the small Hessenberg solve on CPU.
+Requires a real FP64 unsplit CSR matrix (SPD for CG), 32-bit indices, nonempty local rows
+and nonzero counts, unpadded contiguous native ghost imports, identical
+iteration/tolerance/normalization settings on all ranks and eligible
+devices on every rank. Unsupported cases collectively retain the
+native solver. Distributed ILU/MFAMG, random-shadow BiCGSTAB, custom flexible
+preconditioners and non-CSR remain unsupported. Existing MPI local SpMV
+remains available.
+
+Each rank uploads its local CSR once. X/R/P/Q/Z stay on the device;
+P includes space for imported ghost values. GPU gather packs only native
+export entries, reads them to the host, MPI_Alltoallv exchanges these
+entries using the prepared LIS communication table, and GPU scatter
+updates only imported positions. Counts are cross-checked before the
+first exchange. No GPU-aware MPI, vendor interconnect SDK or extra
+numerical library is required. The default uses blocking all-rank collectives. Set
+`LIS_OPENCL_MPI_OVERLAP=1` to opt in on all ranks to MPI-3 Ialltoallv
+and split CSR: enqueue local-column contribution, flush the device queue,
+wait for MPI and then scatter ghosts and add the remote contribution.
+A pending MPI request is completed even if local kernel submission fails.
+Setup votes on availability and falls back to blocking exchange if the
+optional path cannot be enabled on every rank. The two CSR traversals may
+cost more than they save; actual MPI progress and overlap are unmeasured.
+No sparse neighbor communicator or GPU-direct transport is implemented.
+
+Local GPU dots are combined with MPI_Allreduce. Global NRM2 combines
+local hypot norms via max scaling and a sum of normalized squares.
+Rank-wide status votes precede communication and convergence decisions:
+a missing runtime, invalid device, allocation or OpenCL operation failure
+or exhausted trial triggers collective rejection without committing X.
+MPI transport failures themselves follow the MPI error handler; this is
+not MPI fault tolerance or process-loss recovery. Identical normal solver
+invocation across ranks is required. An OpenCL-enabled MPI CG build
+performs one eligibility vote for each supported Krylov invocation even
+when opt-in is absent.
+
+On candidate convergence, owned X is downloaded and its halo exchanged
+once more for independent CPU CSR residual certification. All ranks
+commit only after the global residual passes. No intermediate full
+vector is read during successful iterations. Verbose diagnostics report
+rank, iteration count, halo exchanges and export/import counts.
+No measured distributed MPI speedup or physical MPI GPU qualification
+is claimed. The separate single-process row-partitioned multi-device
+primitive was exercised on two AMD GPUs in earlier revisions.
+
+The MPI CI job compares ordinary CPU CG/PCG and six nonsymmetric
+Krylov/preconditioner combinations with resident execution on two ranks,
+including blocking and overlapped halo modes, checks actual per-rank certification and halo
+counts, and tests collective fallback for mismatched opt-in, an invalid
+device on one rank, and a CI-only injected failure after the first
+iteration. Timeouts detect hangs. The software runtime is a test-only
+dependency, not a production requirement.
+
+### Single-process multi-device CSR SpMV
+
+Set `LIS_OPENCL=1 LIS_OPENCL_DEVICES=0,1` in a non-MPI build and invoke
+an ordinary LIS solve. This is an explicit opt-in to generic host-staged
+SpMV; standalone matvec remains CPU. Two
+to sixteen distinct compatible device ordinals are accepted. Each GPU
+owns a contiguous balanced row slice with separately cached CSR and
+a replicated full input vector. Kernels are submitted across queues
+before readback; results are staged and copied to the caller only when
+all slices succeed. Unchanged CSR slices are compared with exact snapshots
+and not reuploaded; x is replicated and transferred each time. Invalid
+selection or unavailable devices reject the offload. An empty slice rejects
+only that matrix before modifying the device states or output; a later
+matrix with nonempty slices can retry. This is not a full resident multi-GPU Krylov
+solver: the native host solver controls vector operations, and no
+peer-to-peer communication is assumed. The explicit list takes precedence
+over resident serial Krylov options. The policy test checks balanced
+partitions and malformed lists; the runtime test requires a second
+compatible device for actual two-device execution and otherwise checks
+rejection without modifying output.
 
 ## Optional offline SPIR-V
 
@@ -635,7 +746,8 @@ configure flag. Software-runtime CI requires successful resident solves
 and actual FP16/FP32 format diagnostics in both CSR kernel modes.
 The OpenCL native validation workflow includes CPU-only and no-SDK builds,
 readelf dependency inspection, a software OpenCL runtime (PoCL) for actual
-kernel execution. PoCL packages are CI-only, not production GPU dependencies.
+kernel execution, and two-rank MPI ghost-column and resident Krylov tests. PoCL and MPI
+packages are CI-only for the relevant jobs, not production GPU dependencies.
 LIS_OPENCL_TEST_CPU_DEVICE is an isolated CI build flag, never enabled in
 production. Software execution is not a GPU performance benchmark.
 
@@ -742,7 +854,7 @@ as public headers. This preserves static state ownership and inlining.
 | `lis_opencl_cg_bicgstab.h` | Resident CG/BiCGSTAB and CPU certification |
 | `lis_opencl_gmres.h` | Resident GMRES/FGMRES and CPU certification |
 
-The existing MFAMG and loader headers keep their roles.
+The existing MFAMG, MPI, multi-device and loader headers keep their roles.
 `tools/build_opencl_spirv.py` extracts the same source from its new home.
 This mechanical split does not change kernel text, solver recurrence,
 public ABI, runtime policies or the default-disabled experimental status.
@@ -790,6 +902,6 @@ review fixes and has not yet been run on a physical GPU.
 - Integration with actual CalculiX exports, realistic scale and repeatable
   performance/memory benchmarks, code review and release qualification.
 
-## Reviewed LIS 2.1.27 serial FP64 stage
+## Reviewed LIS 2.1.27 FP64 stage
 
-This stage reuses the already-tested advanced FP64 snapshot and newer CGS2 optimization. It follows the reviewed resident Krylov stage, retaining its serial-only configure restrictions. ILU/ILUT/ILUTP, MFAMG, autotuning, subgroup reductions, fused kernels, command buffers and offline SPIR-V remain together because their current implementations share state, kernels and fallback contracts. The MPI/multi-device code and tests are removed from this stage, not from the full reference branch. This candidate requires fresh CI, generated Automake template synchronization and physical GPU qualification.
+This integration reuses the historical advanced FP64 snapshot (`947ecb8c`) and the newer device-resident CGS2 kernels and tests (`1e779c68`). It intentionally supersedes the earlier scalar/Krylov smoke suite with the existing full native suite. MPI is now supported by the advanced FP64 implementation; the earlier scalar-only MPI restriction no longer applies. Host-staged CSR validates kernel completion and preserves diagnostics on failure. FP32/mixed modules remain in the full reference branch for the next stage. Physical GPU qualification and regenerated distribution files remain release gates.

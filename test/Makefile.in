@@ -179,7 +179,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
-	$(am__EXEEXT_6)
+	$(am__EXEEXT_6) $(am__EXEEXT_7)
 @ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_1 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
 @ENABLE_FORTRAN_TRUE@am__append_2 = etest1f etest4f test1f test4f test7f
 @ENABLE_F90_TRUE@am__append_3 = test2f test6f 
@@ -223,6 +223,7 @@ F77LINK = $(LIBTOOL) $(AM_V_lt) --tag=F77 $(AM_LIBTOOLFLAGS) \
 @ENABLE_OPENCL_TRUE@	bench_opencl_native
 @ENABLE_OPENCL_TRUE@am__append_10 = test_opencl_csr$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT)
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__append_11 = test_opencl_mpi
 subdir = test
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/m4/libtool.m4 \
@@ -253,6 +254,8 @@ am__installdirs = "$(DESTDIR)$(bindir)" "$(DESTDIR)$(testdir)" \
 @ENABLE_OPENCL_TRUE@am__EXEEXT_6 = test_opencl_csr$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	bench_opencl_native$(EXEEXT)
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__EXEEXT_7 =  \
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@	test_opencl_mpi$(EXEEXT)
 PROGRAMS = $(bin_PROGRAMS) $(test_PROGRAMS)
 am__bench_opencl_native_SOURCES_DIST = bench_opencl_native.c
 @ENABLE_OPENCL_TRUE@am_bench_opencl_native_OBJECTS =  \
@@ -556,6 +559,11 @@ am__test_opencl_csr_SOURCES_DIST = test_opencl_csr.c
 @ENABLE_OPENCL_TRUE@	test_opencl_csr-test_opencl_csr.$(OBJEXT)
 test_opencl_csr_OBJECTS = $(am_test_opencl_csr_OBJECTS)
 test_opencl_csr_DEPENDENCIES =
+am__test_opencl_mpi_SOURCES_DIST = test_opencl_mpi.c
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am_test_opencl_mpi_OBJECTS = test_opencl_mpi.$(OBJEXT)
+test_opencl_mpi_OBJECTS = $(am_test_opencl_mpi_OBJECTS)
+test_opencl_mpi_LDADD = $(LDADD)
+test_opencl_mpi_DEPENDENCIES =
 am_testabi_OBJECTS = testabi.$(OBJEXT)
 testabi_OBJECTS = $(am_testabi_OBJECTS)
 testabi_LDADD = $(LDADD)
@@ -1194,8 +1202,8 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/test_krylov_workspace.Po \
 	./$(DEPDIR)/test_opencl_cg.Po \
 	./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po \
-	./$(DEPDIR)/testabi.Po ./$(DEPDIR)/testbicgstablinit.Po \
-	./$(DEPDIR)/testblockgram.Po \
+	./$(DEPDIR)/test_opencl_mpi.Po ./$(DEPDIR)/testabi.Po \
+	./$(DEPDIR)/testbicgstablinit.Po ./$(DEPDIR)/testblockgram.Po \
 	./$(DEPDIR)/testblockorthogonal.Po \
 	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testbreakretry.Po \
 	./$(DEPDIR)/testcapabilities.Po \
@@ -1373,12 +1381,13 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(test_krylov_sparse_SOURCES) $(test_krylov_stress_SOURCES) \
 	$(test_krylov_unified_SOURCES) $(test_krylov_window_SOURCES) \
 	$(test_krylov_workspace_SOURCES) $(test_opencl_cg_SOURCES) \
-	$(test_opencl_csr_SOURCES) $(testabi_SOURCES) \
-	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
-	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
-	$(testbreakretry_SOURCES) $(testcapabilities_SOURCES) \
-	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
-	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
+	$(test_opencl_csr_SOURCES) $(test_opencl_mpi_SOURCES) \
+	$(testabi_SOURCES) $(testbicgstablinit_SOURCES) \
+	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
+	$(testblockrank_SOURCES) $(testbreakretry_SOURCES) \
+	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
+	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
+	$(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(testcsrtransposeoom_SOURCES) $(testdiagonal_SOURCES) \
@@ -1486,7 +1495,8 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(test_krylov_unified_SOURCES) $(test_krylov_window_SOURCES) \
 	$(test_krylov_workspace_SOURCES) \
 	$(am__test_opencl_cg_SOURCES_DIST) \
-	$(am__test_opencl_csr_SOURCES_DIST) $(testabi_SOURCES) \
+	$(am__test_opencl_csr_SOURCES_DIST) \
+	$(am__test_opencl_mpi_SOURCES_DIST) $(testabi_SOURCES) \
 	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
 	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
 	$(testbreakretry_SOURCES) $(testcapabilities_SOURCES) \
@@ -2309,6 +2319,7 @@ testbicgstablinit_LDADD = $(LDADD) -lm
 @ENABLE_OPENCL_TRUE@test_opencl_csr_LDADD = 
 @ENABLE_OPENCL_TRUE@bench_opencl_native_SOURCES = bench_opencl_native.c
 @ENABLE_OPENCL_TRUE@test_opencl_cg_SOURCES = test_opencl_cg.c
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@test_opencl_mpi_SOURCES = test_opencl_mpi.c
 all: all-am
 
 .SUFFIXES:
@@ -2710,6 +2721,10 @@ test_opencl_cg$(EXEEXT): $(test_opencl_cg_OBJECTS) $(test_opencl_cg_DEPENDENCIES
 test_opencl_csr$(EXEEXT): $(test_opencl_csr_OBJECTS) $(test_opencl_csr_DEPENDENCIES) $(EXTRA_test_opencl_csr_DEPENDENCIES) 
 	@rm -f test_opencl_csr$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(test_opencl_csr_OBJECTS) $(test_opencl_csr_LDADD) $(LIBS)
+
+test_opencl_mpi$(EXEEXT): $(test_opencl_mpi_OBJECTS) $(test_opencl_mpi_DEPENDENCIES) $(EXTRA_test_opencl_mpi_DEPENDENCIES) 
+	@rm -f test_opencl_mpi$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_mpi_OBJECTS) $(test_opencl_mpi_LDADD) $(LIBS)
 
 testabi$(EXEEXT): $(testabi_OBJECTS) $(testabi_DEPENDENCIES) $(EXTRA_testabi_DEPENDENCIES) 
 	@rm -f testabi$(EXEEXT)
@@ -3366,6 +3381,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_krylov_workspace.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_cg.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_mpi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testabi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbicgstablinit.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockgram.Po@am__quote@ # am--include-marker
@@ -5047,6 +5063,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/test_krylov_workspace.Po
 	-rm -f ./$(DEPDIR)/test_opencl_cg.Po
 	-rm -f ./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po
+	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
@@ -5287,6 +5304,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/test_krylov_workspace.Po
 	-rm -f ./$(DEPDIR)/test_opencl_cg.Po
 	-rm -f ./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po
+	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po

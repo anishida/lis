@@ -1,5 +1,6 @@
 /* GPU correctness and transfer-reuse regression. Exit 77 = no FP64 GPU. */
 #include "../src/matvec/lis_matvec_opencl.h"
+#include "../src/matvec/lis_opencl_multigpu.h"
 #include <stdio.h>
 #include <math.h>
 
@@ -1981,6 +1982,69 @@ done:
     return ok;
 }
 
+static int test_multi_policy(void)
+{
+    long ord[LIS_OPENCL_MULTI_LIMIT];
+    int n,c,k,lo,hi;
+    if(lis_opencl_multi_parse("0,2,1",ord)!=3 || ord[0]!=0 || ord[1]!=2 || ord[2]!=1 ||
+       lis_opencl_multi_parse("0,0",ord) || lis_opencl_multi_parse("0,",ord) ||
+       lis_opencl_multi_parse("-1,2",ord) || lis_opencl_multi_parse("0",ord)) return 0;
+    for(n=2;n<128;++n) for(c=2;c<=n && c<=16;++c) {
+        lo=0;
+        for(k=0;k<c;++k) {
+            hi=lis_opencl_multi_boundary(n,c,k+1);
+            if(lis_opencl_multi_boundary(n,c,k)!=lo || hi<=lo ||
+               hi-lo<n/c || hi-lo>n/c+1) return 0;
+            lo=hi;
+        }
+        if(lo!=n) return 0;
+    }
+    {
+        const int ptr[]={0,0,0,1,1},idx[]={2};
+        const double val[]={1},x[]={1,2,3,4};
+        double y[]={-99,-99,-99,-99};
+        lis_opencl_multi p={0};
+        if(lis_opencl_multi_spmv(&p,4,1,ptr,idx,val,x,y,"0,1") ||
+           p.disabled || p.device || p.count ||
+           y[0]!=-99 || y[1]!=-99 || y[2]!=-99 || y[3]!=-99) return 0;
+    }
+    return lis_opencl_multi_boundary(INT_MAX,16,16)==INT_MAX;
+}
+
+static int test_multi_runtime(void)
+{
+    const int ptr[]={0,2,4,6,8,10},idx[]={0,4,1,3,2,0,3,1,4,2};
+    const double val[]={4,-1,3,2,2,-1,5,1,6,-3};
+    double x[]={1,2,3,4,5},y[]={-99,-99,-99,-99,-99},ref[5];
+    lis_opencl_multi p={0};
+    lis_cl_api cl={0};
+    int i,j,have_two=0,ok=0;
+    for(i=0;i<5;++i) {
+        ref[i]=0;
+        for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+    }
+    if(lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,999999999") ||
+       !p.disabled) goto done;
+    for(i=0;i<5;++i) if(y[i]!=-99) goto done;
+    lis_opencl_multi_destroy(&p);
+    if(lis_cl_load(&cl)) {
+        have_two=lis_opencl_select_gpu_ordinal(&cl,1).device!=NULL;
+        lis_cl_unload(&cl);
+    }
+    if(!have_two) {
+        puts("SKIP: second compatible device absent; multi-device failure leaves output unchanged");
+        ok=1;goto done;
+    }
+    if(!lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,1") || !matches(y,ref,5)) goto done;
+    if(!lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,1") || !matches(y,ref,5) ||
+       p.device[0].matrix_uploads!=3 || p.device[1].matrix_uploads!=3) goto done;
+    puts("PASS: actual two-device CSR row partition and matrix reuse");
+    ok=1;
+done:
+    lis_opencl_multi_destroy(&p);
+    return ok;
+}
+
 /* Deterministic host-time accounting, including disabled and invalid clocks. */
 static int test_profile_accounting(void)
 {
@@ -2305,12 +2369,16 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(0,NULL));
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
     CHECK(test_command_policy());
-    CHECK(!lis_opencl_generic_allowed(0,0,NULL));
-    CHECK(!lis_opencl_generic_allowed(0,0,"1"));
-    CHECK(!lis_opencl_generic_allowed(1,0,NULL));
-    CHECK(!lis_opencl_generic_allowed(1,0,"invalid"));
-    CHECK(lis_opencl_generic_allowed(1,0,"1"));
-    CHECK(!lis_opencl_generic_allowed(1,1,"1"));
+    CHECK(test_multi_policy());
+    CHECK(!lis_opencl_generic_allowed(0,0,NULL,0,0));
+    CHECK(!lis_opencl_generic_allowed(0,0,"1",1,0));
+    CHECK(!lis_opencl_generic_allowed(1,0,NULL,0,0));
+    CHECK(!lis_opencl_generic_allowed(1,0,"invalid",0,0));
+    CHECK(lis_opencl_generic_allowed(1,0,"1",0,0));
+    CHECK(lis_opencl_generic_allowed(1,0,NULL,1,0));
+    CHECK(!lis_opencl_generic_allowed(1,1,"1",1,0));
+    CHECK(lis_opencl_generic_allowed(0,0,NULL,0,1));
+    CHECK(!lis_opencl_generic_allowed(1,1,"1",1,1));
     puts("PASS: generic SpMV opt-in, scope and CPU-only priority");
     CHECK(lis_opencl_device_better(200,200,16,200,200,1));
     CHECK(!lis_opencl_device_better(200,200,1,200,200,16));
@@ -2423,6 +2491,7 @@ int main(int argc, char **argv)
     CHECK(test_amg_sparse_terminal(&s));
     CHECK(test_amg_star_terminal(&s));
     CHECK(test_amg_command_buffer(&s));
+    CHECK(test_multi_runtime());
     CHECK(test_paired_dot(&s));
     CHECK(test_subgroup_reductions(&s));
     CHECK(test_spmv_group(&s));

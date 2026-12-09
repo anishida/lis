@@ -43,9 +43,6 @@ AC_ARG_ENABLE(longdouble, AS_HELP_STRING([--enable-longdouble],[enable long doub
 AC_ARG_ENABLE(complex, AS_HELP_STRING([--enable-complex],[enable complex scalar support [[default=no]]]))
 AC_ARG_ENABLE(test, AS_HELP_STRING([--enable-test],[enable test programs [[default=yes]]]))
 AC_ARG_ENABLE([opencl], AS_HELP_STRING([--enable-opencl],[enable experimental OpenCL FP64 CSR backend [[default=no]]]), [], [enable_opencl=no])
-# Reject an explicit MPI request before LIS can downgrade it to a non-MPI build.
-AS_IF([test "x$enable_opencl" = xyes && test "x$enable_mpi" = xyes],
-  [AC_MSG_ERROR([OpenCL scalar CSR backend does not support MPI builds])])
 
 # Opt-in allocation-failure injection for native C regression tests.
 AC_ARG_ENABLE([oom-tests],
@@ -1337,21 +1334,16 @@ AC_TYPE_SIZE_T
 # Configurations for Library Functions
 
 # Experimental OpenCL backend (real double, 32-bit indices).
-# Also reject MPI enabled indirectly by compiler or platform detection.
-AS_IF([test "x$enable_opencl" = xyes && test "x$enable_mpi" = xyes],
-  [AC_MSG_ERROR([OpenCL scalar CSR backend does not support MPI builds])])
 AS_IF([test "x$enable_opencl" = xyes], [
   AS_IF([test "x$enable_complex" = xyes ||
          test "x$enable_longdouble" = xyes || test "x$enable_longlong" = xyes],
     [AC_MSG_ERROR([OpenCL currently requires a real double, 32-bit index build])])
-  AC_MSG_CHECKING([for C11 thread-local storage and atomic flag])
-  AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <stdatomic.h>
-    static atomic_flag lis_lock = ATOMIC_FLAG_INIT;
-    static _Thread_local int lis_tls;]],
-    [[lis_tls = 1; atomic_flag_test_and_set(&lis_lock); atomic_flag_clear(&lis_lock); return lis_tls - 1;]])],
+  AC_MSG_CHECKING([for C11 thread-local storage])
+  AC_LINK_IFELSE([AC_LANG_PROGRAM([[static _Thread_local int lis_tls;]],
+    [[lis_tls = 1; return lis_tls - 1;]])],
     [AC_MSG_RESULT([yes])],
     [AC_MSG_RESULT([no])
-     AC_MSG_ERROR([OpenCL solve scopes require C11 thread-local storage and atomic flag])])
+     AC_MSG_ERROR([OpenCL solve scopes require C11 thread-local storage])])
   # No SDK or libOpenCL link required. POSIX dlopen may live in libc or libdl.
   case "$host_os" in
     mingw*|msys*) ;;
