@@ -77,7 +77,7 @@ jobs:
           archives = list(Path('.').glob('lis-*.tar.gz'))
           assert len(archives) == 1, archives
           tracked = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
-          explicit = {'configure-opencl.sh','OPENCL.md','OPENCL_AUDIT_FOLLOWUP.md',
+          explicit = {'config/depcomp','configure-opencl.sh','OPENCL.md','OPENCL_AUDIT_FOLLOWUP.md',
                       'tools/calculix_matrixstorage_to_mtx.py',
                       'tools/benchmark_spmv_policy.py','tools/benchmark_spmv_tune.py'}
           expected = {p for p in tracked if p in explicit or
