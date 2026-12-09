@@ -1,7 +1,7 @@
 name: OpenCL Autotools and source archive
 on:
   push:
-    branches: [opencl-upstream-v2.1.27-dist-reviewed]
+    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in]
   workflow_dispatch:
 permissions:
   contents: read
@@ -110,6 +110,7 @@ jobs:
           cd /tmp/lis-opencl-dist
           export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1
           test/test_opencl_csr
+          test/test_opencl_csr --sell-only
           test/test_opencl_fp32 --require-device
           for precision in fp64 fp32 mixed; do
             LIS_OPENCL_PRECISION=$precision test/test_opencl_fp32_krylov_native --require-resident
