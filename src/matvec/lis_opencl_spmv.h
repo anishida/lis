@@ -106,7 +106,96 @@ static inline int lis_opencl_spmv_vector_init(lis_opencl_state *s,int n)
 
 static inline int lis_opencl_spmv_allows_fusion(const lis_opencl_state *s,int n)
 {
-    return s && s->spmv_policy!=3 && !lis_opencl_spmv_wants_group(s,n);
+    return s && s->spmv_policy!=3 && s->spmv_policy!=4 && !lis_opencl_spmv_wants_group(s,n);
+}
+
+static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
+{
+    lis_sell m={0};
+    size_t nnz=s->sizes[1]/sizeof(int);
+    size_t bytes[4];
+    void *host[4];
+    cl_int err;
+    int i;
+    if(s->sell_attempted) {
+        if(!s->sell_buffers[3]) return 0;
+        if(!s->sell_values_dirty) return 1;
+        lis_sell_refresh_values((int)nnz,s->sell_csr_to_slot,
+                                (const double *)s->shadow[2],s->sell_host_values);
+        if(s->cl.clEnqueueWriteBuffer(s->queue,s->sell_buffers[3],CL_TRUE,0,
+               (size_t)s->sell_slots*sizeof(double),s->sell_host_values,
+               0,NULL,NULL)!=CL_SUCCESS) goto fail;
+        s->sell_values_dirty=0;
+        ++s->sell_refreshes;
+        return 1;
+    }
+    s->sell_attempted=1;
+    if(nnz>INT_MAX || s->sizes[1]%sizeof(int) ||
+       nnz>SIZE_MAX/sizeof(double) || s->sizes[2]!=nnz*sizeof(double)) return 0;
+    if(!lis_sell_pack(&m,n,(int)nnz,(const int *)s->shadow[0],
+                      (const int *)s->shadow[1],(const double *)s->shadow[2],
+                      s->sell_c,s->sell_sigma)) return 0;
+    if(!s->sell_kernel) {
+        s->sell_kernel=lis_opencl_optional_kernel(s,"lis_sell_spmv",&err);
+        if(err!=CL_SUCCESS || !s->sell_kernel) {
+            if(s->sell_kernel) s->cl.clReleaseKernel(s->sell_kernel);
+            s->sell_kernel=NULL; goto fail;
+        }
+        /* Prefer a bounded power-of-two local width so work-groups
+         * align with the power-of-two slice width when supported. */
+        s->sell_local=lis_opencl_local_width(s,s->sell_kernel,128,1);
+    }
+    bytes[0]=((size_t)m.nslices+1)*sizeof(int);
+    bytes[1]=(size_t)n*sizeof(int);
+    bytes[2]=(size_t)m.slots*sizeof(int);
+    bytes[3]=(size_t)m.slots*sizeof(double);
+    host[0]=m.offset; host[1]=m.row; host[2]=m.col; host[3]=m.value;
+    for(i=0;i<4;++i) {
+        s->sell_buffers[i]=s->cl.clCreateBuffer(s->context,
+            CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes[i],host[i],&err);
+        if(err!=CL_SUCCESS || !s->sell_buffers[i]) goto fail;
+    }
+    s->sell_slots=m.slots;
+    /* Transfer host ownership only after all four device buffers succeed. */
+    s->sell_csr_to_slot=m.csr_to_sell; m.csr_to_sell=NULL;
+    s->sell_host_values=m.value; m.value=NULL;
+    s->sell_values_dirty=0;
+    ++s->sell_builds;
+    lis_sell_free(&m);
+    return 1;
+fail:
+    lis_sell_free(&m);
+    lis_opencl_sell_invalidate(s);
+    s->sell_attempted=1;
+    return 0;
+}
+
+/* Return 0 only for preparation failure; -1 after an attempted enqueue. */
+static int lis_opencl_sell_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y,cl_event *completion)
+{
+    cl_int rows=n,c=s->sell_c;
+    size_t global=(size_t)n;
+    int i;
+    cl_kernel k;
+    if(!lis_opencl_sell_prepare(s,n)) return 0;
+    k=s->sell_kernel;
+    if(s->sell_local)
+        global=((global+s->sell_local-1)/s->sell_local)*s->sell_local;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(c),&c)!=CL_SUCCESS) goto fail;
+    for(i=0;i<4;++i)
+        if(s->cl.clSetKernelArg(k,(cl_uint)i+2,sizeof(cl_mem),&s->sell_buffers[i])
+           !=CL_SUCCESS) goto fail;
+    if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS) goto fail;
+    if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,
+           s->sell_local?&s->sell_local:NULL,0,NULL,completion)!=CL_SUCCESS) return -1;
+    ++s->sell_calls;
+    return 1;
+fail:
+    lis_opencl_sell_invalidate(s);
+    s->sell_attempted=1;
+    return 0;
 }
 
 static inline int lis_opencl_spmv_device_event(lis_opencl_state *s, int n,
@@ -124,6 +213,11 @@ static inline int lis_opencl_spmv_device_event(lis_opencl_state *s, int n,
         return 0;
     for (i = 0; i < 3; ++i)
         if (!s->buffers[i] || !s->valid[i]) return 0;
+    if(s->spmv_policy==4){
+        int result=lis_opencl_sell_device(s,n,x,y,completion);
+        if(result)return result>0;
+        ++s->sell_fallbacks;
+    }
     /* In auto mode use a conservative mean-row-length threshold; no speedup is assumed. */
     if(lis_opencl_spmv_wants_group(s,n)) {
         if(lis_opencl_spmv_group_init(s) && (size_t)n<=(size_t)-1/s->spmv_local) {
@@ -230,7 +324,8 @@ static int lis_opencl_csr_spmv_local(lis_opencl_state *s, int n, int np, int nnz
 fail:
     {
         size_t uploads=s->matrix_uploads,scalar=s->spmv_scalar_calls,
-            group=s->spmv_group_calls,vector=s->spmv_vector_calls;
+            group=s->spmv_group_calls,vector=s->spmv_vector_calls,
+            sell=s->sell_calls,builds=s->sell_builds,refresh=s->sell_refreshes,falls=s->sell_fallbacks;
         if(event)s->cl.clReleaseEvent(event);
         s->profile.accepted=0;
         if(lis_opencl_verbose())
@@ -238,6 +333,7 @@ fail:
         lis_opencl_state_destroy(s);
         s->matrix_uploads=uploads;s->spmv_scalar_calls=scalar;
         s->spmv_group_calls=group;s->spmv_vector_calls=vector;s->disabled=1;
+        s->sell_calls=sell;s->sell_builds=builds;s->sell_refreshes=refresh;s->sell_fallbacks=falls;
     }
     return 0;
 }

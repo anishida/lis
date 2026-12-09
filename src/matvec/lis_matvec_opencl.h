@@ -58,6 +58,7 @@ static inline int lis_opencl_trial_budget(int native_max,const char *policy)
 
 #include "lis_opencl_kernels.h"
 #include "lis_opencl_device.h"
+#include "lis_opencl_sell.h"
 #include "lis_opencl_state.h"
 #include "lis_opencl_context.h"
 #include "lis_opencl_spmv.h"

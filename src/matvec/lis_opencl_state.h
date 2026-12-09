@@ -175,7 +175,12 @@ typedef struct {
     cl_command_queue queue;
     cl_program program, optional_program;
     int optional_checked,optional_enqueued;
-    cl_kernel kernel, spmv_group, spmv_vector;
+    cl_kernel kernel, spmv_group, spmv_vector, sell_kernel;
+    cl_mem sell_buffers[4]; /* offsets, row map, columns, values */
+    int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty;
+    int *sell_csr_to_slot;
+    double *sell_host_values;
+    size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local;
     size_t spmv_local,spmv_vector_local,spmv_vector_lanes,spmv_vector_calls;
     int spmv_vector_checked,spmv_vector_rows;
     int tune_cached,tune_cached_fused,tune_cached_mode,tune_cached_n;

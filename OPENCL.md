@@ -136,6 +136,10 @@ Krylov iterations. Resident trials avoid these repeated transfers.
 Do not enable experimental paths as production performance defaults
 without measured, certified CPU/GPU timings.
 
+## Experimental SELL-C-sigma (FP64)
+
+`LIS_OPENCL_SPMV=sell` selects an explicit additional FP64 SpMV representation. The default CSR policy and existing auto tuner are unchanged. `LIS_OPENCL_SELL_C=16|32|64` (default 32) and `LIS_OPENCL_SELL_SIGMA` (default 256, multiple of C in C..4096) control deterministic local row-length sorting. Rows are written in original order; CSR remains authoritative and individual row accumulation order is preserved. The additional packing/mirror estimate is limited to 128 MiB and padding to 50% of nnz. Identical CSR bytes reuse the mirror; changed values scatter through an owned map and update only the SELL value buffer, structural changes repack. Preparation failure uses scalar CSR; failed enqueue rejects the trial. Fused scalar SpMV is disabled for this policy. No cross-solve mirror retention, API/ABI change, automatic SELL selection, FP32 SELL, or physical GPU speedup claim. The first qualification targets serial real FP64/int32; special halo and preconditioner kernels remain CSR. The strict test runs device SpMV/refresh/fallback and certified CG/FGMRES with original-CSR residuals. Use PoCL only for correctness, physical GPUs for timings.
+
 ## SpMV and fused vector tuning
 
 `LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.

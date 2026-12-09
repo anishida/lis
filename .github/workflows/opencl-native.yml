@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -77,6 +77,11 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           /tmp/opencl-csr
+          /tmp/opencl-csr --sell-only
+          LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256 LIS_OPENCL_ADAPTIVE=0 /tmp/opencl-cg --sell --require-resident > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }
+          cat /tmp/sell.log
+          grep -q '^Resident SELL certifications: 2/2$' /tmp/sell.log
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 ' /tmp/sell.log)" = 2
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
           /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log
