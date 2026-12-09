@@ -209,6 +209,20 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
+static void lis_opencl_sell_invalidate(lis_opencl_state *s)
+{
+    int i;
+    for(i=0;i<4;++i) {
+        if(s->sell_buffers[i]) s->cl.clReleaseMemObject(s->sell_buffers[i]);
+        s->sell_buffers[i]=NULL;
+    }
+    free(s->sell_csr_to_slot); s->sell_csr_to_slot=NULL;
+    free(s->sell_host_values); s->sell_host_values=NULL;
+    s->sell_attempted=0;
+    s->sell_values_dirty=0;
+    s->sell_slots=0;
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=1;
@@ -216,6 +230,8 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->queue) finished=s->cl.clFinish(s->queue)==CL_SUCCESS;
     lis_opencl_ilu_destroy(s);
     lis_opencl_amg_destroy(s);
+    lis_opencl_sell_invalidate(s);
+    if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
@@ -404,6 +420,17 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
         else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
         else if(policy && !strcmp(policy,"vector")) s->spmv_policy=3;
+        else if(policy && !strcmp(policy,"sell")) {
+            const char *c=getenv("LIS_OPENCL_SELL_C"),*sigma=getenv("LIS_OPENCL_SELL_SIGMA");
+            char *end;long v;
+            s->spmv_policy=4;s->sell_c=32;s->sell_sigma=256;
+            if(c){errno=0;v=strtol(c,&end,10);
+                if(errno || end==c || *end || (v!=16 && v!=32 && v!=64))return 0;
+                s->sell_c=(int)v;}
+            if(sigma){errno=0;v=strtol(sigma,&end,10);
+                if(errno || end==sigma || *end || v<s->sell_c || v>4096 || v%s->sell_c)return 0;
+                s->sell_sigma=(int)v;}
+        }
         else if(policy && strcmp(policy,"scalar")) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SpMV policy\n");
             return 0;
@@ -593,6 +620,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
     s->sizes[slot] = bytes;
     if(slot==0 || slot==1 || slot==3) s->staged_structure_valid=0;
     if (slot < 3) {
+        lis_opencl_sell_invalidate(s);
         free(s->shadow[slot]);
         s->shadow[slot] = host;
         s->valid[slot] = 0;
@@ -609,7 +637,11 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     size_t bytes = s->sizes[slot];
     if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
         return 1;
-    if(slot==0 || slot==1) s->staged_structure_valid=0;
+    if(slot==0 || slot==1) {
+        s->staged_structure_valid=0;
+        lis_opencl_sell_invalidate(s);
+    }else if(s->sell_buffers[3])s->sell_values_dirty=1;
+    s->valid[slot]=0;
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;
