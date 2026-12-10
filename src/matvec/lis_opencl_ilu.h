@@ -802,7 +802,7 @@ static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem
 #define LIS_NATIVE_FSAI_BYTES (UINT64_C(256)*1024*1024)
 static inline int lis_native_fsai_charge(uint64_t *work,uint64_t count)
 {
-    if(count>LIS_NATIVE_FSAI_WORK-*work)return 0;
+    if(*work>LIS_NATIVE_FSAI_WORK || count>LIS_NATIVE_FSAI_WORK-*work)return 0;
     *work+=count;return 1;
 }
 static inline int lis_opencl_factor_spmv_args(lis_opencl_state *s,cl_kernel k,int n,
@@ -893,19 +893,21 @@ static inline int lis_opencl_fsai_row(int i,const int *p,const int *j,const doub
     return nz;
 }
 
-static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,const double *a,
-    int cap,int *gp,int *gj,double *gv,uint64_t *charged)
+static inline int lis_opencl_fsai_build_budgeted(int n,int nnz,const int *p,const int *j,const double *a,
+    int cap,int *gp,int *gj,double *gv,uint64_t initial_work,uint64_t *charged)
 {
     double *root=NULL;
     int i,k,q,m,nz=0,ok=0;
-    uint64_t work=0;
+    uint64_t work=initial_work;
     if(!charged)return 0;
-    *charged=0;
+    *charged=initial_work;
     if(n<=0 || nnz<n || !p || !j || !a || !gp || !gj || !gv ||
        cap<1 || cap>LIS_NATIVE_FSAI_CAP || n>=INT_MAX/cap ||
        p[0]!=0 || p[n]!=nnz ||
        (uint64_t)n*cap*(sizeof(int)+sizeof(double))>LIS_NATIVE_FSAI_BYTES ||
-       !lis_native_fsai_charge(&work,(uint64_t)nnz*(cap+40)))return 0;
+       /* Charge canonical validation, symmetry lookups (at most 31 bisections
+        * for int32 CSR) and both comparisons and shifts in row selection. */
+       !lis_native_fsai_charge(&work,(uint64_t)nnz*(4*cap+80)))return 0;
     root=malloc((size_t)n*sizeof(double));if(!root)goto done;
     for(i=0;i<n;++i){
         double diag=0.;
@@ -926,7 +928,9 @@ static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,
     for(i=0;i<n;++i){
         m=1;
         for(q=p[i];q<p[i+1] && j[q]<i && m<cap;++q)if(a[q]!=0.)++m;
-        if(!lis_native_fsai_charge(&work,(uint64_t)m*m*(m+44)+8*(uint64_t)m))goto done;
+        /* Include binary search comparisons/indexing, normalized block assembly,
+         * Cholesky, triangular solves and the energy/defect check. */
+        if(!lis_native_fsai_charge(&work,(uint64_t)m*m*(2*m+96)+16*(uint64_t)m))goto done;
     }
     ok=1;
     for(i=0;i<n;++i){
@@ -934,8 +938,9 @@ static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,
         if(!gp[i+1])ok=0;
     }
     if(!ok)goto done;
-    /* Compact in row order after all rows are computed. No extra n*cap
-     * temporary and no arithmetic reordering within a factor row. */
+    /* Compact in row order after all rows are computed. Before row i,
+     * nz<=i*cap because each preceding row contributed at most cap entries;
+     * memmove therefore cannot overwrite any later unconsumed row. */
     gp[0]=0;
     for(i=0;i<n;++i){
         m=gp[i+1];
@@ -947,13 +952,73 @@ done:
     *charged=work;free(root);return ok;
 }
 
+/* Canonical host builder remains strict, including duplicate rejection. */
+static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,const double *a,
+    int cap,int *gp,int *gj,double *gv,uint64_t *charged)
+{
+    return lis_opencl_fsai_build_budgeted(n,nnz,p,j,a,cap,gp,gj,gv,0,charged);
+}
+
+/* In-place heap sift on a PRIVATE pair of arrays. The root bound prevents
+ * signed overflow in 2*root+1 even for very long int32 CSR rows. */
+static inline void lis_opencl_fsai_sift(int *j,double *a,int root,int count)
+{
+    while(root<count/2) {
+        int child=2*root+1,k;
+        double v;
+        if(child+1<count && j[child]<j[child+1])++child;
+        if(j[root]>=j[child])break;
+        k=j[root];j[root]=j[child];j[child]=k;
+        v=a[root];a[root]=a[child];a[child]=v;
+        root=child;
+    }
+}
+
+static inline void lis_opencl_fsai_sort_row(int *j,double *a,int count)
+{
+    int i,k;double v;
+    for(i=count/2;i>0;--i)lis_opencl_fsai_sift(j,a,i-1,count);
+    for(i=count-1;i>0;--i) {
+        k=j[0];j[0]=j[i];j[i]=k;
+        v=a[0];a[0]=a[i];a[i]=v;
+        lis_opencl_fsai_sift(j,a,0,i);
+    }
+}
+
+/* Inspect before allocation. Reserve the validation/copy charge, then a
+ * conservative per-row heapsort charge, all from the existing work cap.
+ * Sorted rows use the original arrays; no copy or sort is required. */
+static inline int lis_opencl_fsai_input(int n,int nnz,const int *p,const int *j,
+    const double *a,int *unsorted,uint64_t *work)
+{
+    int i,q;
+    if(!p || !j || !a || n<=0 || nnz<n || p[0]!=0 || p[n]!=nnz ||
+       !lis_native_fsai_charge(work,8*(uint64_t)nnz+4*(uint64_t)n))return 0;
+    *unsorted=0;
+    for(i=0;i<n;++i) {
+        int disorder=0,len,bits=0;
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)return 0;
+        for(q=p[i];q<p[i+1];++q) {
+            if(j[q]<0 || j[q]>=n || !isfinite(a[q]))return 0;
+            if(q>p[i] && j[q]<=j[q-1])disorder=1;
+        }
+        if(!disorder)continue;
+        *unsorted=1;
+        len=p[i+1]-p[i];
+        for(q=len;q>1;q/=2)++bits;
+        if(!lis_native_fsai_charge(work,(uint64_t)len*(32*(uint64_t)(bits+1)+16)))return 0;
+    }
+    return 1;
+}
+
 static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     const int *p,const int *j,const double *a,int cap)
 {
-    int *gp=NULL,*gj=NULL,*tp=NULL,*tj=NULL,*next=NULL,i,k,q,nz,ok=0;
-    double *gv=NULL,*tv=NULL;
+    int *gp=NULL,*gj=NULL,*tp=NULL,*tj=NULL,*next=NULL,*sj=NULL,i,k,q,nz,ok=0,unsorted=0;
+    double *gv=NULL,*tv=NULL,*sa=NULL;
     size_t rows,capacity,bytes;
     uint64_t charged=0,estimate;
+    const char *reason="invalid input or sorting work budget";
     cl_int err;
     if(!s || s->disabled || s->fsai.ready || s->ilu.ready || s->amg.ready ||
        n<=0 || nnz<n || cap<1 || cap>LIS_NATIVE_FSAI_CAP || n>=INT_MAX/cap)return 0;
@@ -962,10 +1027,30 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
      * unrelated solver/runtime allocations. Bound before any allocation. */
     estimate=4*(uint64_t)capacity*(sizeof(int)+sizeof(double))+4*(uint64_t)rows+4*(uint64_t)bytes;
     if(estimate>LIS_NATIVE_FSAI_BYTES)return 0;
-    if(!p || !j || !a || !lis_opencl_state_init(s))return 0;
+    if(!lis_opencl_fsai_input(n,nnz,p,j,a,&unsorted,&charged))goto done;
+    if(unsorted) {
+        /* Include private index/value copies in the same 256 MiB budget.
+         * The authoritative CSR, including its summation order, is untouched. */
+        reason="private CSR copy memory budget";
+        if((uint64_t)nnz*(sizeof(int)+sizeof(double))>LIS_NATIVE_FSAI_BYTES-estimate)goto done;
+        reason="private CSR copy allocation";
+        sj=malloc((size_t)nnz*sizeof(int));sa=malloc((size_t)nnz*sizeof(double));
+        if(!sj || !sa)goto done;
+        memcpy(sj,j,(size_t)nnz*sizeof(int));memcpy(sa,a,(size_t)nnz*sizeof(double));
+        for(i=0;i<n;++i) {
+            for(q=p[i]+1;q<p[i+1];++q)if(sj[q]<=sj[q-1])break;
+            if(q<p[i+1])lis_opencl_fsai_sort_row(sj+p[i],sa+p[i],p[i+1]-p[i]);
+        }
+        j=sj;a=sa;
+    }
+    reason="host factor allocation";
     gp=malloc(rows);gj=malloc(capacity*sizeof(int));gv=malloc(capacity*sizeof(double));
     if(!gp || !gj || !gv)goto done;
-    if(!lis_opencl_fsai_build(n,nnz,p,j,a,cap,gp,gj,gv,&charged))goto done;
+    reason="duplicate columns, symmetry, local SPD, numerical or work-budget check";
+    if(!lis_opencl_fsai_build_budgeted(n,nnz,p,j,a,cap,gp,gj,gv,charged,&charged))goto done;
+    reason="device initialization";
+    if(!lis_opencl_state_init(s))goto done;
+    reason="transpose or device allocation";
     nz=gp[n];tp=calloc((size_t)n+1,sizeof(int));tj=malloc((size_t)nz*sizeof(int));
     tv=malloc((size_t)nz*sizeof(double));next=malloc(rows);
     if(!tp || !tj || !tv || !next)goto done;
@@ -987,11 +1072,14 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     s->fsai.tmp=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
     if(!s->fsai.tmp || err!=CL_SUCCESS)goto done;
     s->fsai.n=n;s->fsai.cap=cap;s->fsai.nnz=nz;s->fsai.ready=1;ok=1;
-    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu\n",
-        cap,nz,(unsigned long long)charged);
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu sorted_copy=%d\n",
+        cap,nz,(unsigned long long)charged,unsorted);
 done:
-    free(gp);free(gj);free(gv);free(tp);free(tj);free(tv);free(next);
-    if(!ok)lis_opencl_fsai_destroy(s);
+    free(sj);free(sa);free(gp);free(gj);free(gv);free(tp);free(tj);free(tv);free(next);
+    if(!ok) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI rejection: %s\n",reason);
+        lis_opencl_fsai_destroy(s);
+    }
     return ok;
 }
 

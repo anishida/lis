@@ -2609,6 +2609,12 @@ static int test_fsai_factor(lis_opencl_state *s)
         }
     }
     p[N]=NNZ;
+    { /* Charge must reject an over-budget CSR before reading its entries. */
+      int huge[]={0,INT_MAX/2};
+      if(lis_opencl_fsai_build(1,huge[1],huge,j,a,1,gp,gj,gv,&work))goto done;
+      work=LIS_NATIVE_FSAI_WORK;
+      if(lis_native_fsai_charge(&work,1) || work!=LIS_NATIVE_FSAI_WORK)goto done;
+    }
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
     if(!db || err!=CL_SUCCESS)goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
@@ -2643,18 +2649,48 @@ static int test_fsai_factor(lis_opencl_state *s)
         printf("FSAI cap=%d normalization product and alias PASS\n",cap);
         lis_opencl_fsai_destroy(s);
     }
-    /* Canonical CSR is required; reject repeated or unsorted columns. */
+    /* Reversed CSR rows must yield the same factor application without
+     * modifying the source arrays; duplicates still fail after sorting. */
+    {
+        int uj[NNZ],before_j[NNZ];
+        double ua[NNZ],before_a[NNZ],sorted_result[N];
+        for(i=0;i<N;++i)for(k=0;k<N;++k) {
+            uj[i*N+k]=j[i*N+N-1-k];ua[i*N+k]=a[i*N+N-1-k];
+        }
+        memcpy(before_j,uj,sizeof(uj));memcpy(before_a,ua,sizeof(ua));
+        if(!lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) ||
+           s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+           !lis_opencl_fsai_apply(s,N,db,dx) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(sorted_result),sorted_result,0,NULL,NULL)!=CL_SUCCESS)goto done;
+        lis_opencl_fsai_destroy(s);
+        if(!lis_opencl_fsai_setup(s,N,NNZ,p,uj,ua,3) ||
+           s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+           !lis_opencl_fsai_apply(s,N,db,dx) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,sorted_result,N) || memcmp(uj,before_j,sizeof(uj)) ||
+           memcmp(ua,before_a,sizeof(ua)))goto done;
+        lis_opencl_fsai_destroy(s);
+        uj[0]=uj[2];
+        if(lis_opencl_fsai_setup(s,N,NNZ,p,uj,ua,3) || s->fsai.ready)goto done;
+        puts("PASS: FSAI private CSR sorting, unchanged input and duplicate rejection");
+    }
     j[1]=j[0];
     if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
     j[1]=1;
-    j[0]=1;j[1]=0;
-    if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
-    j[0]=0;j[1]=1;
     a[1]+=.125;
     if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
     a[N]=a[1]=10.;
     if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,N) || s->fsai.ready)goto done;
-    puts("FSAI asymmetric and local non-SPD rejection PASS");
+    a[1]=a[N]=.1;
+    test_real_create_buffer=s->cl.clCreateBuffer;
+    test_buffer_calls=0;test_buffer_fail_at=2;
+    s->cl.clCreateBuffer=test_fail_create_buffer;
+    k=lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3);
+    s->cl.clCreateBuffer=test_real_create_buffer;
+    if(k || test_buffer_calls<2 || s->fsai.ready || s->fsai.kernel || s->fsai.tmp)goto done;
+    for(i=0;i<2;++i)for(k=0;k<3;++k)if(s->fsai.csr[i][k])goto done;
+    if(!lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3))goto done;
+    puts("FSAI asymmetric, local non-SPD, work budget and allocation retry PASS");
     ok=1;
 done:
     lis_opencl_fsai_destroy(s);
