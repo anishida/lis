@@ -518,6 +518,21 @@ done:
  * CPU handles the small Hessenberg least-squares problem and control.
  * Limit restart to keep an experimental trial's allocations bounded.
  */
+/* Conservative device payload bound for recycling: CSR, both Krylov bases,
+ * old and new recycle bases simultaneously, domain companions and scratch.
+ * This is not a bound on total driver/context memory. */
+static inline int lis_opencl_recycle_workspace_ok(int n,int nnz,int restart,int k)
+{
+    uint64_t vectors,bytes;
+    if(n<=0 || nnz<=0 || restart<=0 || restart>LIS_OPENCL_GMRES_LIMIT ||
+       k<0 || k>=restart || k>=n)return 0;
+    if(!k)return 1;
+    vectors=2*(uint64_t)restart+7*(uint64_t)k+32;
+    bytes=((uint64_t)n+1)*sizeof(cl_int)+(uint64_t)nnz*(sizeof(cl_int)+sizeof(cl_double))+
+          vectors*(uint64_t)n*sizeof(cl_double);
+    return bytes<=UINT64_C(1024)*1024*1024;
+}
+
 static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int n,int nnz,
     const int *ptr,const int *idx,const double *val,const double *b,
     const double *r0,const double *diagonal,double *x,double bnrm,double tol,
@@ -580,6 +595,10 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     if(capacity>n-(recycle_target?0:recycle_count)) capacity=n-(recycle_target?0:recycle_count);
     m=capacity;
     bld=recycle_target>recycle_count?recycle_target:recycle_count;
+    if(bld && !lis_opencl_recycle_workspace_ok(n,nnz,restart,bld)) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: recycle workspace budget exceeded\n");
+        return 0;
+    }
     if(bld) reuse_norm=0;
     ld=(size_t)capacity+1;
     bytes=(size_t)n*sizeof(cl_double);
@@ -767,7 +786,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
                     for(i=0;i<recycle_count;++i) {
                         s->cl.clReleaseMemObject(rc[i]);s->cl.clReleaseMemObject(rzu[i]);
                         rc[i]=rzu[i]=NULL;
-                        if(rw[i]) s->cl.clReleaseMemObject(rw[i]);rw[i]=NULL;
+                        if(rw[i]) s->cl.clReleaseMemObject(rw[i]);
+                        rw[i]=NULL;
                     }
                     recycle_count=selected;++updates;
                     for(i=0;i<selected;++i) {
@@ -780,7 +800,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
                         if(newc[i]) s->cl.clReleaseMemObject(newc[i]);
                         if(newzu[i]) s->cl.clReleaseMemObject(newzu[i]);
                         newc[i]=newzu[i]=NULL;
-                        if(neww[i]) s->cl.clReleaseMemObject(neww[i]);neww[i]=NULL;
+                        if(neww[i]) s->cl.clReleaseMemObject(neww[i]);
+                        neww[i]=NULL;
                     }
                 }
             } else ++rejects;
