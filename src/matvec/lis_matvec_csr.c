@@ -654,6 +654,10 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     state=&lis_opencl_current_scope->state;
     if(state->disabled) return 0;
     state->cache_allowed=1;
+    if(!lis_opencl_recycle_workspace_ok(A->n,A->nnz,solver->options[LIS_OPTIONS_RESTART],target)) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: GCRO-DR recycle workspace budget exceeded; using CPU\n");
+        return 0;
+    }
     snap.capacity=target;snap.zu=zc;snap.c=cc;snap.u=uc;
     accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
         solver->b->value,r->value,diagonal,solver->x->value,bnrm,solver->tol,budget,
@@ -720,6 +724,10 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
     state=&lis_opencl_current_scope->state;
     if(state->disabled) return 0;
     state->cache_allowed=1;
+    if(!lis_opencl_recycle_workspace_ok(A->n,A->nnz,solver->options[LIS_OPTIONS_RESTART],target)) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FGCRO-DR recycle workspace budget exceeded; using CPU\n");
+        return 0;
+    }
     snap.capacity=target;snap.w=w;snap.zu=z;snap.c=c;snap.seedw=seedw;
     accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
         solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,solver->tol,budget,
