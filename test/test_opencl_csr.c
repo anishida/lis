@@ -2424,12 +2424,25 @@ done:
     lis_opencl_state_destroy(&s);return ok;
 }
 
+/* Inject a single allocation failure while keeping the real context alive. */
+static clCreateBuffer_t *test_real_create_buffer;
+static int test_buffer_calls,test_buffer_fail_at;
+static cl_mem CL_API_CALL test_fail_create_buffer(cl_context context,cl_mem_flags flags,
+    size_t bytes,void *host,cl_int *err)
+{
+    if(++test_buffer_calls==test_buffer_fail_at) {
+        if(err)*err=CL_MEM_OBJECT_ALLOCATION_FAILURE;
+        return NULL;
+    }
+    return test_real_create_buffer(context,flags,bytes,host,err);
+}
+
 static int test_tns_polynomial(lis_opencl_state *s)
 {
     enum { N=5 };
     int lc[N],uc[N],li0[N][N],ui0[N][N],*li[N],*ui[N],i,j,k,degree,upper,step,ok=0;
     double lv0[N][N],uv0[N][N],*lv[N],*uv[N],d[N],rhs[N],ref[N],old[N],next[N],got[N];
-    cl_mem db=NULL,dx=NULL;cl_int err;
+    cl_mem db=NULL,dx=NULL;cl_int err;int rejected;
     for(i=0;i<N;++i){
         lc[i]=i;uc[i]=N-i-1;li[i]=li0[i];ui[i]=ui0[i];lv[i]=lv0[i];uv[i]=uv0[i];
         d[i]=.25+.04*i;rhs[i]=1.+.2*i;
@@ -2456,7 +2469,17 @@ static int test_tns_polynomial(lis_opencl_state *s)
             memcpy(ref,old,sizeof(ref));
         }
         if(!lis_opencl_ilu_setup(s,N,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL) ||
-           lis_opencl_tns_prepare(s,17) || !lis_opencl_tns_prepare(s,degree))goto done;
+           lis_opencl_tns_prepare(s,17))goto done;
+        if(degree==0) {
+            test_real_create_buffer=s->cl.clCreateBuffer;
+            test_buffer_calls=0;test_buffer_fail_at=2;
+            s->cl.clCreateBuffer=test_fail_create_buffer;
+            rejected=!lis_opencl_tns_prepare(s,degree);
+            s->cl.clCreateBuffer=test_real_create_buffer;
+            if(!rejected || test_buffer_calls!=2 || !s->ilu.ready || s->ilu.tns_enabled ||
+               s->ilu.tns_kernel || s->ilu.tns_tmp[0] || s->ilu.tns_tmp[1] || s->ilu.tns_tmp[2])goto done;
+        }
+        if(!lis_opencl_tns_prepare(s,degree) || lis_opencl_tns_prepare(s,degree))goto done;
         for(k=0;k<2;++k){
             cl_mem out=k?db:dx;
             if(s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||

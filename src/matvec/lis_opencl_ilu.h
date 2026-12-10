@@ -527,14 +527,23 @@ static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)
        !lis_opencl_size_mul((uintmax_t)p->n,sizeof(double),&bytes) ||
        bytes>SIZE_MAX/3 || 3*(uint64_t)bytes>UINT64_C(128)*1024*1024)return 0;
     p->tns_kernel=lis_opencl_optional_kernel(s,"lis_tns_step",&err);
-    if(!p->tns_kernel || err!=CL_SUCCESS)return 0;
+    if(!p->tns_kernel || err!=CL_SUCCESS)goto fail;
     for(i=0;i<3;++i) {
         p->tns_tmp[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
-        if(!p->tns_tmp[i] || err!=CL_SUCCESS)return 0;
+        if(!p->tns_tmp[i] || err!=CL_SUCCESS)goto fail;
     }
     p->tns_enabled=1;p->tns_degree=degree;
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native TNS selected degree=%d\n",degree);
     return 1;
+fail:
+    /* Preserve the exact ILU factors, discard only the partial TNS setup. */
+    for(i=0;i<3;++i) {
+        if(p->tns_tmp[i])s->cl.clReleaseMemObject(p->tns_tmp[i]);
+        p->tns_tmp[i]=NULL;
+    }
+    if(p->tns_kernel)s->cl.clReleaseKernel(p->tns_kernel);
+    p->tns_kernel=NULL;
+    return 0;
 }
 
 static inline cl_mem lis_opencl_tns_factor(lis_opencl_state *s,int n,int upper,
