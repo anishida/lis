@@ -71,6 +71,14 @@
 #endif
 #include "lislib.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_OPENCL_GCRODR_ENABLED
+extern void lis_opencl_gcrodr_prepare(LIS_SOLVER);
+extern int lis_opencl_try_gcrodr(LIS_SOLVER,LIS_VECTOR,int,double);
+#endif
+
 #define GCRODR_NWORK 4
 #define GCRODR_TINY ((LIS_REAL)1.0e-14)
 #define GCRODR_REORTH_TINY ((LIS_REAL)1.0e-12)
@@ -351,6 +359,104 @@ static LIS_INT lis_gcrodr_extract_eigs(LIS_INT n, LIS_SCALAR *tqr,
     lis_gcrodr_sort_eigs(eig,m);
     return LIS_SUCCESS;
 }
+
+/* Private OpenCL harmonic Ritz selector, using the existing bounded
+ * real Schur and inverse-iteration implementation. Q is an orthonormal
+ * image basis, A*W=Q*G and F=Q^T*W. Solve
+ * (G^T G) y = theta (G^T F) y, selecting small |theta| via
+ * eigenvalues of T=(G^T G)^-1 G^T F. Return real coefficient columns,
+ * keeping conjugate pairs together. No large device vector is read.
+ * Return zero on a rejected pencil; no coefficient is published then.
+ */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+int lis_opencl_harmonic_select(int p,int q,const double *G,const double *F,
+                              int wanted,double *coef)
+{
+    LIS_SCALAR *ap=NULL,*bp=NULL,*t=NULL,*tqr=NULL,*qw=NULL,*rw=NULL;
+    LIS_REAL *vr=NULL,*vi=NULL,qrerr;
+    LIS_GCRODR_EIG *eig=NULL;
+    double *out=NULL,gs=0,fs=0,tn=0,mag,res,vnorm,rr,ri,a,b;
+    LIS_INT neig=0,qriter=0;
+    int i,j,k,e,cols=0,pair,nout=0;
+    size_t square;
+    if(p<1 || p>128 || q!=p+1 || wanted<1 || wanted>p || !G || !F || !coef)
+        return 0;
+    for(i=0;i<p*q;++i) {
+        if(!isfinite(G[i]) || !isfinite(F[i])) return 0;
+        if(fabs(G[i])>gs) gs=fabs(G[i]);
+        if(fabs(F[i])>fs) fs=fabs(F[i]);
+    }
+    if(gs==0 || fs==0) return 0;
+    square=(size_t)p*p;
+    ap=lis_malloc(square*sizeof(*ap),"opencl harmonic ap");
+    bp=lis_malloc(square*sizeof(*bp),"opencl harmonic bp");
+    t=lis_malloc(square*sizeof(*t),"opencl harmonic T");
+    tqr=lis_malloc(square*sizeof(*tqr),"opencl harmonic Schur");
+    qw=lis_malloc(square*sizeof(*qw),"opencl harmonic Q");
+    rw=lis_malloc(square*sizeof(*rw),"opencl harmonic R");
+    vr=lis_malloc((size_t)p*sizeof(*vr),"opencl harmonic real");
+    vi=lis_malloc((size_t)p*sizeof(*vi),"opencl harmonic imag");
+    eig=lis_malloc((size_t)p*sizeof(*eig),"opencl harmonic eigenvalues");
+    out=lis_malloc((size_t)p*wanted*sizeof(*out),"opencl harmonic coefficients");
+    if(!ap || !bp || !t || !tqr || !qw || !rw || !vr || !vi || !eig || !out) goto done;
+    for(j=0;j<p;++j) for(i=0;i<p;++i) {
+        a=b=0;
+        for(k=0;k<q;++k) {
+            a+=(G[k+i*q]/gs)*(G[k+j*q]/gs);
+            b+=(G[k+i*q]/gs)*(F[k+j*q]/fs);
+        }
+        ap[i+j*p]=a;bp[i+j*p]=b;
+    }
+    if(lis_array_ge(p,ap)) goto done;
+    for(j=0;j<p;++j) for(i=0;i<p;++i) {
+        a=0;
+        for(k=0;k<p;++k) a+=ap[i+k*p]*bp[k+j*p];
+        if(!isfinite(a)) goto done;
+        t[i+j*p]=a;
+        tn=hypot(tn,a);
+    }
+    if(!isfinite(tn) || tn==0) goto done;
+    /* Remove common scale before Schur and inverse iteration. */
+    for(i=0;i<p*p;++i) tqr[i]=t[i]/=tn;
+    if(lis_array_hqr_limit(p,tqr,qw,rw,1024,&qriter,&qrerr) ||
+       lis_gcrodr_extract_eigs(p,tqr,eig,&neig)) goto done;
+    for(e=0;e<neig && cols<wanted;++e) {
+        pair=eig[e].pair;
+        if(pair && cols+2>wanted) continue;
+        mag=hypot(eig[e].lr,eig[e].li);
+        if(!isfinite(mag) || mag<=1e-14 ||
+           lis_gcrodr_inverse_eigenvector(p,t,eig[e].lr,eig[e].li,vr,vi)) continue;
+        /* Reject spurious eigenvectors using the original projected T. */
+        res=vnorm=0;
+        for(i=0;i<p;++i) {
+            rr=-eig[e].lr*vr[i]+eig[e].li*vi[i];
+            ri=-eig[e].lr*vi[i]-eig[e].li*vr[i];
+            for(j=0;j<p;++j) {rr+=t[i+j*p]*vr[j];ri+=t[i+j*p]*vi[j];}
+            res=hypot(res,hypot(rr,ri));
+            vnorm=hypot(vnorm,hypot(vr[i],vi[i]));
+        }
+        if(!isfinite(res) || !isfinite(vnorm) || vnorm<=0 ||
+           res>1e-6*(1+mag)*vnorm) continue;
+        /* Rank/orthogonality of the large candidate is checked after
+         * reconstruction on the device, before replacing the old basis. */
+        for(i=0;i<p;++i) out[i+cols*p]=vr[i];
+        ++cols;
+        if(pair) {
+            for(i=0;i<p;++i) out[i+cols*p]=vi[i];
+            ++cols;
+        }
+    }
+    if(cols) {
+        memcpy(coef,out,(size_t)cols*p*sizeof(*coef));
+        nout=cols;
+    }
+done:
+    lis_free(ap);lis_free(bp);lis_free(t);lis_free(tqr);lis_free(qw);lis_free(rw);
+    lis_free(vr);lis_free(vi);lis_free(eig);lis_free(out);
+    return nout;
+}
+#endif
 
 #endif /* !_COMPLEX */
 
@@ -1374,6 +1480,9 @@ LIS_INT lis_gcrodr(LIS_SOLVER solver)
 
     err = lis_gcrodr_ensure_recycle(solver,kmax);
     if( err ) goto fail;
+#ifdef LIS_OPENCL_GCRODR_ENABLED
+    lis_opencl_gcrodr_prepare(solver);
+#endif
 
     /*
      * Assess cross-solve reuse before v[0] is occupied by the new residual.
@@ -1393,6 +1502,11 @@ LIS_INT lis_gcrodr(LIS_SOLVER solver)
         goto done;
     }
     tol = solver->tol;
+#ifdef LIS_OPENCL_GCRODR_ENABLED
+    if(lis_opencl_try_gcrodr(solver,v[0],kmax,bnrm)) {
+        err=LIS_SUCCESS;goto done;
+    }
+#endif
     if(solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
         isfinite(bnrm) && bnrm>0.0)
         nrm2 = 1.0;

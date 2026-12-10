@@ -5464,6 +5464,77 @@ cleanup:
 }
 
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_OPENCL_FGCRODR_ENABLED
+extern void lis_opencl_gcrodr_prepare(LIS_SOLVER);
+extern int lis_opencl_try_fgcrodr(LIS_SOLVER,LIS_VECTOR,int,int,
+    const double *const *,const double *const *,double **,double **,double **,int *,int *,int *);
+
+/* Allocate a detached candidate. No persistent state or x is modified
+ * unless the device solve and the complete W/Z/C snapshot certify. */
+static int lis_fgcrodr_opencl_trial(LIS_SOLVER solver,LIS_VECTOR r)
+{
+    LIS_FGCRODR_STATE state=solver->fgcrodr_state;
+    enum { LIMIT=128 };
+    LIS_VECTOR *w=NULL,*z=NULL,*c=NULL;
+    double *wv[LIMIT],*zv[LIMIT],*cv[LIMIT];
+    const double *seed[LIMIT],*seedw[LIMIT];
+    int i,k,old,count=0,updates=0,rejects=0,ok=0;
+    const char *enabled=getenv("LIS_OPENCL_RECYCLE"),*opencl=getenv("LIS_OPENCL");
+    LIS_REAL quality=state->quality,qmin=state->quality_min;
+    LIS_INT action=state->last_action,cross=state->cross_action;
+    if(!enabled || strcmp(enabled,"1") || !opencl || strcmp(opencl,"1") ||
+       !state->intra_recycle || !state->update || state->intra_trace || state->projected_relative ||
+       solver->options[LIS_OPTIONS_RESTART]>LIMIT ||
+       (solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_NONE &&
+        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_JACOBI)) return 0;
+    k=(int)_min(state->target_dim,solver->options[LIS_OPTIONS_RESTART]-1);
+    old=state->valid?state->dim:0;
+    if(k<=0 || k>=solver->A->n || old<0 || old>k) return 0;
+    for(i=0;i<old;++i) {
+        if(!state->w[i] || !state->z[i]) return 0;
+        seed[i]=state->z[i]->value;seedw[i]=state->w[i]->value;
+    }
+    w=calloc((size_t)k,sizeof(*w));z=calloc((size_t)k,sizeof(*z));c=calloc((size_t)k,sizeof(*c));
+    if(!w || !z || !c) goto done;
+    for(i=0;i<k;++i) {
+        if(lis_vector_duplicate(solver->A,&w[i]) ||
+           lis_vector_duplicate(solver->A,&z[i]) ||
+           lis_vector_duplicate(solver->A,&c[i])) goto done;
+        wv[i]=w[i]->value;zv[i]=z[i]->value;cv[i]=c[i]->value;
+    }
+    if(!lis_opencl_try_fgcrodr(solver,r,k,old,seed,seedw,wv,zv,cv,&count,&updates,&rejects)) goto done;
+    lis_fgcrodr_vectors_destroy(state);
+    state->w=w;state->z=z;state->c=c;w=z=c=NULL;
+    state->alloc=k;state->dim=count;state->valid=LIS_TRUE;
+    state->matrix=solver->A;state->structure_generation=solver->A->structure_generation;
+    state->value_generation=solver->A->value_generation;
+    if(updates) {
+        if(!old) ++state->builds;
+        state->updates+=updates-(old?0:1);
+    }
+    if(old || updates) ++state->uses;
+    state->rejects+=rejects;
+    state->cross_action=cross;
+    state->last_action=cross!=LIS_FGCRODR_RECYCLE_NONE?cross:
+        old?LIS_FGCRODR_RECYCLE_KEEP:LIS_FGCRODR_RECYCLE_BUILD;
+    state->quality=cross!=LIS_FGCRODR_RECYCLE_NONE?quality:1.0;
+    state->quality_min=cross!=LIS_FGCRODR_RECYCLE_NONE?qmin:1.0;
+    (void)action;
+    ok=1;
+done:
+    for(i=0;i<k;++i) {
+        if(w && w[i]) lis_vector_destroy(w[i]);
+        if(z && z[i]) lis_vector_destroy(z[i]);
+        if(c && c[i]) lis_vector_destroy(c[i]);
+    }
+    free(w);free(z);free(c);
+    return ok;
+}
+#endif
+
 #undef __FUNC__
 #define __FUNC__ "lis_fgcrodr_flexible_core"
 static LIS_INT
@@ -5738,7 +5809,11 @@ lis_fgcrodr_flexible_core(
 
 
     tol = solver->tol;
-
+#ifdef LIS_OPENCL_FGCRODR_ENABLED
+    if(lis_fgcrodr_opencl_trial(solver,v[0])) {
+        lis_free(bcoef);lis_free(hraw);lis_free(h);return LIS_SUCCESS;
+    }
+#endif
 
     if( use_recycle )
     {
@@ -7002,6 +7077,11 @@ lis_fgcrodr(
      * Make the persistent recycle relation compatible with the
      * current matrix generation before entering the flexible core.
      */
+    /* Keep native cross-system assessment and certification on CPU. */
+#ifdef LIS_OPENCL_FGCRODR_ENABLED
+    if(state->intra_recycle && state->update && !state->intra_trace && !state->projected_relative)
+        lis_opencl_gcrodr_prepare(solver);
+#endif
     err =
         lis_fgcrodr_prepare_recycle(
             solver);

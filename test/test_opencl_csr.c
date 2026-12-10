@@ -299,6 +299,264 @@ done:
 /* Dense overlapping basis vectors, exact binary fractions, all tail
  * widths and the maximum supported basis size. Compare independent CPU
  * sum and the original sequence of device AXPYs. */
+/* Test the exact projection identity using explicitly defined C and ZU.
+ * C=e0,e1 and ZU=(0.5,0,1),(0,2,-1).
+ */
+static int test_recycle_project(lis_opencl_state *s)
+{
+    enum { N=3,K=2 };
+    double ch[K][N]={{1,0,0},{0,1,0}};
+    double zh[K][N]={{0.5,0,1},{0,2,-1}};
+    double xh[N]={1,2,3},rh[N]={2,-3,4};
+    const double want_x[N]={2,-4,8},want_r[N]={0,0,4};
+    cl_mem c[K]={0},zu[K]={0},bad[K]={0},x=NULL,r=NULL;
+    cl_int err;
+    int i,ok=0;
+    for(i=0;i<K;++i) {
+        c[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(ch[i]),ch[i],&err);
+        CHECK(err==CL_SUCCESS && c[i]);
+        zu[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(zh[i]),zh[i],&err);
+        CHECK(err==CL_SUCCESS && zu[i]);
+    }
+    x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(xh),xh,&err);
+    CHECK(err==CL_SUCCESS && x);
+    r=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(rh),rh,&err);
+    CHECK(err==CL_SUCCESS && r);
+    CHECK(lis_opencl_recycle_project(s,N,0,NULL,NULL,x,r));
+    bad[0]=c[0];bad[1]=r;
+    CHECK(!lis_opencl_recycle_project(s,N,K,bad,zu,x,r));
+    CHECK(!lis_opencl_recycle_project(s,N,K,c,zu,x,x));
+    CHECK(!lis_opencl_recycle_project(s,N,N+1,c,zu,x,r));
+    CHECK(lis_opencl_recycle_project(s,N,K,c,zu,x,r));
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(xh),xh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,r,CL_TRUE,0,sizeof(rh),rh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(xh,want_x,N) && matches(rh,want_r,N));
+    /* Reapplying an already-orthogonal projection must be idempotent. */
+    CHECK(lis_opencl_recycle_project(s,N,K,c,zu,x,r));
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(xh),xh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,r,CL_TRUE,0,sizeof(rh),rh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(xh,want_x,N) && matches(rh,want_r,N));
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(x) s->cl.clReleaseMemObject(x);
+    if(r) s->cl.clReleaseMemObject(r);
+    for(i=0;i<K;++i) {
+        if(c[i]) s->cl.clReleaseMemObject(c[i]);
+        if(zu[i]) s->cl.clReleaseMemObject(zu[i]);
+    }
+    return ok;
+}
+
+/* Non-axis orthonormal C. For A=diag(2,4,0.5), w=A*z,
+ * reconstruct the Arnoldi column and check A*(z-ZU*B)=w_projected.
+ * This catches wrong signs and lost recycle coefficients independently
+ * of the device implementation.
+ */
+static int test_recycle_arnoldi(lis_opencl_state *s)
+{
+    enum { N=3,K=2 };
+    double ch[K][N]={{0.6,0.8,0},{0,0,1}};
+    double zh[K][N]={{0.3,0.2,0},{0,0,2}};
+    double wh[N]={7,1,-2},xh[N]={3.5,0.25,-4};
+    const double original[N]={7,1,-2},diag[N]={2,4,0.5};
+    const double want_w[N]={4,-3,0},want_x[N]={2,-0.75,0};
+    double b[K]={123,456},badgamma[K]={1,NAN},recon;
+    cl_mem c[K]={0},zu[K]={0},bad[K]={0},w=NULL,x=NULL;
+    cl_int err;
+    int i,j,ok=0;
+    for(i=0;i<K;++i) {
+        c[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(ch[i]),ch[i],&err);
+        CHECK(err==CL_SUCCESS && c[i]);
+        zu[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(zh[i]),zh[i],&err);
+        CHECK(err==CL_SUCCESS && zu[i]);
+    }
+    w=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(wh),wh,&err);
+    CHECK(err==CL_SUCCESS && w);
+    x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(xh),xh,&err);
+    CHECK(err==CL_SUCCESS && x);
+    CHECK(lis_opencl_recycle_arnoldi(s,N,0,NULL,w,NULL));
+    bad[0]=c[0];bad[1]=c[0];
+    CHECK(!lis_opencl_recycle_arnoldi(s,N,K,bad,w,b));
+    bad[1]=w;
+    CHECK(!lis_opencl_recycle_arnoldi(s,N,K,bad,w,b));
+    CHECK(!lis_opencl_recycle_arnoldi(s,N,N+1,c,w,b));
+    CHECK(b[0]==123 && b[1]==456);
+    CHECK(lis_opencl_recycle_arnoldi(s,N,K,c,w,b));
+    CHECK(fabs(b[0]-5.0)<=1e-12 && fabs(b[1]+2.0)<=1e-12);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,w,CL_TRUE,0,sizeof(wh),wh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(wh,want_w,N));
+    CHECK(!lis_opencl_recycle_correct(s,N,K,zu,badgamma,x));
+    bad[0]=zu[0];bad[1]=x;
+    CHECK(!lis_opencl_recycle_correct(s,N,K,bad,b,x));
+    CHECK(lis_opencl_recycle_correct(s,N,K,zu,b,x));
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(xh),xh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(xh,want_x,N));
+    for(i=0;i<N;++i) {
+        recon=wh[i];
+        for(j=0;j<K;++j) recon+=ch[j][i]*b[j];
+        CHECK(fabs(recon-original[i])<=1e-12);
+        CHECK(fabs(diag[i]*xh[i]-wh[i])<=1e-12);
+    }
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(w) s->cl.clReleaseMemObject(w);
+    if(x) s->cl.clReleaseMemObject(x);
+    for(i=0;i<K;++i) {
+        if(c[i]) s->cl.clReleaseMemObject(c[i]);
+        if(zu[i]) s->cl.clReleaseMemObject(zu[i]);
+    }
+    return ok;
+}
+
+/* Exercise a full augmented trial with a fixed solution-space seed.
+ * The original initial guess and result metadata must survive a rejected
+ * rank-deficient seed or iteration budget. Changing values under the
+ * same CSR pattern must rebuild the image space before using it.
+ */
+static int test_recycle_trial(lis_opencl_state *s)
+{
+    enum { N=3,NNZ=7 };
+    const int ptr[]={0,2,5,7},idx[]={0,1,0,1,2,1,2};
+    const double val[2][NNZ]={{4,-2,1,4,-1,-1,3},{6,-1,1,5,-2,-1,4}};
+    const double exact[2][N]={{1,2,3},{2,-1,3}};
+    const double initial[N]={0.25,-0.5,0.75},seed0[N]={1,1,0};
+    const double badseed[N]={NAN,0,0};
+    const double *seed[]={seed0,seed0},*invalid[]={badseed};
+    double x[N],b[N],r[N],diag[N],residual,bnorm;
+    int i,j,variant,iter;
+    for(variant=0;variant<2;++variant) {
+        bnorm=0;
+        for(i=0;i<N;++i) {
+            b[i]=r[i]=0;
+            for(j=ptr[i];j<ptr[i+1];++j) {
+                b[i]+=val[variant][j]*exact[variant][idx[j]];
+                r[i]-=val[variant][j]*initial[idx[j]];
+                if(idx[j]==i) diag[i]=1.0/val[variant][j];
+            }
+            r[i]+=b[i];bnorm=hypot(bnorm,b[i]);
+        }
+        memcpy(x,initial,sizeof(x));iter=-1;residual=99;
+        if(!lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[variant],b,r,
+              variant?diag:NULL,x,1.0/bnorm,1e-12,2,3,&iter,&residual,1,seed) ||
+           iter!=2 || !(residual<=1e-12) || !matches(x,exact[variant],N)) return 0;
+        memcpy(x,initial,sizeof(x));iter=-1;residual=99;
+        if(lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[variant],b,r,
+              NULL,x,1.0/bnorm,1e-12,20,3,&iter,&residual,2,seed) ||
+           memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
+        if(lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[variant],b,r,
+              NULL,x,1.0/bnorm,1e-12,20,3,&iter,&residual,1,invalid) ||
+           memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
+        if(lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[variant],b,r,
+              NULL,x,1.0/bnorm,1e-12,1,3,&iter,&residual,1,seed) ||
+           memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
+    }
+    /* RHS whose correction lies entirely in the recycle space. */
+    memcpy(x,initial,sizeof(x));iter=-1;residual=99;bnorm=0;
+    for(i=0;i<N;++i) {
+        b[i]=r[i]=0;
+        for(j=ptr[i];j<ptr[i+1];++j) {
+            b[i]+=val[0][j]*(initial[idx[j]]+2.0*seed0[idx[j]]);
+            r[i]+=val[0][j]*2.0*seed0[idx[j]];
+        }
+        bnorm=hypot(bnorm,b[i]);
+    }
+    if(!lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[0],b,r,
+        NULL,x,1.0/bnorm,1e-12,2,3,&iter,&residual,1,seed) ||
+       iter!=0 || !(residual<=1e-12)) return 0;
+    for(i=0;i<N;++i) if(!(fabs(x[i]-initial[i]-2.0*seed0[i])<=1e-12)) return 0;
+    puts("PASS: fixed-recycle augmented OpenCL trial, changed values and transactional rejection");
+    return 1;
+}
+
+/* Explicit flexible-space pencil: C=e0, V=(e1,e2),
+ * ZU=e0/2, Z=(1,2,3). With the given column of A*Z, G must
+ * contain the C coupling and raw (not Givens-rotated) Hessenberg.
+ * F includes C^T Z and V^T Z, not an identity shortcut.
+ */
+static int test_recycle_pencil(lis_opencl_state *s)
+{
+    enum { N=3 };
+    double host[5][N]={{1,0,0},{0.5,0,0},{0,1,0},{0,0,1},{1,2,3}};
+    const double hr[]={4,5},bc[]={6};
+    const double wantg[]={1,0,0,6,4,5},wantf[]={0.5,0,0,1,2,3};
+    double G[6],F[6],bad[]={NAN};
+    cl_mem buf[5]={0},rc[1],rzu[1],v[2],z[1];
+    cl_int err;
+    int i,ok=0;
+    for(i=0;i<5;++i) {
+        buf[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(host[i]),host[i],&err);
+        CHECK(err==CL_SUCCESS && buf[i]);
+    }
+    rc[0]=buf[0];rzu[0]=buf[1];v[0]=buf[2];v[1]=buf[3];z[0]=buf[4];
+    CHECK(!lis_opencl_recycle_pencil(s,N,1,1,rc,rzu,v,z,hr,2,bad,1,G,F));
+    CHECK(!lis_opencl_recycle_pencil(s,N,1,1,rc,rzu,v,z,hr,1,bc,1,G,F));
+    CHECK(lis_opencl_recycle_pencil(s,N,1,1,rc,rzu,v,z,hr,2,bc,1,G,F));
+    CHECK(matches(G,wantg,6) && matches(F,wantf,6));
+    CHECK(lis_opencl_recycle_pencil(s,N,0,1,NULL,NULL,v,z,hr,2,NULL,0,G,F));
+    CHECK(matches(G,hr,2) && fabs(F[0]-2)<=1e-12 && fabs(F[1]-3)<=1e-12);
+    ok=1;
+done:
+    for(i=0;i<5;++i) if(buf[i]) s->cl.clReleaseMemObject(buf[i]);
+    return ok;
+}
+
+/* Stub coefficient selector isolates the GPU restart/update mechanics.
+ * The bounded LIS harmonic selector is independently tested in the
+ * linked native executable; this test deliberately chooses a fixed
+ * coefficient column so the standalone OpenCL test needs no LIS library.
+ */
+static int test_recycle_choose_first(int p,int q,const double *G,const double *F,
+    int wanted,double *coef)
+{
+    int i;
+    if(q!=p+1 || wanted!=1 || !G || !F) return -1;
+    for(i=0;i<p;++i) coef[i]=i==0?1.0:0.0;
+    return 1;
+}
+
+static int test_recycle_dynamic(lis_opencl_state *s)
+{
+    enum { N=4 };
+    const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3};
+    const double a[]={1,2,3,4},b[]={1,1,1,1},initial[]={0,0,0,0};
+    double x[N],residual,true_norm=0;
+    const double want[]={1,0.5,1.0/3,0.25};
+    int i,it,updates,accepted;
+    memcpy(x,initial,sizeof(x));it=-1;updates=-1;residual=99;
+    accepted=lis_opencl_gmres_trial_recycle_impl(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        150,3,&it,&residual,0,NULL,1,test_recycle_choose_first,&updates);
+    if(!accepted || updates<1 || it<=3 || !(residual<=1e-12)) {
+        fprintf(stderr,"FAIL: dynamic recycle trial accepted=%d iterations=%d updates=%d residual=%.17g\n",
+            accepted,it,updates,residual);
+        return 0;
+    }
+    /* For this diagonal problem ||b||=2.  Relative residual 1e-12
+     * guarantees |x_i-x_i*| <= 2e-12/a_i, not 1e-12 uniformly.
+     * Check both the independently recomputed residual and this bound. */
+    for(i=0;i<N;++i) {
+        true_norm=hypot(true_norm,b[i]-a[i]*x[i]);
+        if(!(fabs(x[i]-want[i])<=2e-12/a[i]+16*DBL_EPSILON*fabs(want[i]))) {
+            fprintf(stderr,"FAIL: dynamic recycle component %d actual=%.17g expected=%.17g\n",
+                i,x[i],want[i]);
+            return 0;
+        }
+    }
+    if(!isfinite(true_norm) || true_norm*0.5>1e-12) return 0;
+    memcpy(x,initial,sizeof(x));it=-1;updates=-1;residual=99;
+    if(lis_opencl_gmres_trial_recycle_impl(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        1,3,&it,&residual,0,NULL,1,test_recycle_choose_first,&updates) ||
+        memcmp(x,initial,sizeof(x)) || it!=-1 || updates!=-1 || residual!=99) return 0;
+    puts("PASS: dynamic recycle construction at restart and transactional rollback");
+    return 1;
+}
+
 static int test_gmres_update(lis_opencl_state *s)
 {
     enum { N=513, K=128 };
@@ -2993,6 +3251,11 @@ int main(int argc, char **argv)
         CHECK(matches(y,expected,2));
     }
     CHECK(test_bicg_spmv_dots(&s));
+    CHECK(test_recycle_project(&s));
+    CHECK(test_recycle_arnoldi(&s));
+    CHECK(test_recycle_trial(&s));
+    CHECK(test_recycle_pencil(&s));
+    CHECK(test_recycle_dynamic(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     CHECK(test_spmv_sell(&s));

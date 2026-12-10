@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -129,6 +129,26 @@ jobs:
           test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 7
           test "$(grep -c 'ILU storage fp32' /tmp/opencl-cg.log)" = 3
           test "$(grep -c 'ILU storage fp16' /tmp/opencl-cg.log)" = 3
+      - name: Native GCRO-DR persistent sequence with strict resident witness
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          OMP_NUM_THREADS: "1"
+          LIS_OPENCL_VERBOSE: "1"
+        run: |
+          /tmp/opencl-cg --recycle --require-resident >/tmp/recycle.log 2>&1 || { cat /tmp/recycle.log; exit 1; }
+          cat /tmp/recycle.log
+          test "$(grep -c 'resident GCRO-DR certified' /tmp/recycle.log)" = 4
+          test "$(grep -c 'resident FGCRO-DR certified' /tmp/recycle.log)" = 6
+          for policy in disabled budget; do
+            if test "$policy" = disabled; then
+              LIS_OPENCL=0 /tmp/opencl-cg --recycle >/tmp/recycle-fallback.log 2>&1 || { cat /tmp/recycle-fallback.log; exit 1; }
+            else
+              LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle >/tmp/recycle-fallback.log 2>&1 || { cat /tmp/recycle-fallback.log; exit 1; }
+            fi
+            cat /tmp/recycle-fallback.log
+            if grep -Eq 'resident (F?GCRO-DR) certified' /tmp/recycle-fallback.log; then exit 1; fi
+          done
       - name: Device-resident CGS2 coefficient updates
         env:
           LIS_OPENCL: "1"
