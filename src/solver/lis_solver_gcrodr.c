@@ -368,8 +368,7 @@ static LIS_INT lis_gcrodr_extract_eigs(LIS_INT n, LIS_SCALAR *tqr,
  * keeping conjugate pairs together. No large device vector is read.
  * Return zero on a rejected pencil; no coefficient is published then.
  */
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
-    !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#ifdef LIS_OPENCL_GCRODR_ENABLED
 int lis_opencl_harmonic_select(int p,int q,const double *G,const double *F,
                               int wanted,double *coef)
 {
