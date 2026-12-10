@@ -374,7 +374,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1;
+    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0;
+    const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     double resid,profile_started;
     if (!lis_opencl_krylov_requested(method) ||
@@ -454,6 +455,16 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             return 0;
         }
     }
+    if(fsai) {
+        const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        char *end;long cap;
+        errno=0;cap=strtol(fsai,&end,10);
+        if(errno || end==fsai || *end || cap<1 || cap>LIS_NATIVE_FSAI_CAP ||
+           method!=3 || precon!=LIS_PRECON_TYPE_JACOBI ||
+           lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
+           (cmd && strcmp(cmd,"0")))return 0;
+        fsai_cap=(int)cap;
+    }
     if(lis_opencl_current_scope->precision>0) {
         int mode=lis_opencl_current_scope->precision;
         accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
@@ -471,6 +482,14 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if(!ilu && !amg && !getenv("LIS_OPENCL_DEVICES") && lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) &&
        !lis_opencl_fp64_proxy(state,A,r->value,diagonal)){
         lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
+    if(fsai_cap) {
+        lis_opencl_profile_begin(&state->profile);
+        profile_started=lis_opencl_profile_now(&state->profile);
+        accepted=lis_opencl_fsai_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,fsai_cap);
+        lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
+        if(!accepted){lis_opencl_state_destroy(state);state->disabled=1;return 0;}
+        diagonal=NULL;
     }
     if (ilu) {
         LIS_PRECON pc=solver->precon;
@@ -587,7 +606,7 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     const char *name=method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES";
     /* All ranks enter the eligibility vote even when their environment
      * differs or a local scope allocation failed. */
-    ok=lis_opencl_mpi_requested(method) && !getenv("LIS_OPENCL_ILU_TNS_DEGREE") && (!getenv("LIS_OPENCL_ILU_NATIVE_ISAI") ||
+    ok=lis_opencl_mpi_requested(method) && !getenv("LIS_OPENCL_FSAI_CAP") && !getenv("LIS_OPENCL_ILU_TNS_DEGREE") && (!getenv("LIS_OPENCL_ILU_NATIVE_ISAI") ||
         !strcmp(getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),"0")) && state && !state->disabled && mode>=0 &&
         r && solver->x && solver->b && solver->precon &&
         solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&

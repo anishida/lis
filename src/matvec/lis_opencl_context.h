@@ -234,6 +234,19 @@ static void lis_opencl_sell_invalidate(lis_opencl_state *s)
     s->sell_slots=0;
 }
 
+static void lis_opencl_fsai_destroy(lis_opencl_state *s)
+{
+    int i,j;
+    for(i=0;i<2;++i)for(j=0;j<3;++j)if(s->fsai.csr[i][j])
+        s->cl.clReleaseMemObject(s->fsai.csr[i][j]);
+    if(s->fsai.tmp)s->cl.clReleaseMemObject(s->fsai.tmp);
+    if(s->fsai.kernel)s->cl.clReleaseKernel(s->fsai.kernel);
+    if(s->fsai.ready && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native FSAI applications=%zu spmv_launches=%zu\n",
+            s->fsai.applies,s->fsai.launches);
+    memset(&s->fsai,0,sizeof(s->fsai));
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=1;
@@ -241,6 +254,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->queue) finished=s->cl.clFinish(s->queue)==CL_SUCCESS;
     lis_opencl_ilu_destroy(s);
     lis_opencl_amg_destroy(s);
+    lis_opencl_fsai_destroy(s);
     lis_opencl_sell_invalidate(s);
     if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 0; i < 5; ++i)

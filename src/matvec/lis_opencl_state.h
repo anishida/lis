@@ -177,6 +177,12 @@ typedef struct {
     int cache_allowed;
     lis_opencl_tune_snapshot prior_tune;
     lis_opencl_ilu ilu;
+    struct {
+        cl_mem csr[2][3],tmp;
+        cl_kernel kernel;
+        int n,ready,cap,nnz;
+        size_t applies,launches;
+    } fsai;
     lis_opencl_amg amg;
     cl_device_id device;
     cl_context context;

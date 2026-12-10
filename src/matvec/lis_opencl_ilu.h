@@ -797,3 +797,213 @@ static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem
     return lis_opencl_vec_copy(s,n,p->cmd_out,z);
 }
 
+
+#define LIS_NATIVE_FSAI_WORK UINT64_C(200000000)
+#define LIS_NATIVE_FSAI_BYTES (UINT64_C(256)*1024*1024)
+static inline int lis_native_fsai_charge(uint64_t *work,uint64_t count)
+{
+    if(count>LIS_NATIVE_FSAI_WORK-*work)return 0;
+    *work+=count;return 1;
+}
+static inline int lis_opencl_factor_spmv_args(lis_opencl_state *s,cl_kernel k,int n,
+    const cl_mem csr[3],cl_mem x,cl_mem y)
+{
+    cl_int rows=n;
+    if(!k || !x || !y || x==y || n<=0)return 0;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS)return 0;
+    for(int j=0;j<3;++j)if(!csr[j] || s->cl.clSetKernelArg(k,(cl_uint)j+1,sizeof(cl_mem),&csr[j])!=CL_SUCCESS)return 0;
+    return s->cl.clSetKernelArg(k,4,sizeof(x),&x)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(k,5,sizeof(y),&y)==CL_SUCCESS;
+}
+
+#define LIS_NATIVE_FSAI_CAP 32
+/* Search validated canonical rows. Missing entries represent zero. */
+static inline double lis_opencl_fsai_entry(const int *p,const int *j,const double *a,int row,int col)
+{
+    int lo=p[row],hi=p[row+1];
+    while(lo<hi){int m=lo+(hi-lo)/2;if(j[m]<col)lo=m+1;else hi=m;}
+    return lo<p[row+1] && j[lo]==col?a[lo]:0.;
+}
+
+/* FSAI reference port. G_i is the normalized restricted inverse row.
+ * Normalize the principal block first, solve using Cholesky, then
+ * undo diagonal scaling. Local SPD checks do not certify global SPD.
+ * Caller owns private candidate arrays of n*cap entries. */
+/* Independent row arithmetic shared by serial and parallel preparation. */
+static inline int lis_opencl_fsai_row(int i,const int *p,const int *j,const double *a,
+    const double *root,int cap,int *gj,double *gv)
+{
+    int k,q,m,pos,t,u,v,cols[LIS_NATIVE_FSAI_CAP],nz=0;
+    double score[LIS_NATIVE_FSAI_CAP],c[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],
+        l[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],w[LIS_NATIVE_FSAI_CAP];
+        m=0;
+        for(q=p[i];q<p[i+1] && j[q]<i;++q){
+            double s=fabs((a[q]/root[i])/root[j[q]]);
+            if(!isfinite(s))return 0;
+            if(!s || cap==1)continue;
+            k=j[q];pos=0;
+            while(pos<m && (score[pos]>s || (score[pos]==s && cols[pos]<k)))++pos;
+            if(pos>=cap-1)continue;
+            if(m<cap-1)++m;
+            for(t=m-1;t>pos;--t){cols[t]=cols[t-1];score[t]=score[t-1];}
+            cols[pos]=k;score[pos]=s;
+        }
+        for(t=1;t<m;++t){k=cols[t];u=t;while(u && cols[u-1]>k){cols[u]=cols[u-1];--u;}cols[u]=k;}
+        cols[m++]=i;
+        memset(l,0,sizeof(l));
+        for(t=0;t<m;++t)for(u=0;u<=t;++u){
+            double s=t==u?1.:(lis_opencl_fsai_entry(p,j,a,cols[t],cols[u])/root[cols[t]])/root[cols[u]];
+            if(!isfinite(s))return 0;
+            c[t][u]=c[u][t]=s;
+            for(v=0;v<u;++v)s-=l[t][v]*l[u][v];
+            if(t==u){
+                if(!isfinite(s) || s<=64*DBL_EPSILON)return 0;
+                l[t][u]=sqrt(s);
+            }else{
+                l[t][u]=s/l[u][u];if(!isfinite(l[t][u]))return 0;
+            }
+        }
+        for(t=0;t<m;++t){
+            double s=t==m-1?1.:0.;
+            for(u=0;u<t;++u)s-=l[t][u]*w[u];
+            w[t]=s/l[t][t];if(!isfinite(w[t]))return 0;
+        }
+        for(t=m-1;t>=0;--t){
+            double s=w[t];
+            for(u=t+1;u<m;++u)s-=l[u][t]*w[u];
+            w[t]=s/l[t][t];if(!isfinite(w[t]))return 0;
+        }
+        if(!(w[m-1]>0.))return 0;
+        {
+            double norm=0.,defect=0.,energy=0.,d=sqrt(w[m-1]);
+            for(t=0;t<m;++t){
+                double s=0.;
+                for(u=0;u<m;++u)s+=c[t][u]*w[u];
+                if(!isfinite(s))return 0;
+                energy+=(w[t]/d)*(s/d);
+                norm=fmax(norm,fabs(w[t]));defect=fmax(defect,fabs(s-(t==m-1?1.:0.)));
+            }
+            if(!isfinite(energy) || fabs(energy-1.)>1e-8 || defect>1e-10*fmax(1.,norm))return 0;
+            for(t=0;t<m;++t){
+                double x=(w[t]/d)/root[cols[t]];
+                if(!isfinite(x) || (t==m-1 && !(x>0.)))return 0;
+                gj[nz]=cols[t];gv[nz++]=x;
+            }
+        }
+    return nz;
+}
+
+static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,const double *a,
+    int cap,int *gp,int *gj,double *gv,uint64_t *charged)
+{
+    double *root=NULL;
+    int i,k,q,m,nz=0,ok=0;
+    uint64_t work=0;
+    if(!charged)return 0;
+    *charged=0;
+    if(n<=0 || nnz<n || !p || !j || !a || !gp || !gj || !gv ||
+       cap<1 || cap>LIS_NATIVE_FSAI_CAP || n>=INT_MAX/cap ||
+       p[0]!=0 || p[n]!=nnz ||
+       (uint64_t)n*cap*(sizeof(int)+sizeof(double))>LIS_NATIVE_FSAI_BYTES ||
+       !lis_native_fsai_charge(&work,(uint64_t)nnz*(cap+40)))return 0;
+    root=malloc((size_t)n*sizeof(double));if(!root)goto done;
+    for(i=0;i<n;++i){
+        double diag=0.;
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)goto done;
+        for(q=p[i];q<p[i+1];++q){
+            k=j[q];
+            if(k<0 || k>=n || (q>p[i] && k<=j[q-1]) || !isfinite(a[q]))goto done;
+            if(k==i)diag=a[q];
+        }
+        if(!(diag>0.))goto done;
+        root[i]=sqrt(diag);
+    }
+    for(i=0;i<n;++i)for(q=p[i];q<p[i+1];++q)
+        if(a[q]!=lis_opencl_fsai_entry(p,j,a,j[q],i))goto done;
+    /* Charge a deterministic upper bound before starting any row solve.
+     * Each row's actual selected count cannot exceed this lower-neighbor
+     * count, including normalized-score underflow. No shared counter race. */
+    for(i=0;i<n;++i){
+        m=1;
+        for(q=p[i];q<p[i+1] && j[q]<i && m<cap;++q)if(a[q]!=0.)++m;
+        if(!lis_native_fsai_charge(&work,(uint64_t)m*m*(m+44)+8*(uint64_t)m))goto done;
+    }
+    ok=1;
+    for(i=0;i<n;++i){
+        gp[i+1]=lis_opencl_fsai_row(i,p,j,a,root,cap,gj+(size_t)i*cap,gv+(size_t)i*cap);
+        if(!gp[i+1])ok=0;
+    }
+    if(!ok)goto done;
+    /* Compact in row order after the team has joined. No extra n*cap
+     * temporary and no arithmetic reordering within a factor row. */
+    gp[0]=0;
+    for(i=0;i<n;++i){
+        m=gp[i+1];
+        memmove(gj+nz,gj+(size_t)i*cap,(size_t)m*sizeof(int));
+        memmove(gv+nz,gv+(size_t)i*cap,(size_t)m*sizeof(double));
+        nz+=m;gp[i+1]=nz;
+    }
+done:
+    *charged=work;free(root);return ok;
+}
+
+static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int cap)
+{
+    int *gp=NULL,*gj=NULL,*tp=NULL,*tj=NULL,*next=NULL,i,k,q,nz,ok=0;
+    double *gv=NULL,*tv=NULL;
+    size_t rows,capacity,bytes;
+    uint64_t charged=0,estimate;
+    cl_int err;
+    if(!s || s->disabled || s->fsai.ready || s->ilu.ready || s->amg.ready ||
+       n<=0 || nnz<n || cap<1 || cap>LIS_NATIVE_FSAI_CAP || n>=INT_MAX/cap)return 0;
+    capacity=(size_t)n*cap;rows=((size_t)n+1)*sizeof(int);bytes=(size_t)n*sizeof(double);
+    /* Host and device candidate/transpose copies plus scratch, excluding
+     * unrelated solver/runtime allocations. Bound before any allocation. */
+    estimate=4*(uint64_t)capacity*(sizeof(int)+sizeof(double))+4*(uint64_t)rows+4*(uint64_t)bytes;
+    if(estimate>LIS_NATIVE_FSAI_BYTES)return 0;
+    if(!p || !j || !a || !lis_opencl_state_init(s))return 0;
+    gp=malloc(rows);gj=malloc(capacity*sizeof(int));gv=malloc(capacity*sizeof(double));
+    if(!gp || !gj || !gv)goto done;
+    if(!lis_opencl_fsai_build(n,nnz,p,j,a,cap,gp,gj,gv,&charged))goto done;
+    nz=gp[n];tp=calloc((size_t)n+1,sizeof(int));tj=malloc((size_t)nz*sizeof(int));
+    tv=malloc((size_t)nz*sizeof(double));next=malloc(rows);
+    if(!tp || !tj || !tv || !next)goto done;
+    for(q=0;q<nz;++q)++tp[gj[q]+1];
+    for(i=0;i<n;++i)tp[i+1]+=tp[i];
+    memcpy(next,tp,rows);
+    for(i=0;i<n;++i)for(q=gp[i];q<gp[i+1];++q){
+        k=next[gj[q]]++;tj[k]=i;tv[k]=gv[q];
+    }
+    s->fsai.csr[0][2]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(double),gv);
+    s->fsai.csr[1][2]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(double),tv);
+    s->fsai.csr[0][0]=lis_opencl_const_buffer(s,rows,gp);
+    s->fsai.csr[0][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),gj);
+    s->fsai.csr[1][0]=lis_opencl_const_buffer(s,rows,tp);
+    s->fsai.csr[1][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),tj);
+    for(i=0;i<2;++i)for(k=0;k<3;++k)if(!s->fsai.csr[i][k])goto done;
+    s->fsai.kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
+    if(!s->fsai.kernel || err!=CL_SUCCESS)goto done;
+    s->fsai.tmp=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(!s->fsai.tmp || err!=CL_SUCCESS)goto done;
+    s->fsai.n=n;s->fsai.cap=cap;s->fsai.nnz=nz;s->fsai.ready=1;ok=1;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu\n",
+        cap,nz,(unsigned long long)charged);
+done:
+    free(gp);free(gj);free(gv);free(tp);free(tj);free(tv);free(next);
+    if(!ok)lis_opencl_fsai_destroy(s);
+    return ok;
+}
+
+static inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+{
+    int k;size_t global=(size_t)n;
+    if(!s->fsai.ready || s->fsai.n!=n || !r || !z || r==s->fsai.tmp || z==s->fsai.tmp)return 0;
+    for(k=0;k<2;++k){
+        if(!lis_opencl_factor_spmv_args(s,s->fsai.kernel,n,s->fsai.csr[k],k?s->fsai.tmp:r,k?z:s->fsai.tmp) ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,s->fsai.kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
+        ++s->fsai.launches;
+    }
+    ++s->fsai.applies;return 1;
+}
+
