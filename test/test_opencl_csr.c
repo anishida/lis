@@ -2400,6 +2400,17 @@ static int test_spmm_staged(void)
          s.disabled || memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
       x[0]=saved;
     }
+    { double saved=x[0];x[0]=INFINITY;
+      if(lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,y) ||
+         s.disabled || memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
+      x[0]=saved;
+    }
+    /* Deliberately exceed the payload cap. No input arrays of that size
+     * are needed: admission must precede all CSR or block dereferences. */
+    if(lis_opencl_csr_spmm_staged(&s,100000000,100000000,k,ptr,idx,val,x,y) ||
+       s.disabled || memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
+    if(!lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,y) ||
+       !matches(y,ref,N*k))goto done;
     /* A failed completion event must not publish the staged output.
      * Use a sentinel distinct from the correct result, not a previous solve. */
     memset(y,0xa5,(size_t)N*k*sizeof(double));
