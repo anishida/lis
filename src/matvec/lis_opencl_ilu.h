@@ -313,16 +313,20 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
           (uint64_t)n*(6*sizeof(int)+8*sizeof(double));
     if(bytes>LIS_NATIVE_ISAI_BYTES || bytes>SIZE_MAX)return 0;
     p->isai_kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
-    if(err!=CL_SUCCESS || !p->isai_kernel)return 0;
+    if(err!=CL_SUCCESS || !p->isai_kernel)goto fail;
     if(!lis_native_isai_factor(s,n,0,l,pct*.01,lc,li,lv,di) ||
-       !lis_native_isai_factor(s,n,1,u,pct*.01,uc,ui,uv,di))return 0;
+       !lis_native_isai_factor(s,n,1,u,pct*.01,uc,ui,uv,di))goto fail;
     for(int k=0;k<2;++k){
         p->isai_tmp[k]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);
-        if(err!=CL_SUCCESS || !p->isai_tmp[k])return 0;
+        if(err!=CL_SUCCESS || !p->isai_tmp[k])goto fail;
     }
     p->isai_enabled=1;
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI selected L_cap=%d U_cap=%d target_pct=%d exact_factor_uploads=0\n",l,u,pct);
     return 1;
+fail:
+    /* A direct prepare caller may retry without relying on outer setup cleanup. */
+    lis_opencl_ilu_destroy(s);
+    return 0;
 }
 
 static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
