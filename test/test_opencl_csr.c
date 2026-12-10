@@ -2440,7 +2440,7 @@ static int test_tns_polynomial(lis_opencl_state *s)
     if(!db || err!=CL_SUCCESS)goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
     if(!dx || err!=CL_SUCCESS)goto done;
-    for(degree=0;degree<N;++degree){
+    for(degree=0;degree<=16;degree+=(degree==N-1?16-(N-1):1)){
         memcpy(ref,rhs,sizeof(ref));
         for(upper=0;upper<2;++upper){
             for(i=0;i<N;++i)old[i]=upper?d[i]*ref[i]:ref[i];
@@ -2466,7 +2466,7 @@ static int test_tns_polynomial(lis_opencl_state *s)
         }
         if(s->ilu.tns_applies!=2 || s->ilu.tns_launches!=(size_t)4*(degree+1) ||
            s->ilu.direct_applies || s->ilu.direct_level_launches)goto done;
-        if(degree==N-1){
+        if(degree>=N-1){
             memcpy(old,rhs,sizeof(old));
             for(i=0;i<N;++i)for(j=0;j<lc[i];++j)old[i]-=lv[i][j]*old[li[i][j]];
             for(i=N-1;i>=0;--i){for(j=0;j<uc[i];++j)old[i]-=uv[i][j]*old[ui[i][j]];old[i]*=d[i];}
