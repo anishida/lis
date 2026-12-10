@@ -2424,6 +2424,66 @@ done:
     lis_opencl_state_destroy(&s);return ok;
 }
 
+static int test_tns_polynomial(lis_opencl_state *s)
+{
+    enum { N=5 };
+    int lc[N],uc[N],li0[N][N],ui0[N][N],*li[N],*ui[N],i,j,k,degree,upper,step,ok=0;
+    double lv0[N][N],uv0[N][N],*lv[N],*uv[N],d[N],rhs[N],ref[N],old[N],next[N],got[N];
+    cl_mem db=NULL,dx=NULL;cl_int err;
+    for(i=0;i<N;++i){
+        lc[i]=i;uc[i]=N-i-1;li[i]=li0[i];ui[i]=ui0[i];lv[i]=lv0[i];uv[i]=uv0[i];
+        d[i]=.25+.04*i;rhs[i]=1.+.2*i;
+        for(j=0;j<lc[i];++j){li[i][j]=j;lv[i][j]=.03*(i+j+1);}
+        for(j=0;j<uc[i];++j){ui[i][j]=i+j+1;uv[i][j]=-.04*(i+j+1);}
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!db || err!=CL_SUCCESS)goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!dx || err!=CL_SUCCESS)goto done;
+    for(degree=0;degree<N;++degree){
+        memcpy(ref,rhs,sizeof(ref));
+        for(upper=0;upper<2;++upper){
+            for(i=0;i<N;++i)old[i]=upper?d[i]*ref[i]:ref[i];
+            for(step=0;step<degree;++step){
+                for(i=0;i<N;++i){
+                    double v=ref[i];
+                    for(j=0;j<(upper?uc[i]:lc[i]);++j)
+                        v-=(upper?uv[i][j]:lv[i][j])*old[upper?ui[i][j]:li[i][j]];
+                    next[i]=upper?d[i]*v:v;
+                }
+                memcpy(old,next,sizeof(old));
+            }
+            memcpy(ref,old,sizeof(ref));
+        }
+        if(!lis_opencl_ilu_setup(s,N,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL) ||
+           lis_opencl_tns_prepare(s,17) || !lis_opencl_tns_prepare(s,degree))goto done;
+        for(k=0;k<2;++k){
+            cl_mem out=k?db:dx;
+            if(s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+               !lis_opencl_ilu_apply(s,N,db,out) ||
+               s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,ref,N))goto done;
+        }
+        if(s->ilu.tns_applies!=2 || s->ilu.tns_launches!=(size_t)4*(degree+1) ||
+           s->ilu.direct_applies || s->ilu.direct_level_launches)goto done;
+        if(degree==N-1){
+            memcpy(old,rhs,sizeof(old));
+            for(i=0;i<N;++i)for(j=0;j<lc[i];++j)old[i]-=lv[i][j]*old[li[i][j]];
+            for(i=N-1;i>=0;--i){for(j=0;j<uc[i];++j)old[i]-=uv[i][j]*old[ui[i][j]];old[i]*=d[i];}
+            if(!matches(got,old,N))goto done;
+        }
+        printf("TNS degree=%d polynomial and alias PASS\n",degree);
+        lis_opencl_ilu_destroy(s);
+    }
+    ok=1;
+done:
+    lis_opencl_ilu_destroy(s);
+    if(db)s->cl.clReleaseMemObject(db);
+    if(dx)s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2630,6 +2690,9 @@ int main(int argc, char **argv)
     CHECK(s.c_version == selected.c_version);
     if(argc==2 && !strcmp(argv[1],"--spmm-only")) {
         CHECK(test_spmm_staged());rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--tns-only")) {
+        CHECK(test_tns_polynomial(&s));rc=0;goto done;
     }
     if(argc==2 && (!strcmp(argv[1],"--sell-only") || !strcmp(argv[1],"--sell"))) {
         CHECK(test_spmv_sell(&s));rc=0;goto done;
