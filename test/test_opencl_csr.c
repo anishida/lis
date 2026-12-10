@@ -3255,6 +3255,9 @@ int main(int argc, char **argv)
     CHECK(test_recycle_arnoldi(&s));
     CHECK(test_recycle_trial(&s));
     CHECK(test_recycle_pencil(&s));
+    CHECK(lis_opencl_recycle_workspace_ok(4,4,3,1));
+    CHECK(!lis_opencl_recycle_workspace_ok(INT_MAX,INT_MAX,LIS_OPENCL_GMRES_LIMIT,LIS_OPENCL_GMRES_LIMIT-1));
+    CHECK(!lis_opencl_recycle_workspace_ok(4,4,3,3));
     CHECK(test_recycle_dynamic(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
