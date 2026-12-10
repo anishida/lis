@@ -220,6 +220,6 @@ typedef struct {
     double *result;
     int disabled;
     int api_version, c_version;
-    size_t matrix_uploads;
+    size_t matrix_uploads,block_spmm_calls;
 } lis_opencl_state;
 

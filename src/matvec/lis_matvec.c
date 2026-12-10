@@ -47,6 +47,13 @@
 #endif
 #include "lislib.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+extern int lis_opencl_try_block_csr(LIS_MATRIX,LIS_INT,LIS_VECTOR [],LIS_VECTOR []);
+#define LIS_OPENCL_BLOCK_AVAILABLE 1
+#endif
+
 LIS_MATVEC_FUNC LIS_MATVEC  = lis_matvec;
 LIS_MATVEC_FUNC LIS_MATVECH = lis_matvech;
 
@@ -742,6 +749,13 @@ LIS_INT lis_matvec_block(
                 return LIS_SUCCESS;
         }
 
+#ifdef LIS_OPENCL_BLOCK_AVAILABLE
+        if( lis_opencl_try_block_csr(A,nvec,X,Y) )
+        {
+                LIS_DEBUG_FUNC_OUT;
+                return LIS_SUCCESS;
+        }
+#endif
         /*
          * Compatibility fallback.
          *

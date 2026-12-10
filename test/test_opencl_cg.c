@@ -156,13 +156,46 @@ done:
     return rc;
 }
 
+/* Real public block API, including sequential alias fallback semantics. */
+static int block_product_case(void)
+{
+    enum { N=7,K=5 };
+    LIS_MATRIX A=NULL;LIS_VECTOR x[K]={0},y[K]={0},alias[2];
+    int i,j,rc=1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
+    for(i=0;i<N;++i)if(lis_matrix_set_value(LIS_INS_VALUE,i,i,2.,A))goto done;
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A))goto done;
+    for(j=0;j<K;++j){
+        if(lis_vector_duplicate(A,&x[j]) || lis_vector_duplicate(A,&y[j]))goto done;
+        for(i=0;i<N;++i)
+            if(lis_vector_set_value(LIS_INS_VALUE,i,1.+i+j*.25,x[j]))goto done;
+    }
+    if(lis_matvec_block(A,K,x,y))goto done;
+    for(i=0;i<N;++i)for(j=0;j<K;++j)
+        if(y[j]->value[i]!=2.*(1.+i+j*.25))goto done;
+    alias[0]=x[1];alias[1]=y[1];
+    if(lis_matvec_block(A,2,x,alias))goto done;
+    for(i=0;i<N;++i)
+        if(x[1]->value[i]!=2.*(1.+i) || y[1]->value[i]!=4.*(1.+i))goto done;
+    puts("PASS: public block product and sequential alias fallback");
+    rc=0;
+done:
+    for(j=0;j<K;++j){
+        if(x[j])lis_vector_destroy(x[j]);
+        if(y[j])lis_vector_destroy(y[j]);
+    }
+    if(A)lis_matrix_destroy(A);
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,block=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--block-spmm"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
+        else if(!strcmp(argv[1],"--block-spmm")) block=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -179,6 +212,7 @@ int main(int argc,char **argv)
     const int count=6;
 #endif
     if (lis_initialize(&argc,&argv)) return 1;
+    if(block) {rc=block_product_case();lis_finalize();return rc;}
     if(sell) {
         for(method=0;method<2;++method) {
 #ifdef LIS_TEST_RESIDENT_AVAILABLE

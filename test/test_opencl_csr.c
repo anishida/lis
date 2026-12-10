@@ -2365,6 +2365,41 @@ done:
     return ok;
 }
 
+/* Exercise tail RHS lanes, empty rows and failure before publication. */
+static int test_spmm_staged(void)
+{
+    enum { N=7, MAXK=32, NNZ=11 };
+    const int ptr[]={0,2,2,3,5,8,8,11};
+    const int idx[]={0,6,2,0,3,1,4,5,0,3,6};
+    const double val[]={2,-1,4,.5,-2,3,-.25,1,2,-1,3};
+    const int widths[]={2,3,5,8,32};
+    double x[N*MAXK],y[N*MAXK],ref[N*MAXK],before[N*MAXK];
+    lis_opencl_state s={0};
+    int i,j,k,t,q,ok=0;
+    for(t=0;t<5;++t){
+        k=widths[t];
+        for(i=0;i<N*k;++i)x[i]=(i%13-6)*.125;
+        for(i=0;i<N;++i)for(j=0;j<k;++j){
+            double sum=0.;
+            for(q=ptr[i];q<ptr[i+1];++q)sum+=val[q]*x[idx[q]*k+j];
+            ref[i*k+j]=sum;
+        }
+        if(!lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,y) ||
+           !matches(y,ref,N*k) || s.matrix_uploads!=3)goto done;
+        memcpy(before,y,(size_t)N*k*sizeof(double));
+        if(lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,x) ||
+           memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
+    }
+    /* A failed completion event must not publish the staged output. */
+    s.cl.clGetEventInfo=failed_spmv_event_status;
+    if(lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,y) ||
+       !s.disabled || memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
+    puts("PASS: staged CSR SpMM widths 2/3/5/8/32, empty rows and event rollback");
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2569,6 +2604,9 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
     CHECK(s.api_version == selected.api_version);
     CHECK(s.c_version == selected.c_version);
+    if(argc==2 && !strcmp(argv[1],"--spmm-only")) {
+        CHECK(test_spmm_staged());rc=0;goto done;
+    }
     if(argc==2 && (!strcmp(argv[1],"--sell-only") || !strcmp(argv[1],"--sell"))) {
         CHECK(test_spmv_sell(&s));rc=0;goto done;
     }

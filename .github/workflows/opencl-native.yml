@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -82,6 +82,11 @@ jobs:
           cat /tmp/sell.log
           grep -q '^Resident SELL certifications: 2/2$' /tmp/sell.log
           test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 ' /tmp/sell.log)" = 2
+          /tmp/opencl-csr --spmm-only
+          LIS_OPENCL_BLOCK_SPMM=1 /tmp/opencl-cg --block-spmm >/tmp/block-spmm.log 2>&1 || { cat /tmp/block-spmm.log; exit 1; }
+          cat /tmp/block-spmm.log
+          test "$(grep -c 'LIS OpenCL: block SpMM completed rows=7 rhs=5 tile=4' /tmp/block-spmm.log)" = 1
+          test "$(grep -c 'LIS OpenCL: block SpMM completed' /tmp/block-spmm.log)" = 1
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
           /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log

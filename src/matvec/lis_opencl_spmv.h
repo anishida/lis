@@ -342,3 +342,73 @@ static inline int lis_opencl_csr_spmv_cached(lis_opencl_state *s,int n,int nnz,
 {
     return lis_opencl_csr_spmv_local(s,n,n,nnz,ptr,idx,val,x,y);
 }
+
+/* Private block device primitive; caller owns a valid uploaded square CSR
+ * and distinct row-major buffers of n*nrhs doubles. A completion event
+ * is mandatory for the staged transaction. No scalar fallback here. */
+static inline int lis_opencl_spmm4_device(lis_opencl_state *s,int n,int nrhs,
+    cl_mem x,cl_mem y,cl_event *event)
+{
+    cl_kernel k=NULL;cl_int err;size_t global,groups;
+    int i,ok=0;
+    if(!s || s->disabled || n<=0 || nrhs<2 || nrhs>32 || !x || !y || x==y ||
+       !event || *event || !s->queue || (size_t)n>=SIZE_MAX/sizeof(int) ||
+       s->sizes[0]!=((size_t)n+1)*sizeof(int))return 0;
+    for(i=0;i<3;++i)if(!s->buffers[i] || !s->valid[i] || x==s->buffers[i] || y==s->buffers[i])return 0;
+    groups=((size_t)nrhs+3)/4;
+    if((size_t)n>SIZE_MAX/groups)return 0;
+    global=(size_t)n*groups;
+    k=lis_opencl_optional_kernel(s,"lis_csr_spmm4",&err);
+    if(!k || err!=CL_SUCCESS)goto done;
+    if(s->cl.clSetKernelArg(k,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(cl_int),&nrhs)!=CL_SUCCESS)goto done;
+    for(i=0;i<3;++i)if(s->cl.clSetKernelArg(k,(cl_uint)i+2,sizeof(cl_mem),&s->buffers[i])!=CL_SUCCESS)goto done;
+    if(s->cl.clSetKernelArg(k,5,sizeof(cl_mem),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,6,sizeof(cl_mem),&y)!=CL_SUCCESS)goto done;
+    if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,event)!=CL_SUCCESS || !*event)goto done;
+    ok=1;
+done:
+    if(k && s->cl.clReleaseKernel(k)!=CL_SUCCESS)ok=0;
+    return ok;
+}
+
+/* Initial public API adapter uses a private temporary state, not the
+ * resident solver's buffers. Publish only a complete finite block.
+ * The memory estimate covers host and device CSR/block payload, not
+ * runtime/driver overhead. */
+static inline int lis_opencl_csr_spmm_staged(lis_opencl_state *s,int n,int nnz,int nrhs,
+    const int *ptr,const int *idx,const double *val,const double *x,double *y)
+{
+    size_t sizes[5],count;int i,ok=0;size_t j;
+    cl_event event=NULL;cl_int status;
+    const uint64_t cap=UINT64_C(256)*1024*1024;
+    if(!s || s->disabled || n<=0 || n==INT_MAX || nnz<=0 || nrhs<2 || nrhs>32 ||
+       !ptr || !idx || !val || !x || !y || x==y ||
+       sizeof(int)!=sizeof(cl_int) || sizeof(double)!=sizeof(cl_double))return 0;
+    if(2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)nnz*(sizeof(int)+sizeof(double)))+
+       5*(uint64_t)n*nrhs*sizeof(double)>cap)return 0;
+    count=(size_t)n*nrhs;
+    if(ptr[0]!=0 || ptr[n]!=nnz)return 0;
+    for(i=0;i<n;++i)if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz)return 0;
+    for(i=0;i<nnz;++i)if(idx[i]<0 || idx[i]>=n || !isfinite(val[i]))return 0;
+    for(j=0;j<count;++j)if(!isfinite(x[j]))return 0;
+    sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)nnz*sizeof(int);
+    sizes[2]=(size_t)nnz*sizeof(double);sizes[3]=sizes[4]=count*sizeof(double);
+    if(!lis_opencl_state_init(s))goto done;
+    s->staged_structure_valid=0;
+    for(i=0;i<5;++i)if(!lis_opencl_reserve(s,i,sizes[i]))goto done;
+    for(i=0;i<3;++i)if(!lis_opencl_upload_matrix(s,i,i==0?(const void *)ptr:i==1?(const void *)idx:(const void *)val))goto done;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,s->buffers[3],CL_TRUE,0,sizes[3],x,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_spmm4_device(s,n,nrhs,s->buffers[3],s->buffers[4],&event))goto done;
+    if(s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizes[4],s->result,1,&event,NULL)!=CL_SUCCESS ||
+       s->cl.clGetEventInfo(event,CL_EVENT_COMMAND_EXECUTION_STATUS,sizeof(status),&status,NULL)!=CL_SUCCESS ||
+       status!=CL_COMPLETE)goto done;
+    status=s->cl.clReleaseEvent(event);event=NULL;
+    if(status!=CL_SUCCESS)goto done;
+    for(j=0;j<count;++j)if(!isfinite(s->result[j]))goto done;
+    memcpy(y,s->result,sizes[4]);ok=1;
+done:
+    if(event)s->cl.clReleaseEvent(event);
+    if(!ok)s->disabled=1;
+    return ok;
+}
