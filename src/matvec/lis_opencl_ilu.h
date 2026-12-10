@@ -829,67 +829,67 @@ static inline double lis_opencl_fsai_entry(const int *p,const int *j,const doubl
  * Normalize the principal block first, solve using Cholesky, then
  * undo diagonal scaling. Local SPD checks do not certify global SPD.
  * Caller owns private candidate arrays of n*cap entries. */
-/* Independent row arithmetic shared by serial and parallel preparation. */
+/* Deterministic independent row arithmetic. */
 static inline int lis_opencl_fsai_row(int i,const int *p,const int *j,const double *a,
     const double *root,int cap,int *gj,double *gv)
 {
     int k,q,m,pos,t,u,v,cols[LIS_NATIVE_FSAI_CAP],nz=0;
     double score[LIS_NATIVE_FSAI_CAP],c[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],
-        l[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],w[LIS_NATIVE_FSAI_CAP];
-        m=0;
-        for(q=p[i];q<p[i+1] && j[q]<i;++q){
-            double s=fabs((a[q]/root[i])/root[j[q]]);
-            if(!isfinite(s))return 0;
-            if(!s || cap==1)continue;
-            k=j[q];pos=0;
-            while(pos<m && (score[pos]>s || (score[pos]==s && cols[pos]<k)))++pos;
-            if(pos>=cap-1)continue;
-            if(m<cap-1)++m;
-            for(t=m-1;t>pos;--t){cols[t]=cols[t-1];score[t]=score[t-1];}
-            cols[pos]=k;score[pos]=s;
+    l[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],w[LIS_NATIVE_FSAI_CAP];
+    m=0;
+    for(q=p[i];q<p[i+1] && j[q]<i;++q){
+        double s=fabs((a[q]/root[i])/root[j[q]]);
+        if(!isfinite(s))return 0;
+        if(!s || cap==1)continue;
+        k=j[q];pos=0;
+        while(pos<m && (score[pos]>s || (score[pos]==s && cols[pos]<k)))++pos;
+        if(pos>=cap-1)continue;
+        if(m<cap-1)++m;
+        for(t=m-1;t>pos;--t){cols[t]=cols[t-1];score[t]=score[t-1];}
+        cols[pos]=k;score[pos]=s;
+    }
+    for(t=1;t<m;++t){k=cols[t];u=t;while(u && cols[u-1]>k){cols[u]=cols[u-1];--u;}cols[u]=k;}
+    cols[m++]=i;
+    memset(l,0,sizeof(l));
+    for(t=0;t<m;++t)for(u=0;u<=t;++u){
+        double s=t==u?1.:(lis_opencl_fsai_entry(p,j,a,cols[t],cols[u])/root[cols[t]])/root[cols[u]];
+        if(!isfinite(s))return 0;
+        c[t][u]=c[u][t]=s;
+        for(v=0;v<u;++v)s-=l[t][v]*l[u][v];
+        if(t==u){
+            if(!isfinite(s) || s<=64*DBL_EPSILON)return 0;
+            l[t][u]=sqrt(s);
+        }else{
+            l[t][u]=s/l[u][u];if(!isfinite(l[t][u]))return 0;
         }
-        for(t=1;t<m;++t){k=cols[t];u=t;while(u && cols[u-1]>k){cols[u]=cols[u-1];--u;}cols[u]=k;}
-        cols[m++]=i;
-        memset(l,0,sizeof(l));
-        for(t=0;t<m;++t)for(u=0;u<=t;++u){
-            double s=t==u?1.:(lis_opencl_fsai_entry(p,j,a,cols[t],cols[u])/root[cols[t]])/root[cols[u]];
-            if(!isfinite(s))return 0;
-            c[t][u]=c[u][t]=s;
-            for(v=0;v<u;++v)s-=l[t][v]*l[u][v];
-            if(t==u){
-                if(!isfinite(s) || s<=64*DBL_EPSILON)return 0;
-                l[t][u]=sqrt(s);
-            }else{
-                l[t][u]=s/l[u][u];if(!isfinite(l[t][u]))return 0;
-            }
-        }
+    }
+    for(t=0;t<m;++t){
+        double s=t==m-1?1.:0.;
+        for(u=0;u<t;++u)s-=l[t][u]*w[u];
+        w[t]=s/l[t][t];if(!isfinite(w[t]))return 0;
+    }
+    for(t=m-1;t>=0;--t){
+        double s=w[t];
+        for(u=t+1;u<m;++u)s-=l[u][t]*w[u];
+        w[t]=s/l[t][t];if(!isfinite(w[t]))return 0;
+    }
+    if(!(w[m-1]>0.))return 0;
+    {
+        double norm=0.,defect=0.,energy=0.,d=sqrt(w[m-1]);
         for(t=0;t<m;++t){
-            double s=t==m-1?1.:0.;
-            for(u=0;u<t;++u)s-=l[t][u]*w[u];
-            w[t]=s/l[t][t];if(!isfinite(w[t]))return 0;
+            double s=0.;
+            for(u=0;u<m;++u)s+=c[t][u]*w[u];
+            if(!isfinite(s))return 0;
+            energy+=(w[t]/d)*(s/d);
+            norm=fmax(norm,fabs(w[t]));defect=fmax(defect,fabs(s-(t==m-1?1.:0.)));
         }
-        for(t=m-1;t>=0;--t){
-            double s=w[t];
-            for(u=t+1;u<m;++u)s-=l[u][t]*w[u];
-            w[t]=s/l[t][t];if(!isfinite(w[t]))return 0;
+        if(!isfinite(energy) || fabs(energy-1.)>1e-8 || defect>1e-10*fmax(1.,norm))return 0;
+        for(t=0;t<m;++t){
+            double x=(w[t]/d)/root[cols[t]];
+            if(!isfinite(x) || (t==m-1 && !(x>0.)))return 0;
+            gj[nz]=cols[t];gv[nz++]=x;
         }
-        if(!(w[m-1]>0.))return 0;
-        {
-            double norm=0.,defect=0.,energy=0.,d=sqrt(w[m-1]);
-            for(t=0;t<m;++t){
-                double s=0.;
-                for(u=0;u<m;++u)s+=c[t][u]*w[u];
-                if(!isfinite(s))return 0;
-                energy+=(w[t]/d)*(s/d);
-                norm=fmax(norm,fabs(w[t]));defect=fmax(defect,fabs(s-(t==m-1?1.:0.)));
-            }
-            if(!isfinite(energy) || fabs(energy-1.)>1e-8 || defect>1e-10*fmax(1.,norm))return 0;
-            for(t=0;t<m;++t){
-                double x=(w[t]/d)/root[cols[t]];
-                if(!isfinite(x) || (t==m-1 && !(x>0.)))return 0;
-                gj[nz]=cols[t];gv[nz++]=x;
-            }
-        }
+    }
     return nz;
 }
 
@@ -922,7 +922,7 @@ static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,
         if(a[q]!=lis_opencl_fsai_entry(p,j,a,j[q],i))goto done;
     /* Charge a deterministic upper bound before starting any row solve.
      * Each row's actual selected count cannot exceed this lower-neighbor
-     * count, including normalized-score underflow. No shared counter race. */
+     * count, including normalized-score underflow. */
     for(i=0;i<n;++i){
         m=1;
         for(q=p[i];q<p[i+1] && j[q]<i && m<cap;++q)if(a[q]!=0.)++m;
@@ -934,7 +934,7 @@ static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,
         if(!gp[i+1])ok=0;
     }
     if(!ok)goto done;
-    /* Compact in row order after the team has joined. No extra n*cap
+    /* Compact in row order after all rows are computed. No extra n*cap
      * temporary and no arithmetic reordering within a factor row. */
     gp[0]=0;
     for(i=0;i<n;++i){

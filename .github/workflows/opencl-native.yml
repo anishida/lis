@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -108,6 +108,18 @@ jobs:
             fi
             test "$(grep -c 'NATIVE_ISAI .*certification=0' /tmp/isai-reject.log)" = 12
           done
+          /tmp/opencl-csr --fsai-only
+          for cap in 1 3 8; do
+            LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_FSAI_CAP=$cap /tmp/opencl-cg --fsai --require-resident >/tmp/fsai.log 2>&1 || { cat /tmp/fsai.log; exit 1; }
+            cat /tmp/fsai.log
+            test "$(grep -c 'NATIVE_FSAI .*certification=1' /tmp/fsai.log)" = 2
+            test "$(grep -c 'native FSAI selected cap=' /tmp/fsai.log)" = 2
+            test "$(grep -c 'native FSAI applications=[1-9][0-9]* spmv_launches=[1-9][0-9]*' /tmp/fsai.log)" = 2
+            test "$(grep -c 'NATIVE_FSAI .*certification=0' /tmp/fsai.log)" = 2
+          done
+          LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_FSAI_CAP=33 /tmp/opencl-cg --fsai >/tmp/fsai-reject.log 2>&1 || { cat /tmp/fsai-reject.log; exit 1; }
+          cat /tmp/fsai-reject.log
+          test "$(grep -c 'NATIVE_FSAI .*certification=0' /tmp/fsai-reject.log)" = 4
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
           /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log

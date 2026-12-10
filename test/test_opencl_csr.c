@@ -2594,6 +2594,74 @@ static int test_isai_rows(void)
     return 1;
 }
 
+static int test_fsai_factor(lis_opencl_state *s)
+{
+    enum { N=5,NNZ=N*N };
+    int p[N+1],j[NNZ],gp[N+1],gj[NNZ],i,k,t,u,cap,ok=0;
+    double a[NNZ],gv[NNZ],rhs[N],ref[N],tmp[N],got[N],q;
+    uint64_t work;
+    cl_mem db=NULL,dx=NULL;cl_int err;
+    for(i=0;i<N;++i){
+        p[i]=i*N;rhs[i]=1.+.2*i;
+        for(k=0;k<N;++k){
+            j[i*N+k]=k;
+            a[i*N+k]=i==k?3.+.1*i:.2/(1.+abs(i-k));
+        }
+    }
+    p[N]=NNZ;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!db || err!=CL_SUCCESS)goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!dx || err!=CL_SUCCESS)goto done;
+    for(cap=1;cap<=N;cap+=2){
+        if(!lis_opencl_fsai_build(N,NNZ,p,j,a,cap,gp,gj,gv,&work) || work>LIS_NATIVE_FSAI_WORK)goto done;
+        for(i=0;i<N;++i){
+            if(gp[i+1]-gp[i]!=(i+1<cap?i+1:cap) || gj[gp[i+1]-1]!=i)goto done;
+            q=0.;
+            for(t=gp[i];t<gp[i+1];++t)for(u=gp[i];u<gp[i+1];++u)
+                q+=gv[t]*a[gj[t]*N+gj[u]]*gv[u];
+            if(!isfinite(q) || fabs(q-1.)>1e-12)goto done;
+            if(cap==1 && fabs(gv[gp[i]]-1./sqrt(a[i*N+i]))>1e-12)goto done;
+            tmp[i]=0.;
+            for(t=gp[i];t<gp[i+1];++t)tmp[i]+=gv[t]*rhs[gj[t]];
+        }
+        memset(ref,0,sizeof(ref));
+        for(i=0;i<N;++i)for(t=gp[i];t<gp[i+1];++t)ref[gj[t]]+=gv[t]*tmp[i];
+        if(!lis_opencl_fsai_setup(s,N,NNZ,p,j,a,cap))goto done;
+        for(k=0;k<2;++k){
+            cl_mem out=k?db:dx;
+            if(s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+               !lis_opencl_fsai_apply(s,N,db,out) ||
+               s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,ref,N))goto done;
+        }
+        if(cap==N)for(i=0;i<N;++i){
+            q=0.;for(k=0;k<N;++k)q+=a[i*N+k]*got[k];
+            if(!isfinite(q) || fabs(q-rhs[i])>1e-12)goto done;
+        }
+        if(s->fsai.applies!=2 || s->fsai.launches!=4)goto done;
+        printf("FSAI cap=%d normalization product and alias PASS\n",cap);
+        lis_opencl_fsai_destroy(s);
+    }
+    /* Canonical CSR is required; reject repeated or unsorted columns. */
+    j[1]=j[0];
+    if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
+    j[1]=1;
+    j[0]=1;j[1]=0;
+    if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
+    j[0]=0;j[1]=1;
+    a[1]+=.125;
+    if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
+    a[N]=a[1]=10.;
+    if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,N) || s->fsai.ready)goto done;
+    puts("FSAI asymmetric and local non-SPD rejection PASS");
+    ok=1;
+done:
+    lis_opencl_fsai_destroy(s);
+    if(db)s->cl.clReleaseMemObject(db);
+    if(dx)s->cl.clReleaseMemObject(dx);
+    return ok;
+}
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2804,6 +2872,9 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--tns-only")) {
         CHECK(test_tns_polynomial(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--fsai-only")) {
+        CHECK(test_fsai_factor(&s));rc=0;goto done;
     }
     if(argc==2 && (!strcmp(argv[1],"--sell-only") || !strcmp(argv[1],"--sell"))) {
         CHECK(test_spmv_sell(&s));rc=0;goto done;
