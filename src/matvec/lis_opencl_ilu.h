@@ -522,6 +522,7 @@ static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)
     int i;
     if(degree<0 || degree>16 || !p->ready || p->n<=0 ||
        p->tns_enabled || p->tns_kernel || p->work || p->cmd_policy || p->batch ||
+       p->in_map || p->out_map || p->in_scale || p->out_scale || p->cooperative_enabled ||
        p->tri[0].mode || p->tri[1].mode ||
        !lis_opencl_size_mul((uintmax_t)p->n,sizeof(double),&bytes) ||
        bytes>SIZE_MAX/3 || 3*(uint64_t)bytes>UINT64_C(128)*1024*1024)return 0;
