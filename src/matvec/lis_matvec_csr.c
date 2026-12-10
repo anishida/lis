@@ -434,9 +434,12 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
         char *end;long degree;
         errno=0;degree=strtol(tns,&end,10);
-        if(errno || end==tns || *end || degree<0 || degree>16)return 0;
+        if(errno || end==tns || *end || degree<0 || degree>16) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: invalid TNS degree (expected 0..16); using CPU\n");
+            return 0;
+        }
         tns_degree=(int)degree;
-        if(tns_degree<0 || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+        if(method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
            lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
            (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
     }
