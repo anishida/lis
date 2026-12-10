@@ -2507,6 +2507,50 @@ done:
 }
 
 
+/* Host-only check of the actual bounded row builder, including full
+ * inverse, cap=1, noncanonical native order and invalid triangular input. */
+static int test_isai_rows(void)
+{
+    enum { N=6 };
+    int counts[N],idx[N][N],*indices[N],ptr[N+1],col[N*N];
+    double val[N][N],*values[N],d[N],out[N*N],a[N][N],inv[N][N];
+    uint64_t visits;
+    int upper,cap,i,j,k,q;
+    for(upper=0;upper<2;++upper){
+        memset(a,0,sizeof(a));
+        for(i=0;i<N;++i){
+            d[i]=.25+i*.025;indices[i]=idx[i];values[i]=val[i];counts[i]=0;
+            a[i][i]=upper?1./d[i]:1.;
+            for(j=N-1;j>=0;--j)if(upper?j>i:j<i){
+                k=counts[i]++;idx[i][k]=j;val[i][k]=.02*(1+i+j);a[i][j]=val[i][k];
+            }
+        }
+        for(cap=1;cap<=N;cap+=N-1){
+            if(!lis_native_isai_rows(N,upper,cap,0.,counts,indices,values,d,ptr,col,out,&visits) ||
+               !visits || visits>LIS_NATIVE_ISAI_WORK || ptr[0] || ptr[N]>N*cap)return 0;
+            memset(inv,0,sizeof(inv));
+            for(i=0;i<N;++i){
+                if(ptr[i+1]<=ptr[i] || ptr[i+1]-ptr[i]>cap)return 0;
+                for(q=ptr[i];q<ptr[i+1];++q){
+                    j=col[q];
+                    if(j<0 || j>=N || (q>ptr[i] && col[q-1]>=j) || !isfinite(out[q]))return 0;
+                    inv[i][j]=out[q];
+                }
+                if(cap==1 && inv[i][i]!=(upper?d[i]:1.))return 0;
+            }
+            if(cap==N)for(i=0;i<N;++i)for(j=0;j<N;++j){
+                double sum=0.;
+                for(k=0;k<N;++k)sum+=inv[i][k]*a[k][j];
+                if(fabs(sum-(i==j?1.:0.))>1e-12)return 0;
+            }
+        }
+        i=upper?0:N-1;idx[i][0]=i;
+        if(lis_native_isai_rows(N,upper,N,0.,counts,indices,values,d,ptr,col,out,&visits))return 0;
+    }
+    puts("PASS: native ISAI host inverse rows, cap and rejection");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2648,6 +2692,7 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
     CHECK(test_sell_host_refresh());
     puts("PASS: host SELL numeric refresh equals fresh packing (54 updates)");
+    CHECK(test_isai_rows());
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
     CHECK(!lis_opencl_generic_allowed(0,0,NULL,0,0));

@@ -148,6 +148,10 @@ without measured, certified CPU/GPU timings.
 
 Set `LIS_OPENCL_ILU_TNS_DEGREE=0..16` with native serial real FP64 FGMRES/ILUT, `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1` and `LIS_OPENCL_ADAPTIVE=0`. Unset preserves exact triangular substitution. Each factor applies initialization and a fixed number of Jacobi polynomial sweeps with immutable input and three bounded device scratch vectors (128 MiB payload). Existing ILUT factor setup and original CSR residual certification remain authoritative. Ordered/scaled/packed or symbolic factors, RAS, Schur, batch/command-buffer policy, other solvers, MPI and FP32/mixed are excluded from this initial path. Rejected trials use native CPU recovery. No public API/ABI change, automatic policy or physical GPU speed claim.
 
+## Experimental native ISAI (scalar FP64)
+
+Set `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1`, `LIS_OPENCL_ADAPTIVE=0` and `LIS_OPENCL_ILU_NATIVE_ISAI=1` for the serial real FP64 FGMRES/ILUT path. The adaptive sparse approximate inverses of L and U are constructed by bounded host row solves, using deterministic residual-driven pattern growth; apply with two existing scalar CSR device products. Row caps `LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP` / `LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP` default to 12/24 (range 1–64). `LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT` defaults to 20 (range 0–100); the cap can be reached before this local defect target, so the existing independent physical solve certificate remains mandatory. Estimated additional payload is bounded by 256 MiB and per-factor row-builder work by 200 million charged visits. Existing permutations/scaling are supported; packed factors, command buffers, MPI, mixed/FP32 solver paths and unsupported policies fall back to CPU. Only scalar FP64 inverse storage and one lane are supported here. No cross-solve inverse cache, packed inverse, recycling or default/ABI change. PoCL verifies correctness, not physical GPU speed.
+
 ## SpMV and fused vector tuning
 
 `LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.

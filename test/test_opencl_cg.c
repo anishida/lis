@@ -238,15 +238,65 @@ done:
 }
 #endif
 
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+static int isai_case(int m,int scaled,int rhs,int require)
+{
+    int n=m*m,i,j,rc=1;
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double a[100][100]={{0}},want[100],bv[100]={0},res=0.,norm=0.;
+    unsigned long before=lis_opencl_certified_count(),delta;
+    char opt[256];
+    if(n>100)return 1;
+    for(i=0;i<n;++i){
+        a[i][i]=4.2;
+        if(i%m)a[i][i-1]=-1.5;
+        if(i%m!=m-1)a[i][i+1]=-.5;
+        if(i>=m)a[i][i-m]=-1.;
+        if(i+m<n)a[i][i+m]=-1.;
+        want[i]=rhs==0?sin(.21*(i+1)):rhs==1?cos(.37*(i+1)):-sin(.21*(i+1));
+    }
+    if(scaled)for(i=0;i<n;++i)for(j=0;j<n;++j)a[i][j]*=(1.+.1*(i%7))*(1.+.2*(j%5));
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;
+    for(i=0;i<n;++i)for(j=0;j<n;++j)if(a[i][j]){
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A))goto done;
+        bv[i]+=a[i][j]*want[j];
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
+    for(i=0;i<n;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,bv[i],b))goto done;
+    snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop 0.005 -ilut_rate 8 -ilut_rcm %d -ilut_row_scale %d -ilut_equil %d -ilutp 0",scaled,scaled,scaled);
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver) || lis_solve(A,b,x,solver) ||
+       solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-8)goto done;
+    for(i=0;i<n;++i){
+        double ax=0.;
+        if(!isfinite(x->value[i]))goto done;
+        for(j=0;j<n;++j)ax+=a[i][j]*x->value[j];
+        res=hypot(res,bv[i]-ax);norm=hypot(norm,bv[i]);
+    }
+    delta=lis_opencl_certified_count()-before;
+    if(!(norm>0. && res/norm<=1e-8) || delta!=(unsigned long)require)goto done;
+    printf("NATIVE_ISAI rows=%d scaled=%d rhs=%d iterations=%d residual=%.17g certification=%lu\n",n,scaled,rhs,(int)solver->iter,res/norm,delta);
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    if(rc)fprintf(stderr,"FAIL native ISAI m=%d scaled=%d rhs=%d require=%d\n",m,scaled,rhs,require);
+    return rc;
+}
+#endif
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0,block=0,tns=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,block=0,tns=0,isai=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
         else if(!strcmp(argv[1],"--block-spmm")) block=1;
         else if(!strcmp(argv[1],"--tns")) tns=1;
+        else if(!strcmp(argv[1],"--isai")) isai=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -270,6 +320,15 @@ int main(int argc,char **argv)
         for(m=8;m<=10;m+=2)for(j=0;j<3;++j)rc|=tns_case(m,0,j,strict,0,"fgmres");
         rc|=tns_case(8,1,0,0,0,"fgmres");
         rc|=tns_case(8,0,1,0,0,"gmres");
+#else
+        rc=77;
+#endif
+        lis_finalize();return rc;
+    }
+    if(isai) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        int m,s,r;
+        for(m=8;m<=10;m+=2)for(s=0;s<2;++s)for(r=0;r<3;++r)rc|=isai_case(m,s,r,strict);
 #else
         rc=77;
 #endif
