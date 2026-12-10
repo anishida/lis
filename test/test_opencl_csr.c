@@ -2300,10 +2300,37 @@ done:
     return ok;
 }
 
+static cl_uint mock_auto_cu,mock_auto_mhz;
+static cl_device_info mock_auto_fail;
+static cl_int CL_API_CALL test_auto_weight_info(cl_device_id dev,cl_device_info key,
+    size_t bytes,void *out,size_t *actual)
+{
+    cl_uint v;
+    if(!dev || key==mock_auto_fail || bytes<sizeof(v) || !out)return CL_INVALID_VALUE;
+    if(key==CL_DEVICE_MAX_COMPUTE_UNITS)v=mock_auto_cu;
+    else if(key==CL_DEVICE_MAX_CLOCK_FREQUENCY)v=mock_auto_mhz;
+    else return CL_INVALID_VALUE;
+    memcpy(out,&v,sizeof(v));if(actual)*actual=sizeof(v);
+    return CL_SUCCESS;
+}
+
 static int test_multi_policy(void)
 {
     long ord[LIS_OPENCL_MULTI_LIMIT];
     int n,c,k,lo,hi;
+    {
+        lis_opencl_state mock={0};
+        mock.device=(cl_device_id)(uintptr_t)1;
+        mock.cl.clGetDeviceInfo=test_auto_weight_info;
+        mock_auto_cu=64;mock_auto_mhz=1500;mock_auto_fail=0;
+        if(lis_opencl_multi_auto_weight(&mock)!=96000u)return 0;
+        mock_auto_cu=UINT_MAX;mock_auto_mhz=UINT_MAX;
+        if(lis_opencl_multi_auto_weight(&mock)!=1000000u)return 0;
+        mock_auto_fail=CL_DEVICE_MAX_CLOCK_FREQUENCY;
+        if(lis_opencl_multi_auto_weight(&mock))return 0;
+        mock_auto_fail=0;mock_auto_cu=0;
+        if(lis_opencl_multi_auto_weight(&mock))return 0;
+    }
     if(lis_opencl_multi_parse("0,2,1",ord)!=3 || ord[0]!=0 || ord[1]!=2 || ord[2]!=1 ||
        lis_opencl_multi_parse("0,0",ord) || lis_opencl_multi_parse("0,",ord) ||
        lis_opencl_multi_parse("-1,2",ord) || lis_opencl_multi_parse("0",ord)) return 0;
@@ -2380,6 +2407,11 @@ static int test_multi_runtime(void)
     if(!have_two) {
         puts("SKIP: second compatible device absent; multi-device failure leaves output unchanged");
         ok=1;goto done;
+    }
+    { const int empty_slice[]={0,0,0,10,10,10};
+      if(lis_opencl_multi_spmv(&p,5,10,empty_slice,idx,val,x,y,"0,1") ||
+         p.disabled || p.device || p.count)goto done;
+      for(i=0;i<5;++i)if(y[i]!=-99)goto done;
     }
     if(!lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,1") || !matches(y,ref,5)) goto done;
     if(!lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,1") || !matches(y,ref,5) ||

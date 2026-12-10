@@ -46,6 +46,18 @@ static int lis_opencl_multi_boundary(int n,int count,int k)
     return (n/count)*k+(k<n%count?k:n%count);
 }
 
+/* A zero score means unavailable metadata, never a zero partition weight. */
+static unsigned lis_opencl_multi_auto_weight(const lis_opencl_state *s)
+{
+    cl_uint cu=0,mhz=0;uint64_t score;
+    if(!s || !s->device || !s->cl.clGetDeviceInfo ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_COMPUTE_UNITS,sizeof(cu),&cu,NULL)!=CL_SUCCESS ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_CLOCK_FREQUENCY,sizeof(mhz),&mhz,NULL)!=CL_SUCCESS ||
+       !cu || !mhz)return 0;
+    score=(uint64_t)cu*mhz;
+    return (unsigned)(score>1000000u?1000000u:score);
+}
+
 static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
     const int *ptr,const int *idx,const double *val,const double *x,double *y,
     const char *selection)
@@ -55,7 +67,7 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
     int *row=NULL,bounds[LIS_OPENCL_MULTI_LIMIT+1],new_devices=!p->device;
     const char *weight_policy=new_devices?getenv("LIS_OPENCL_FP64_MULTI_WEIGHTS"):NULL;
     size_t sizes[5],width=0;
-    if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<=0 || !ptr || !idx || !val || !x || !y ||
+    if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<count || !ptr || !idx || !val || !x || !y ||
        (size_t)n>=SIZE_MAX/sizeof(int) || (size_t)n>SIZE_MAX/sizeof(double) ||
        (size_t)nnz>SIZE_MAX/sizeof(double) || ptr[0]!=0 || ptr[n]!=nnz) return 0;
     for(i=0;i<n;++i) if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz) return 0;
@@ -85,14 +97,13 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
         if(weight_policy && !strcmp(weight_policy,"auto")) {
             for(i=0;i<count;++i) {
                 lis_opencl_state *s=&p->device[i];
-                cl_uint cu=0,mhz=0;uint64_t score;
                 if(!lis_opencl_state_init_ordinal(s,ord[i]))goto fail;
                 for(j=0;j<i;++j)if(p->device[j].device==s->device)goto fail;
-                if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_COMPUTE_UNITS,sizeof(cu),&cu,NULL)!=CL_SUCCESS ||
-                   s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_CLOCK_FREQUENCY,sizeof(mhz),&mhz,NULL)!=CL_SUCCESS || !cu || !mhz) {
+                p->weights[i]=lis_opencl_multi_auto_weight(s);
+                if(!p->weights[i]) {
+                    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 auto weights unavailable; using equal rows\n");
                     p->weighted=0;memset(p->weights,0,sizeof(p->weights));break;
                 }
-                score=(uint64_t)cu*mhz;p->weights[i]=(unsigned)(score>1000000u?1000000u:score);
             }
         }
     } else if(p->count!=count || memcmp(p->ordinal,ord,(size_t)count*sizeof(long))) goto fail;
