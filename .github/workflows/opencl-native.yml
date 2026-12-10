@@ -110,10 +110,10 @@ jobs:
           done
           /tmp/opencl-csr --fsai-only
           for cap in 1 3 8; do
-            LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_FSAI_CAP=$cap /tmp/opencl-cg --fsai --require-resident >/tmp/fsai.log 2>&1 || { cat /tmp/fsai.log; exit 1; }
+            LIS_OPENCL_VERBOSE=1 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_FSAI_CAP=$cap /tmp/opencl-cg --fsai --require-resident >/tmp/fsai.log 2>&1 || { cat /tmp/fsai.log; exit 1; }
             cat /tmp/fsai.log
             test "$(grep -c 'NATIVE_FSAI .*certification=1' /tmp/fsai.log)" = 2
-            test "$(grep -c 'native FSAI selected cap=' /tmp/fsai.log)" = 2
+            test "$(grep -c "native FSAI selected cap=$cap " /tmp/fsai.log)" = 2
             test "$(grep -c 'native FSAI applications=[1-9][0-9]* spmv_launches=[1-9][0-9]*' /tmp/fsai.log)" = 2
             test "$(grep -c 'NATIVE_FSAI .*certification=0' /tmp/fsai.log)" = 2
           done
