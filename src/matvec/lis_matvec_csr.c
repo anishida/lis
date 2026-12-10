@@ -443,6 +443,17 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
            lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
            (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
     }
+    {
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+        const char *storage=getenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE"),*lanes=getenv("LIS_OPENCL_ILU_NATIVE_ISAI_LANES");
+        if(isai && strcmp(isai,"0") &&
+           (strcmp(isai,"1") || tns || (storage && strcmp(storage,"fp64")) ||
+            (lanes && strcmp(lanes,"1")) || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+            lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1))) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI unsupported configuration; using CPU\n");
+            return 0;
+        }
+    }
     if(lis_opencl_current_scope->precision>0) {
         int mode=lis_opencl_current_scope->precision;
         accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
@@ -576,7 +587,8 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     const char *name=method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES";
     /* All ranks enter the eligibility vote even when their environment
      * differs or a local scope allocation failed. */
-    ok=lis_opencl_mpi_requested(method) && !getenv("LIS_OPENCL_ILU_TNS_DEGREE") && state && !state->disabled && mode>=0 &&
+    ok=lis_opencl_mpi_requested(method) && !getenv("LIS_OPENCL_ILU_TNS_DEGREE") && (!getenv("LIS_OPENCL_ILU_NATIVE_ISAI") ||
+        !strcmp(getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),"0")) && state && !state->disabled && mode>=0 &&
         r && solver->x && solver->b && solver->precon &&
         solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
         solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE &&
