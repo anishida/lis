@@ -601,6 +601,23 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI);
 }
 
+/* Check the same device-payload policy before detached host candidate
+ * vectors are allocated by the flexible solver. */
+int lis_opencl_recycle_candidate_allowed(LIS_SOLVER solver,int target)
+{
+    LIS_MATRIX A;
+    if(!lis_opencl_gcrodr_requested(solver) || lis_opencl_current_scope->state.disabled)return 0;
+    A=solver->A;
+    if(!A || A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->np!=A->n ||
+       target<=0 || !lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],
+                                           getenv("LIS_OPENCL_TRIAL_MAXITER")))return 0;
+    if(!lis_opencl_recycle_workspace_ok(A->n,A->nnz,solver->options[LIS_OPTIONS_RESTART],target)) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: recycle workspace budget exceeded; using CPU\n");
+        return 0;
+    }
+    return 1;
+}
+
 void lis_opencl_gcrodr_prepare(LIS_SOLVER solver)
 {
     if(lis_opencl_gcrodr_requested(solver)) lis_opencl_current_scope->cpu_only_spmv=1;
@@ -654,10 +671,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     state=&lis_opencl_current_scope->state;
     if(state->disabled) return 0;
     state->cache_allowed=1;
-    if(!lis_opencl_recycle_workspace_ok(A->n,A->nnz,solver->options[LIS_OPTIONS_RESTART],target)) {
-        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: GCRO-DR recycle workspace budget exceeded; using CPU\n");
-        return 0;
-    }
+    if(!lis_opencl_recycle_candidate_allowed(solver,target))return 0;
     snap.capacity=target;snap.zu=zc;snap.c=cc;snap.u=uc;
     accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
         solver->b->value,r->value,diagonal,solver->x->value,bnrm,solver->tol,budget,
@@ -724,10 +738,7 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
     state=&lis_opencl_current_scope->state;
     if(state->disabled) return 0;
     state->cache_allowed=1;
-    if(!lis_opencl_recycle_workspace_ok(A->n,A->nnz,solver->options[LIS_OPTIONS_RESTART],target)) {
-        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FGCRO-DR recycle workspace budget exceeded; using CPU\n");
-        return 0;
-    }
+    if(!lis_opencl_recycle_candidate_allowed(solver,target))return 0;
     snap.capacity=target;snap.w=w;snap.zu=z;snap.c=c;snap.seedw=seedw;
     accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
         solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,solver->tol,budget,

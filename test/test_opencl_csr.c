@@ -557,6 +557,66 @@ static int test_recycle_dynamic(lis_opencl_state *s)
     return 1;
 }
 
+/* Deterministically exercise resize ownership without depending on which
+ * Ritz values a particular eigensolver chooses on this small problem. */
+static int resize_selection,resize_bad_first,resize_calls;
+static int test_recycle_resize_select(int p,int q,const double *G,const double *F,
+    int wanted,double *coef)
+{
+    int i,j,count=resize_selection;
+    if(q!=p+1 || !G || !F || count>wanted || count>p)return -1;
+    ++resize_calls;
+    for(j=0;j<count;++j)for(i=0;i<p;++i)
+        coef[i+j*p]=i==((resize_bad_first && resize_calls==1)?0:j)?1.:0.;
+    return count;
+}
+
+static int test_recycle_resize(lis_opencl_state *s)
+{
+    enum { N=12,K=2 };
+    int ptr[N+1],idx[N],phase,i,j,k,it,old=1;
+    double a[N],b[N],x[N],z[K][N],c[K][N],first[N]={1.},resid,norm,dot;
+    double *zu[]={z[0],z[1]},*images[]={c[0],c[1]};
+    const double *seed[]={first,NULL};
+    lis_opencl_recycle_export snap={0};
+    for(i=0;i<N;++i){ptr[i]=idx[i]=i;a[i]=1.+.125*i;b[i]=1.;}
+    ptr[N]=N;
+    snap.capacity=K;snap.zu=zu;snap.c=images;
+    for(phase=0;phase<3;++phase) {
+        resize_selection=phase==1?1:2;resize_bad_first=phase==2;resize_calls=0;
+        memset(x,0,sizeof(x));it=-1;resid=99.;
+        if(!lis_opencl_gmres_trial_recycle_export(s,N,N,ptr,idx,a,b,b,NULL,x,
+            1./sqrt((double)N),1e-12,150,4,&it,&resid,old,seed,K,
+            test_recycle_resize_select,NULL,&snap) ||
+            snap.count!=resize_selection || snap.updates<1 || resize_calls<1 ||
+            (phase==2 && snap.rejects<1) || !isfinite(resid) || resid>1e-12)return 0;
+        norm=0.;
+        for(i=0;i<N;++i)norm=hypot(norm,b[i]-a[i]*x[i]);
+        if(norm/sqrt((double)N)>1e-12)return 0;
+        for(j=0;j<snap.count;++j) {
+            for(i=0;i<N;++i)if(!isfinite(z[j][i]) || fabs(a[i]*z[j][i]-c[j][i])>1e-8)return 0;
+            for(k=0;k<=j;++k) {
+                dot=0.;for(i=0;i<N;++i)dot+=c[j][i]*c[k][i];
+                if(!isfinite(dot) || fabs(dot-(j==k?1.:0.))>1e-8)return 0;
+            }
+        }
+        old=snap.count;seed[0]=z[0];seed[1]=z[1];
+    }
+    /* A rejected seed must leave both the old basis and the output intact. */
+    { double before_z[K][N],before_c[K][N],before_x[N];
+      const double *bad[]={z[0],z[0]};
+      memcpy(before_z,z,sizeof(z));memcpy(before_c,c,sizeof(c));
+      memset(x,0,sizeof(x));memcpy(before_x,x,sizeof(x));it=-1;resid=99.;
+      if(lis_opencl_gmres_trial_recycle_export(s,N,N,ptr,idx,a,b,b,NULL,x,
+          1./sqrt((double)N),1e-12,150,4,&it,&resid,2,bad,K,
+          test_recycle_resize_select,NULL,&snap) ||
+          memcmp(before_z,z,sizeof(z)) || memcmp(before_c,c,sizeof(c)) ||
+          memcmp(before_x,x,sizeof(x)) || it!=-1 || resid!=99.)return 0;
+    }
+    puts("PASS: recycle growth 1->2, shrink 2->1, rejected candidate and recovery");
+    return 1;
+}
+
 static int test_gmres_update(lis_opencl_state *s)
 {
     enum { N=513, K=128 };
@@ -3259,6 +3319,7 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_recycle_workspace_ok(INT_MAX,INT_MAX,LIS_OPENCL_GMRES_LIMIT,LIS_OPENCL_GMRES_LIMIT-1));
     CHECK(!lis_opencl_recycle_workspace_ok(4,4,3,3));
     CHECK(test_recycle_dynamic(&s));
+    CHECK(test_recycle_resize(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     CHECK(test_spmv_sell(&s));
