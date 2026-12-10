@@ -95,7 +95,7 @@ jobs:
             test "$(grep -c "native TNS degree=$degree applications=[1-9][0-9]* launches=[1-9][0-9]*" /tmp/tns.log)" = 6
           done
           LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/opencl-cg --tns
-          LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --isai --require-resident >/tmp/isai.log 2>&1 || { cat /tmp/isai.log; exit 1; }
+          LIS_OPENCL_VERBOSE=1 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --isai --require-resident >/tmp/isai.log 2>&1 || { cat /tmp/isai.log; exit 1; }
           cat /tmp/isai.log
           test "$(grep -c 'NATIVE_ISAI .*certification=1' /tmp/isai.log)" = 12
           test "$(grep -c 'native ISAI selected .*exact_factor_uploads=0' /tmp/isai.log)" = 12
