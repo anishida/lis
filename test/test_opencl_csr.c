@@ -2390,7 +2390,10 @@ static int test_spmm_staged(void)
         if(lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,x) ||
            memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
     }
-    /* A failed completion event must not publish the staged output. */
+    /* A failed completion event must not publish the staged output.
+     * Use a sentinel distinct from the correct result, not a previous solve. */
+    memset(y,0xa5,(size_t)N*k*sizeof(double));
+    memcpy(before,y,(size_t)N*k*sizeof(double));
     s.cl.clGetEventInfo=failed_spmv_event_status;
     if(lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,y) ||
        !s.disabled || memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
