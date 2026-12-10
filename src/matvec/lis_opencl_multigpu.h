@@ -7,6 +7,8 @@
 typedef struct {
     int count,disabled;
     long ordinal[LIS_OPENCL_MULTI_LIMIT];
+    unsigned weights[LIS_OPENCL_MULTI_LIMIT];
+    int weighted;
     lis_opencl_state *device;
 } lis_opencl_multi;
 
@@ -50,32 +52,66 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
 {
     long ord[LIS_OPENCL_MULTI_LIMIT];
     int count=lis_opencl_multi_parse(selection,ord),i,j,lo,hi,first,last,k;
-    int *row=NULL;
-    size_t sizes[5],width;
+    int *row=NULL,bounds[LIS_OPENCL_MULTI_LIMIT+1],new_devices=!p->device;
+    const char *weight_policy=getenv("LIS_OPENCL_FP64_MULTI_WEIGHTS");
+    size_t sizes[5],width=0;
     if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<=0 || !ptr || !idx || !val || !x || !y ||
        (size_t)n>=SIZE_MAX/sizeof(int) || (size_t)n>SIZE_MAX/sizeof(double) ||
        (size_t)nnz>SIZE_MAX/sizeof(double) || ptr[0]!=0 || ptr[n]!=nnz) return 0;
     for(i=0;i<n;++i) if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz) return 0;
     for(i=0;i<nnz;++i) if(idx[i]<0 || idx[i]>=n) return 0;
-    /* Empty slices are a property of this matrix, not a device failure.
-     * Reject before touching the cached states so another matrix can retry. */
-    for(i=0;i<count;++i)
-        if(ptr[lis_opencl_multi_boundary(n,count,i)]==
-           ptr[lis_opencl_multi_boundary(n,count,i+1)]) return 0;
+    /* Manual weights are validated before device discovery. Default
+     * equal-row policy preserves the early empty-slice rejection. */
+    if(!p->device && weight_policy && strcmp(weight_policy,"auto")) {
+        unsigned w[LIS_OPENCL_MULTI_LIMIT];
+        if(!lis_opencl_partition_weights(weight_policy,count,w) ||
+           !lis_opencl_partition_nnz(n,nnz,ptr,count,w,bounds))return 0;
+    }
+    if(!p->device && !weight_policy) {
+        for(i=0;i<=count;++i)bounds[i]=lis_opencl_multi_boundary(n,count,i);
+        for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]])return 0;
+    }
     if(!p->device) {
         p->device=calloc((size_t)count,sizeof(*p->device));
         if(!p->device) goto fail;
         p->count=count;memcpy(p->ordinal,ord,(size_t)count*sizeof(long));
+        if(weight_policy) {
+            p->weighted=1;
+            if(strcmp(weight_policy,"auto") && !lis_opencl_partition_weights(weight_policy,count,p->weights))goto fail;
+        }
+        if(weight_policy && !strcmp(weight_policy,"auto")) {
+            for(i=0;i<count;++i) {
+                lis_opencl_state *s=&p->device[i];
+                cl_uint cu=0,mhz=0;uint64_t score;
+                if(!lis_opencl_state_init_ordinal(s,ord[i]))goto fail;
+                for(j=0;j<i;++j)if(p->device[j].device==s->device)goto fail;
+                if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_COMPUTE_UNITS,sizeof(cu),&cu,NULL)!=CL_SUCCESS ||
+                   s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_CLOCK_FREQUENCY,sizeof(mhz),&mhz,NULL)!=CL_SUCCESS || !cu || !mhz) {
+                    p->weighted=0;continue;
+                }
+                score=(uint64_t)cu*mhz;p->weights[i]=(unsigned)(score>1000000u?1000000u:score);
+            }
+        }
     } else if(p->count!=count || memcmp(p->ordinal,ord,(size_t)count*sizeof(long))) goto fail;
-    width=(size_t)(n/count)+(n%count!=0);
+    if(p->weighted) {
+        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,p->weights,bounds))return 0;
+    }else{
+        for(i=0;i<=count;++i)bounds[i]=lis_opencl_multi_boundary(n,count,i);
+        for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]])return 0;
+    }
+    for(i=0;i<count;++i) {
+        size_t rows=(size_t)(bounds[i+1]-bounds[i]);if(rows>width)width=rows;
+        if(new_devices && p->weighted && lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: FP64 partition device=%ld rows=%d nnz=%d weight=%u\n",ord[i],
+                bounds[i+1]-bounds[i],ptr[bounds[i+1]]-ptr[bounds[i]],p->weights[i]);
+    }
     row=malloc((width+1)*sizeof(int));
     if(!row) goto fail;
     /* Submit each slice before the readback phase. Uploads are blocking
      * per device, while previously submitted kernels may run in parallel. */
     for(i=0;i<count;++i) {
         lis_opencl_state *s=&p->device[i];
-        lo=lis_opencl_multi_boundary(n,count,i);
-        hi=lis_opencl_multi_boundary(n,count,i+1);
+        lo=bounds[i];hi=bounds[i+1];
         first=ptr[lo];last=ptr[hi];
         if(!lis_opencl_state_init_ordinal(s,ord[i])) goto fail;
         for(j=0;j<i;++j) if(p->device[j].device==s->device) goto fail;
@@ -101,7 +137,7 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
     /* Commit only when every device succeeded, including x==y callers. */
     for(i=0;i<count;++i) {
         lis_opencl_state *s=&p->device[i];
-        lo=lis_opencl_multi_boundary(n,count,i);
+        lo=bounds[i];
         memcpy(y+lo,s->result,s->sizes[4]);
     }
     free(row);

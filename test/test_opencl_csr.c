@@ -2326,6 +2326,34 @@ static int test_multi_policy(void)
            p.disabled || p.device || p.count ||
            y[0]!=-99 || y[1]!=-99 || y[2]!=-99 || y[3]!=-99) return 0;
     }
+    {
+        const int ptr[]={0,1,2,10,11,12,20};
+        const int huge[]={0,1,INT_MAX-1,INT_MAX};
+        const int empty[]={0,0,0,1,1};
+        unsigned w[2];int b[3];
+        if(!lis_opencl_partition_weights("1,1",2,w) ||
+           !lis_opencl_partition_nnz(6,20,ptr,2,w,b) || b[0]!=0 || b[1]!=3 || b[2]!=6 ||
+           !lis_opencl_partition_weights("3,1",2,w) ||
+           !lis_opencl_partition_nnz(6,20,ptr,2,w,b) || b[1]!=5 ||
+           !lis_opencl_partition_weights("1000000,1000000",2,w) ||
+           !lis_opencl_partition_nnz(3,INT_MAX,huge,2,w,b) ||
+           b[1]<1 || b[1]>2 ||
+           lis_opencl_partition_nnz(4,1,empty,2,w,b) ||
+           lis_opencl_partition_weights("0,1",2,w) ||
+           lis_opencl_partition_weights("1,2,3",2,w) ||
+           lis_opencl_partition_weights("1,1000001",2,w) ||
+           lis_opencl_partition_weights("1,",2,w) ||
+           lis_opencl_partition_weights("1, 2",2,w) ||
+           lis_opencl_partition_weights("+1,2",2,w) ||
+           lis_opencl_partition_weights("1,2",0,w) ||
+           lis_opencl_partition_weights("1,2",17,w) ||
+           lis_opencl_partition_weights("1,2",2,NULL) ||
+           lis_opencl_partition_nnz(6,20,NULL,2,w,b))return 0;
+        /* Tie at 5 nonzeros chooses the lower row boundary (4 vs 6). */
+        {const int tie[]={0,4,6,10};unsigned eq[]={1,1};
+         if(!lis_opencl_partition_nnz(3,10,tie,2,eq,b) || b[1]!=1)return 0;}
+        puts("PASS: shared FP64/FP32 weighted nonzero partition policy");
+    }
     return lis_opencl_multi_boundary(INT_MAX,16,16)==INT_MAX;
 }
 
@@ -2356,6 +2384,13 @@ static int test_multi_runtime(void)
     if(!lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,1") || !matches(y,ref,5)) goto done;
     if(!lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,1") || !matches(y,ref,5) ||
        p.device[0].matrix_uploads!=3 || p.device[1].matrix_uploads!=3) goto done;
+    if(getenv("LIS_OPENCL_FP64_MULTI_WEIGHTS") &&
+       !strcmp(getenv("LIS_OPENCL_FP64_MULTI_WEIGHTS"),"3,1")){
+        if(!p.weighted || p.weights[0]!=3 || p.weights[1]!=1 ||
+           p.device[0].sizes[4]!=4*sizeof(double) ||
+           p.device[1].sizes[4]!=sizeof(double))goto done;
+        puts("PASS: actual weighted two-device FP64 CSR split 8/2 nnz");
+    }
     puts("PASS: actual two-device CSR row partition and matrix reuse");
     ok=1;
 done:

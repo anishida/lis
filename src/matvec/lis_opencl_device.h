@@ -422,3 +422,41 @@ static inline double lis_opencl_cpu_proxy(int n,int nnz,const int *ptr,const int
 done:
     free(z);free(ax);free(input);return result;
 }
+
+/* Shared real FP32/FP64 nonzero-weighted partition policy. */
+/* Parse positive bounded integer weights (not device IDs). */
+static inline int lis_opencl_partition_weights(const char *text,int count,unsigned *weights)
+{
+    int i;char *end;unsigned long v;
+    if(!text || !weights || count<2 || count>16)return 0;
+    for(i=0;i<count;++i){
+        if(*text<'0' || *text>'9')return 0;
+        errno=0;v=strtoul(text,&end,10);
+        if(errno || v<1 || v>1000000ul || (i+1<count?*end!=',':*end!=0))return 0;
+        weights[i]=(unsigned)v;
+        text=end+(i+1<count);
+    }
+    return 1;
+}
+/* Split by cumulative nonzeros, retaining at least one row per device.
+ * Tie chooses the lower row boundary. Never split a CSR row. */
+static inline int lis_opencl_partition_nnz(int n,int nnz,const int *ptr,int count,const unsigned *weights,int *bounds)
+{
+    uint64_t total=0,cum=0;int i,lo,hi,mid,min,max;
+    if(n<count || count<2 || count>16 || nnz<=0 || !ptr || !weights || !bounds || ptr[0]!=0 || ptr[n]!=nnz)return 0;
+    for(i=0;i<count;++i){if(!weights[i] || weights[i]>1000000u)return 0;total+=weights[i];}
+    bounds[0]=0;bounds[count]=n;
+    for(i=1;i<count;++i){
+        uint64_t target,lower,upper;
+        cum+=weights[i-1];target=((uint64_t)nnz*cum+total/2)/total;
+        min=bounds[i-1]+1;max=n-(count-i);lo=min;hi=max;
+        while(lo<hi){mid=lo+(hi-lo)/2;if((uint64_t)ptr[mid]<target)lo=mid+1;else hi=mid;}
+        if(lo>min && (uint64_t)ptr[lo]>=target){
+            lower=(uint64_t)ptr[lo-1];upper=(uint64_t)ptr[lo];
+            if(lower>=target || target-lower<=upper-target)--lo;
+        }
+        bounds[i]=lo;
+    }
+    for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]])return 0;
+    return 1;
+}

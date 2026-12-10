@@ -46,42 +46,11 @@ static int lis_opencl_fp32_multi_boundary(int n,int count,int k)
     return (n/count)*k+(k<n%count?k:n%count);
 }
 
-/* Parse positive bounded integer weights (not device IDs). */
+/* Compatibility names retained for the existing FP32 policy tests. */
 static inline int lis_fp32_multi_weights(const char *text,int count,unsigned *weights)
-{
-    int i;char *end;unsigned long v;
-    if(!text)return 0;
-    for(i=0;i<count;++i){
-        if(*text<'0' || *text>'9')return 0;
-        errno=0;v=strtoul(text,&end,10);
-        if(errno || v<1 || v>1000000ul || (i+1<count?*end!=',':*end!=0))return 0;
-        weights[i]=(unsigned)v;
-        text=end+(i+1<count);
-    }
-    return 1;
-}
-/* Split by cumulative nonzeros, retaining at least one row per device.
- * Tie chooses the lower row boundary. Never split a CSR row. */
+{return lis_opencl_partition_weights(text,count,weights);}
 static inline int lis_fp32_multi_partition(int n,int nnz,const int *ptr,int count,const unsigned *weights,int *bounds)
-{
-    uint64_t total=0,cum=0;int i,lo,hi,mid,min,max;
-    if(n<count || count<2 || count>LIS_OPENCL_MULTI_LIMIT || nnz<=0)return 0;
-    for(i=0;i<count;++i){if(!weights[i] || weights[i]>1000000u)return 0;total+=weights[i];}
-    bounds[0]=0;bounds[count]=n;
-    for(i=1;i<count;++i){
-        uint64_t target,lower,upper;
-        cum+=weights[i-1];target=((uint64_t)nnz*cum+total/2)/total;
-        min=bounds[i-1]+1;max=n-(count-i);lo=min;hi=max;
-        while(lo<hi){mid=lo+(hi-lo)/2;if((uint64_t)ptr[mid]<target)lo=mid+1;else hi=mid;}
-        if(lo>min && (uint64_t)ptr[lo]>=target){
-            lower=(uint64_t)ptr[lo-1];upper=(uint64_t)ptr[lo];
-            if(lower>=target || target-lower<=upper-target)--lo;
-        }
-        bounds[i]=lo;
-    }
-    for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]])return 0;
-    return 1;
-}
+{return lis_opencl_partition_nnz(n,nnz,ptr,count,weights,bounds);}
 static int lis_opencl_fp32_multi_spmv_local(lis_opencl_fp32_multi *p,int n,int np,int nnz,
     const int *ptr,const int *idx,const float *val,const float *x,float *y,
     const char *selection)
