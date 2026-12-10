@@ -143,11 +143,11 @@ static void test_defaults(void)
 {
     LIS_SOLVER s = NULL;
     lis_solver_create(&s);
-    CHECK(fabs((double)s->params[LIS_PARAMS_DROP-LIS_OPTIONS_LEN]-0.02)<1e-15,
-          "default -iluc_drop is %g, expected 0.02",
+    CHECK(fabs((double)s->params[LIS_PARAMS_DROP-LIS_OPTIONS_LEN]-0.05)<1e-15,
+          "default -iluc_drop is %g, expected 0.05",
           (double)s->params[LIS_PARAMS_DROP-LIS_OPTIONS_LEN]);
-    CHECK(fabs((double)s->params[LIS_PARAMS_RATE-LIS_OPTIONS_LEN]-2.0)<1e-15,
-          "default -iluc_rate is %g, expected 2",
+    CHECK(fabs((double)s->params[LIS_PARAMS_RATE-LIS_OPTIONS_LEN]-5.0)<1e-15,
+          "default -iluc_rate is %g, expected 5",
           (double)s->params[LIS_PARAMS_RATE-LIS_OPTIONS_LEN]);
     CHECK(fabs((double)s->params[LIS_PARAMS_ILUTRAS_BUDGET-LIS_OPTIONS_LEN]-0.5)<1e-15,
           "default -ilutras_budget is %g, expected 0.5",

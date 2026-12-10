@@ -398,7 +398,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->params[LIS_PARAMS_OMEGA        -LIS_OPTIONS_LEN] = 1.9;
 	solver->params[LIS_PARAMS_SSOR_OMEGA   -LIS_OPTIONS_LEN] = 1.0;
 	solver->params[LIS_PARAMS_RELAX        -LIS_OPTIONS_LEN] = 1.0;
-	solver->params[LIS_PARAMS_DROP         -LIS_OPTIONS_LEN] = 0.02;
+	solver->params[LIS_PARAMS_DROP         -LIS_OPTIONS_LEN] = 0.05;
 	solver->params[LIS_PARAMS_ALPHA        -LIS_OPTIONS_LEN] = 1.0;
 	solver->params[LIS_PARAMS_TAU          -LIS_OPTIONS_LEN] = 0.05;
 	solver->params[LIS_PARAMS_SIGMA        -LIS_OPTIONS_LEN] = 2.0;
@@ -406,7 +406,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->params[LIS_PARAMS_PRESID       -LIS_OPTIONS_LEN] = 1.0e-3;
 	solver->params[LIS_PARAMS_POMEGA       -LIS_OPTIONS_LEN] = 1.5;
 	solver->params[LIS_PARAMS_SWITCH_RESID -LIS_OPTIONS_LEN] = 1.0e-12;
-	solver->params[LIS_PARAMS_RATE         -LIS_OPTIONS_LEN] = 2.0;
+	solver->params[LIS_PARAMS_RATE         -LIS_OPTIONS_LEN] = 5.0;
 	solver->params[LIS_PARAMS_SAAMG_THETA  -LIS_OPTIONS_LEN] = 0.05;
         solver->params[LIS_PARAMS_ILU_PIVOT_TOL-LIS_OPTIONS_LEN] = 0.0;
 	solver->params[LIS_PARAMS_ILUTRAS_BUDGET -LIS_OPTIONS_LEN] = 0.5;
