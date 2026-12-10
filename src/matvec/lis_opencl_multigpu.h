@@ -53,7 +53,7 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
     long ord[LIS_OPENCL_MULTI_LIMIT];
     int count=lis_opencl_multi_parse(selection,ord),i,j,lo,hi,first,last,k;
     int *row=NULL,bounds[LIS_OPENCL_MULTI_LIMIT+1],new_devices=!p->device;
-    const char *weight_policy=getenv("LIS_OPENCL_FP64_MULTI_WEIGHTS");
+    const char *weight_policy=new_devices?getenv("LIS_OPENCL_FP64_MULTI_WEIGHTS"):NULL;
     size_t sizes[5],width=0;
     if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<=0 || !ptr || !idx || !val || !x || !y ||
        (size_t)n>=SIZE_MAX/sizeof(int) || (size_t)n>SIZE_MAX/sizeof(double) ||
@@ -64,8 +64,11 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
      * equal-row policy preserves the early empty-slice rejection. */
     if(!p->device && weight_policy && strcmp(weight_policy,"auto")) {
         unsigned w[LIS_OPENCL_MULTI_LIMIT];
-        if(!lis_opencl_partition_weights(weight_policy,count,w) ||
-           !lis_opencl_partition_nnz(n,nnz,ptr,count,w,bounds))return 0;
+        if(!lis_opencl_partition_weights(weight_policy,count,w)) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid FP64 multi-device weights\n");
+            return 0;
+        }
+        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,w,bounds))return 0;
     }
     if(!p->device && !weight_policy) {
         for(i=0;i<=count;++i)bounds[i]=lis_opencl_multi_boundary(n,count,i);
@@ -87,17 +90,23 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
                 for(j=0;j<i;++j)if(p->device[j].device==s->device)goto fail;
                 if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_COMPUTE_UNITS,sizeof(cu),&cu,NULL)!=CL_SUCCESS ||
                    s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_CLOCK_FREQUENCY,sizeof(mhz),&mhz,NULL)!=CL_SUCCESS || !cu || !mhz) {
-                    p->weighted=0;continue;
+                    p->weighted=0;memset(p->weights,0,sizeof(p->weights));break;
                 }
                 score=(uint64_t)cu*mhz;p->weights[i]=(unsigned)(score>1000000u?1000000u:score);
             }
         }
     } else if(p->count!=count || memcmp(p->ordinal,ord,(size_t)count*sizeof(long))) goto fail;
     if(p->weighted) {
-        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,p->weights,bounds))return 0;
+        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,p->weights,bounds)) {
+            if(new_devices)lis_opencl_multi_destroy(p);
+            return 0;
+        }
     }else{
         for(i=0;i<=count;++i)bounds[i]=lis_opencl_multi_boundary(n,count,i);
-        for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]])return 0;
+        for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]]) {
+            if(new_devices)lis_opencl_multi_destroy(p);
+            return 0;
+        }
     }
     for(i=0;i<count;++i) {
         size_t rows=(size_t)(bounds[i+1]-bounds[i]);if(rows>width)width=rows;
