@@ -2386,9 +2386,19 @@ static int test_spmm_staged(void)
         }
         if(!lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,y) ||
            !matches(y,ref,N*k) || s.matrix_uploads!=3)goto done;
-        memcpy(before,y,(size_t)N*k*sizeof(double));
+        memcpy(before,x,(size_t)N*k*sizeof(double));
         if(lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,x) ||
-           memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
+           s.disabled || memcmp(before,x,(size_t)N*k*sizeof(double)))goto done;
+    }
+    /* Ineligible widths and nonfinite input must not disable the device. */
+    memcpy(before,y,(size_t)N*k*sizeof(double));
+    if(lis_opencl_csr_spmm_staged(&s,N,NNZ,1,ptr,idx,val,x,y) ||
+       lis_opencl_csr_spmm_staged(&s,N,NNZ,33,ptr,idx,val,x,y) || s.disabled ||
+       memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
+    { double saved=x[0];x[0]=NAN;
+      if(lis_opencl_csr_spmm_staged(&s,N,NNZ,k,ptr,idx,val,x,y) ||
+         s.disabled || memcmp(before,y,(size_t)N*k*sizeof(double)))goto done;
+      x[0]=saved;
     }
     /* A failed completion event must not publish the staged output.
      * Use a sentinel distinct from the correct result, not a previous solve. */
