@@ -303,7 +303,8 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     int u=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP"),24,1,64);
     int pct=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT"),20,0,100);
     uint64_t bytes;cl_int err;
-    if(l<1 || u<1 || pct<0 || n<=0 || n>=INT_MAX/(l>u?l:u))return 0;
+    if(p->ready || p->isai_enabled || p->isai_kernel ||
+       l<1 || u<1 || pct<0 || n<=0 || n>=INT_MAX/(l>u?l:u))return 0;
     /* Conservative payload bound: host+device copies of both CSR factors,
      * scratch and work vectors, including possible permutation workspace.
      * Excludes native matrix/factors and driver overhead. */
