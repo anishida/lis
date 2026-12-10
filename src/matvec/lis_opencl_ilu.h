@@ -123,6 +123,7 @@ static inline int lis_opencl_ilu_cooperative_prepare(lis_opencl_state *s)
     lis_opencl_ilu *p=&s->ilu;
     size_t preferred=0;
     cl_int err;
+    if(p->isai_enabled)return 0;
     if(!p->cooperative) {
         p->cooperative=lis_opencl_optional_kernel(s,"lis_ilu_batch_vector",&err);
         if(p->cooperative && s->cl.clGetKernelWorkGroupInfo(p->cooperative,s->device,
