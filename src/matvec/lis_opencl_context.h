@@ -157,6 +157,11 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     if(p->map) s->cl.clReleaseKernel(p->map);
     if(p->batch) s->cl.clReleaseKernel(p->batch);
     if(p->cooperative) s->cl.clReleaseKernel(p->cooperative);
+    if(p->tns_kernel)s->cl.clReleaseKernel(p->tns_kernel);
+    for(k=0;k<3;++k)if(p->tns_tmp[k])s->cl.clReleaseMemObject(p->tns_tmp[k]);
+    if(p->tns_enabled && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native TNS degree=%d applications=%zu launches=%zu\n",
+            p->tns_degree,p->tns_applies,p->tns_launches);
     memset(p,0,sizeof(*p));
 }
 
