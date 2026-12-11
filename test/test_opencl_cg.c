@@ -1,12 +1,16 @@
 /* End-to-end native LIS CG/PCG/BiCGSTAB/GMRES/FGMRES contract; native preconditioners.
  * A compatible GPU is not required: the CPU fallback must also pass.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #ifdef HAVE_CONFIG_H
 #include "lis_config.h"
 #endif
 #include "lis.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
@@ -136,7 +140,7 @@ done:
 
 /* Exact manufactured solution with a full-width three-entry CSR pattern:
  * no SELL padding fallback is needed for N=128, C=32. */
-static int sell_case(int method)
+static int sell_case(int method,int step)
 {
     enum { N=128 };
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
@@ -144,10 +148,10 @@ static int sell_case(int method)
     char opt[256];int i,j,rc=1;
     if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
     for(i=0;i<N;++i) {
-        want[i]=1.+(i%17)*.125;
-        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,8.,A) ||
-           lis_matrix_set_value(LIS_INS_VALUE,i,(i+1)%N,-1.,A) ||
-           lis_matrix_set_value(LIS_INS_VALUE,i,(i+N-1)%N,-1.,A))goto done;
+        want[i]=1.+((i+step)%17)*.125;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,step>=2?9.:8.,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+(step>=3?3:1))%N,-1.,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+N-(step>=3?3:1))%N,-1.,A))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
@@ -463,13 +467,26 @@ done:
     return rc;
 }
 
+/* Only the test changes process environment, between completed solves. */
+static int sell_test_env(const char *name,const char *value)
+{
+#ifdef _WIN32
+    return _putenv_s(name,value);
+#else
+    return setenv(name,value,1);
+#endif
+}
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0,block=0,tns=0,isai=0,fsai=0,recycle=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--sell-tune-layout-cache") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
+        else if(!strcmp(argv[1],"--sell-cache")) sell_cache=1;
+        else if(!strcmp(argv[1],"--sell-layout-cache")) sell_layout=1;
+        else if(!strcmp(argv[1],"--sell-tune-layout-cache")) sell_layout=sell_tune_layout=1;
         else if(!strcmp(argv[1],"--block-spmm")) block=1;
         else if(!strcmp(argv[1],"--tns")) tns=1;
         else if(!strcmp(argv[1],"--isai")) isai=1;
@@ -531,12 +548,23 @@ int main(int argc,char **argv)
 #endif
         lis_finalize();return rc;
     }
-    if(sell) {
-        for(method=0;method<2;++method) {
+    if(sell_layout) {
+        /* Same exact CSR structure/values throughout; alternate manufactured RHS.
+         * Change C alone, sigma alone, return to old layout, disable/re-enable.
+         * The single idle slot must never resurrect an obsolete mirror. */
+        static const char *const cs[]={"32","32","16","16","16","16","32","32","32","32","32"};
+        static const char *const sigmas[]={"256","256","256","256","64","64","256","256","256","256","256"};
+        const int steps=(int)(sizeof(cs)/sizeof(cs[0]));
+        for(method=0;method<steps;++method) {
+            if(sell_test_env("LIS_OPENCL_SELL_C",cs[method]) ||
+               sell_test_env("LIS_OPENCL_SELL_SIGMA",sigmas[method]) ||
+               sell_test_env(sell_tune_layout?"LIS_OPENCL_SELL_TUNE_CACHE":"LIS_OPENCL_SELL_CACHE",method==8?"0":"1")) {
+                rc=1;break;
+            }
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
             unsigned long before=lis_opencl_certified_count();
 #endif
-            int result=sell_case(method);
+            int result=sell_case(method%2,method%2);
             rc|=result;
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
             if(!result && lis_opencl_certified_count()-before==1ul) ++certified;
@@ -544,7 +572,24 @@ int main(int argc,char **argv)
 #endif
         }
         lis_finalize();
-        printf("Resident SELL certifications: %u/2\n",certified);
+        printf("Resident SELL layout-cache certifications: %u/%d\n",certified,steps);
+        return rc;
+    }
+    if(sell || sell_cache) {
+        int steps=sell_cache?5:2;
+        for(method=0;method<steps;++method) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            unsigned long before=lis_opencl_certified_count();
+#endif
+            int result=sell_case(method%2,sell_cache?method:0);
+            rc|=result;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            if(!result && lis_opencl_certified_count()-before==1ul) ++certified;
+            else if(strict) rc=1;
+#endif
+        }
+        lis_finalize();
+        printf("Resident SELL certifications: %u/%d\n",certified,steps);
         return rc;
     }
     if(structure) {

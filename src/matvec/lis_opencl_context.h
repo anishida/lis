@@ -2,8 +2,9 @@
  * Private implementation fragment; included only by lis_matvec_opencl.h.
  */
 /* One idle entry for the process. A solver exclusively owns the context
- * while using it; no queue, kernels, factors or mutable device buffers are
- * cached. A try-lock never waits behind a driver call. */
+ * while using it; no queue or kernels are cached. Optional SELL mirrors
+ * carry exact structure keys. A try-lock never
+ * waits behind a driver call. */
 #ifdef LIS_CL_CONTEXT_CACHE
 typedef struct {
     lis_cl_api cl;
@@ -12,6 +13,7 @@ typedef struct {
     cl_program program, optional_program;
     int api_version,c_version;
     lis_opencl_tune_snapshot tune;
+    lis_opencl_sell_cache sell;
 } lis_opencl_idle_context;
 static lis_opencl_idle_context lis_opencl_idle;
 static atomic_flag lis_opencl_idle_lock=ATOMIC_FLAG_INIT;
@@ -23,6 +25,7 @@ static inline void lis_opencl_cache_unlock(void)
 
 static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
 {
+    lis_opencl_sell_cache_release(&c->cl,&c->sell);
     if(c->optional_program) c->cl.clReleaseProgram(c->optional_program);
     if(c->program) c->cl.clReleaseProgram(c->program);
     if(c->context) c->cl.clReleaseContext(c->context);
@@ -60,6 +63,7 @@ static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
     lis_cl_unload(&s->cl);s->cl=c.cl;
     s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
     s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
+    s->sell_cache=c.sell;
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
     return 1;
 }
@@ -71,10 +75,12 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
 {
     lis_opencl_idle_context old,c={0};
     size_t bytes=0;
-    int i,slots=save_tune==2?2:3,save=save_tune && s->tune_cached &&
-               s->tune_cached_uploads==s->matrix_uploads;
+    int i,slots=save_tune==2?2:3,save=save_tune==3?
+        (s->spmv_policy==5 && s->sell_tune_done && s->sell_tune_valid &&
+         s->sell_tune_uploads==s->matrix_uploads && !s->disabled):
+        (save_tune && s->tune_cached && s->tune_cached_uploads==s->matrix_uploads);
     if(!enabled || !s->profile.accepted || !s->context ||
-       !s->program || !lis_opencl_cache_lock()) return;
+       !s->program) return;
     c.cl=s->cl;c.device=s->device;c.context=s->context;c.program=s->program;
     c.optional_program=s->optional_program;c.api_version=s->api_version;c.c_version=s->c_version;
     /* Exact cache key; cap retained host memory at 128 MiB. No hash collision. */
@@ -82,14 +88,25 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         if(!s->valid[i] || !s->shadow[i] || s->sizes[i]>128u*1024u*1024u-bytes) save=0;
         else bytes+=s->sizes[i];
     }
+    /* Bound combined idle SELL and tune payload. Release before locking. */
+    if((uint64_t)s->sell_cache.bytes+(save?bytes:0)>UINT64_C(128)*1024*1024)
+        lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
+    if(!lis_opencl_cache_lock())return;
     if(save) {
         c.tune.valid=1;c.tune.key_mode=save_tune;c.tune.fused=s->tune_cached_fused;
         c.tune.subgroup=s->subgroup_policy;c.tune.mode=s->tune_cached_mode;
+        if(save_tune==3){
+            c.tune.fused=0;c.tune.mode=s->sell_tune_mode;
+            c.tune.sell_explicit=s->sell_tune_explicit;
+            c.tune.sell_request_c=s->sell_tune_requested_c;c.tune.sell_request_sigma=s->sell_tune_requested_sigma;
+            c.tune.sell_c=s->sell_tune_c;c.tune.sell_sigma=s->sell_tune_sigma;
+        }
         for(i=0;i<3;++i) c.tune.sizes[i]=s->sizes[i];
         for(i=0;i<slots;++i) {
             c.tune.shadow[i]=s->shadow[i];s->shadow[i]=NULL;
         }
     }
+    c.sell=s->sell_cache;memset(&s->sell_cache,0,sizeof(s->sell_cache));
     old=lis_opencl_idle;lis_opencl_idle=c;
     memset(&s->cl,0,sizeof(s->cl));s->context=NULL;s->program=s->optional_program=NULL;
     lis_opencl_cache_unlock();
@@ -100,9 +117,12 @@ static inline void lis_opencl_cache_put(lis_opencl_state *s)
 {
     const char *tune=getenv("LIS_OPENCL_TUNE_CACHE");
     if(!tune && lis_opencl_performance_auto())tune="structure";
-    lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),lis_opencl_tune_key_mode(tune));
+    const char *sell=getenv("LIS_OPENCL_SELL_TUNE_CACHE");
+    int key=s->spmv_policy==5 && sell && !strcmp(sell,"1")?3:lis_opencl_tune_key_mode(tune);
+    lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),key);
 }
 #else
+static inline int lis_opencl_cache_enabled(const lis_opencl_state *s) { (void)s;return 0; }
 static inline void lis_opencl_cache_clear(void) {}
 static inline int lis_opencl_cache_take(lis_opencl_state *s) { (void)s;return 0; }
 static inline void lis_opencl_cache_put(lis_opencl_state *s) { (void)s; }
@@ -247,6 +267,49 @@ static void lis_opencl_fsai_destroy(lis_opencl_state *s)
     memset(&s->fsai,0,sizeof(s->fsai));
 }
 
+static inline int lis_opencl_sell_cache_requested(const lis_opencl_state *s)
+{
+#ifdef LIS_CL_CONTEXT_CACHE
+    const char *opt=getenv("LIS_OPENCL_SELL_CACHE");
+    return opt && !strcmp(opt,"1") && s->spmv_policy==4 && lis_opencl_cache_enabled(s);
+#else
+    (void)s;return 0;
+#endif
+}
+
+/* Move only a used, certified and synchronized mirror. Copy the exact
+ * structure key because existing tuning snapshots may own the shadows. */
+static inline void lis_opencl_sell_cache_publish(lis_opencl_state *s,int finished)
+{
+    lis_opencl_sell_cache *c=&s->sell_cache;
+    uint64_t bytes,rows,nnz,nslices;int i;
+    lis_opencl_sell_cache_release(&s->cl,c);
+    if(!finished || s->disabled || !s->profile.accepted ||
+       !lis_opencl_sell_cache_requested(s) || !s->sell_calls || s->sell_values_dirty ||
+       !s->sell_csr_to_slot || !s->sell_host_values || s->sell_slots<=0 ||
+       s->sell_c<=0 || s->sizes[0]<2*sizeof(int) || s->sizes[0]%sizeof(int) ||
+       s->sizes[1]%sizeof(int))return;
+    for(i=0;i<3;++i)if(!s->valid[i] || !s->shadow[i])return;
+    for(i=0;i<4;++i)if(!s->sell_buffers[i])return;
+    rows=s->sizes[0]/sizeof(int)-1;nnz=s->sizes[1]/sizeof(int);
+    if(rows>INT_MAX || nnz>INT_MAX || s->sizes[2]!=nnz*sizeof(double))return;
+    nslices=(rows+s->sell_c-1)/s->sell_c;
+    bytes=(uint64_t)s->sizes[0]+s->sizes[1]+nnz*sizeof(int)+
+        (nslices+1+rows+(uint64_t)s->sell_slots)*sizeof(int)+
+        2*(uint64_t)s->sell_slots*sizeof(double);
+    if(bytes>UINT64_C(64)*1024*1024)return;
+    for(i=0;i<2;++i){
+        c->key[i]=malloc(s->sizes[i]);
+        if(!c->key[i]){lis_opencl_sell_cache_release(&s->cl,c);return;}
+        memcpy(c->key[i],s->shadow[i],s->sizes[i]);c->sizes[i]=s->sizes[i];
+    }
+    c->n=(int)rows;c->c=s->sell_c;c->sigma=s->sell_sigma;c->slots=s->sell_slots;c->bytes=(size_t)bytes;
+    for(i=0;i<4;++i){c->buffers[i]=s->sell_buffers[i];s->sell_buffers[i]=NULL;}
+    c->map=s->sell_csr_to_slot;s->sell_csr_to_slot=NULL;
+    c->values=s->sell_host_values;s->sell_host_values=NULL;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: SELL cache candidate bytes=%zu\n",c->bytes);
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=1;
@@ -255,6 +318,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     lis_opencl_ilu_destroy(s);
     lis_opencl_amg_destroy(s);
     lis_opencl_fsai_destroy(s);
+    lis_opencl_sell_cache_publish(s,finished);
     lis_opencl_sell_invalidate(s);
     if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 0; i < 5; ++i)
@@ -288,6 +352,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->queue && s->cl.clReleaseCommandQueue(s->queue)!=CL_SUCCESS) finished=0;
     if(finished) lis_opencl_cache_put(s);
+    lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
     if (s->optional_program) s->cl.clReleaseProgram(s->optional_program);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->context) s->cl.clReleaseContext(s->context);
@@ -445,10 +510,21 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
         else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
         else if(policy && !strcmp(policy,"vector")) s->spmv_policy=3;
-        else if(policy && !strcmp(policy,"sell")) {
+        else if(policy && (!strcmp(policy,"sell") || !strcmp(policy,"sell-tune"))) {
             const char *c=getenv("LIS_OPENCL_SELL_C"),*sigma=getenv("LIS_OPENCL_SELL_SIGMA");
             char *end;long v;
-            s->spmv_policy=4;s->sell_c=32;s->sell_sigma=256;
+            s->spmv_policy=!strcmp(policy,"sell-tune")?5:4;
+            if(s->spmv_policy==5){
+#if defined(USE_MPI)
+                if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 SELL tune unavailable in MPI build; using CPU fallback\n");
+                return 0;
+#endif
+                if(getenv("LIS_OPENCL_DEVICES")){
+                    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 SELL tune requires single-device execution; using CPU fallback\n");
+                    return 0;
+                }
+            }
+            s->sell_c=32;s->sell_sigma=256;
             if(c){errno=0;v=strtol(c,&end,10);
                 if(errno || end==c || *end || (v!=16 && v!=32 && v!=64)) {
                     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SELL_C (expected 16, 32 or 64)\n");
@@ -461,6 +537,8 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
                     return 0;
                 }
                 s->sell_sigma=(int)v;}
+            s->sell_tune_explicit=c || sigma;
+            s->sell_tune_requested_c=s->sell_c;s->sell_tune_requested_sigma=s->sell_sigma;
         }
         else if(policy && strcmp(policy,"scalar")) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SpMV policy\n");

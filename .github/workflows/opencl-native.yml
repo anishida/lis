@@ -2,6 +2,14 @@ name: OpenCL native validation
 on:
   push:
     branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition]
+  pull_request:
+    paths:
+      - ".github/workflows/opencl-native.yml"
+      - "src/matvec/lis_opencl_*.h"
+      - "src/matvec/lis_matvec_opencl.h"
+      - "src/matvec/lis_matvec_csr.c"
+      - "test/test_opencl_csr.c"
+      - "test/test_opencl_cg.c"
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -18,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Regenerate and build without OpenCL SDK
         run: |
           sh configure-opencl.sh --enable-omp --disable-shared
@@ -49,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install software OpenCL runtime for CI only
         run: |
           sudo apt-get update
@@ -78,10 +86,70 @@ jobs:
         run: |
           /tmp/opencl-csr
           /tmp/opencl-csr --sell-only
+          LIS_OPENCL_SPMV=sell-tune /tmp/opencl-csr --sell-tune-only >/tmp/fp64-sell-tune.log 2>&1 || { cat /tmp/fp64-sell-tune.log; exit 1; }
+          cat /tmp/fp64-sell-tune.log
+          grep -q '^PASS: measured FP64 CSR/SELL tuning' /tmp/fp64-sell-tune.log
+          grep -q '^PASS: FP64 SELL tune retries zero baseline and bounds repeated misses' /tmp/fp64-sell-tune.log
+          grep -Eq 'FP64 SELL tune .*choice=[0134] .*candidates=[1-9][0-9]*$' /tmp/fp64-sell-tune.log
+          LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64 /tmp/opencl-csr --sell-tune-only >/tmp/fp64-sell-tune-fixed.log 2>&1 || { cat /tmp/fp64-sell-tune-fixed.log; exit 1; }
+          grep -q '^PASS: measured FP64 CSR/SELL tuning' /tmp/fp64-sell-tune-fixed.log
+          LIS_OPENCL_SPMV=sell-tune /tmp/opencl-cg --sell --require-resident >/tmp/fp64-sell-tune-solve.log 2>&1 || { cat /tmp/fp64-sell-tune-solve.log; exit 1; }
+          cat /tmp/fp64-sell-tune-solve.log
+          grep -q '^Resident SELL certifications: 2/2$' /tmp/fp64-sell-tune-solve.log
+          test "$(grep -c 'FP64 SELL tune baseline_s=' /tmp/fp64-sell-tune-solve.log)" = 2
+          LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-cg --sell-cache --require-resident >/tmp/fp64-tune-cache.log 2>&1 || { cat /tmp/fp64-tune-cache.log; exit 1; }
+          cat /tmp/fp64-tune-cache.log
+          grep -q '^Resident SELL certifications: 5/5$' /tmp/fp64-tune-cache.log
+          test "$(grep -c 'FP64 SELL tune baseline_s=' /tmp/fp64-tune-cache.log)" = 3
+          test "$(grep -c 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-cache.log)" = 2
+          LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-cg --sell-tune-layout-cache --require-resident >/tmp/fp64-tune-layout.log 2>&1 || { cat /tmp/fp64-tune-layout.log; exit 1; }
+          cat /tmp/fp64-tune-layout.log
+          grep -q '^Resident SELL layout-cache certifications: 11/11$' /tmp/fp64-tune-layout.log
+          test "$(grep -c 'FP64 SELL tune baseline_s=' /tmp/fp64-tune-layout.log)" = 6
+          test "$(grep -c 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-layout.log)" = 5
+          LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --sell-cache >/tmp/fp64-tune-reject.log 2>&1 || { cat /tmp/fp64-tune-reject.log; exit 1; }
+          # A standalone ! grep is exempt from errexit. Require a real
+          # no-match result (1); a match or a grep error must fail CI.
+          if grep -q 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-reject.log; then
+            cat /tmp/fp64-tune-reject.log
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+          grep -q '^Resident SELL certifications: 0/5$' /tmp/fp64-tune-reject.log
+          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-csr --sell-faults >/tmp/fp64-sell-faults.log 2>&1 || { cat /tmp/fp64-sell-faults.log; exit 1; }
+          cat /tmp/fp64-sell-faults.log
+          grep -q '^PASS: SELL four allocation failures and cached refresh-write rollback' /tmp/fp64-sell-faults.log
+          cc -std=c11 -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr-asan
+          ASAN_OPTIONS=detect_leaks=1 /tmp/opencl-csr-asan --policy-only
+          # Software ICDs may retain process-lifetime allocations. Keep
+          # device ASan/UBSan separate from host leak detection.
+          ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_SPMV=sell-tune /tmp/opencl-csr-asan --sell-tune-only
+          ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-csr-asan --sell-faults
           LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256 LIS_OPENCL_ADAPTIVE=0 /tmp/opencl-cg --sell --require-resident > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }
           cat /tmp/sell.log
           grep -q '^Resident SELL certifications: 2/2$' /tmp/sell.log
           test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 ' /tmp/sell.log)" = 2
+          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_SPMV=sell /tmp/opencl-cg --sell-cache --require-resident >/tmp/sell-cache.log 2>&1 || { cat /tmp/sell-cache.log; exit 1; }
+          cat /tmp/sell-cache.log
+          grep -q '^Resident SELL certifications: 5/5$' /tmp/sell-cache.log
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 .*cache_hits=0$' /tmp/sell-cache.log)" = 2
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=0 refreshes=0 fallback=0 .*cache_hits=1$' /tmp/sell-cache.log)" = 2
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=0 refreshes=1 fallback=0 .*cache_hits=1$' /tmp/sell-cache.log)" = 1
+          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=0 LIS_OPENCL_SPMV=sell /tmp/opencl-cg --sell-cache --require-resident >/tmp/sell-cold.log 2>&1 || { cat /tmp/sell-cold.log; exit 1; }
+          cat /tmp/sell-cold.log
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 .*cache_hits=0$' /tmp/sell-cold.log)" = 5
+          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_SPMV=sell LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --sell-cache >/tmp/sell-reject.log 2>&1 || { cat /tmp/sell-reject.log; exit 1; }
+          cat /tmp/sell-reject.log
+          grep -q '^Resident SELL certifications: 0/5$' /tmp/sell-reject.log
+          if grep -Eq 'SELL cache candidate|cache_hits=[1-9][0-9]*$' /tmp/sell-reject.log; then exit 1; fi
+          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_SPMV=sell /tmp/opencl-cg --sell-layout-cache --require-resident >/tmp/sell-layout.log 2>&1 || { cat /tmp/sell-layout.log; exit 1; }
+          cat /tmp/sell-layout.log
+          grep -q '^Resident SELL layout-cache certifications: 11/11$' /tmp/sell-layout.log
+          # Assert ordered transitions (not just totals) and no refresh/fallback.
+          sed -nE 's/^.*SELL launches=[1-9][0-9]* builds=([01]) refreshes=0 fallback=0 C=([0-9]+) sigma=([0-9]+) slots=[1-9][0-9]* cache_hits=([01])$/\1 \2 \3 \4/p' /tmp/sell-layout.log >/tmp/sell-layout.actual
+          printf '%s\n' '1 32 256 0' '0 32 256 1' '1 16 256 0' '0 16 256 1' '1 16 64 0' '0 16 64 1' '1 32 256 0' '0 32 256 1' '1 32 256 0' '1 32 256 0' '0 32 256 1' >/tmp/sell-layout.expected
+          diff -u /tmp/sell-layout.expected /tmp/sell-layout.actual
           /tmp/opencl-csr --spmm-only
           LIS_OPENCL_BLOCK_SPMM=1 /tmp/opencl-cg --block-spmm >/tmp/block-spmm.log 2>&1 || { cat /tmp/block-spmm.log; exit 1; }
           cat /tmp/block-spmm.log
@@ -252,7 +320,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Verify unchanged CPU build and native solver cases
         run: |
           autoreconf -fi
@@ -265,7 +333,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install MPI and software OpenCL runtime for CI only
         run: |
           sudo apt-get update
@@ -365,7 +433,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install optional matched offline toolchain (CI only)
         run: |
           sudo apt-get update

@@ -10,6 +10,9 @@ on:
       - 'src/matvec/lis_opencl_fp32_backend.c'
       - 'src/matvec/lis_matvec_csr.c'
       - 'test/test_opencl_fp32.c'
+      - 'src/matvec/lis_opencl_sell.h'
+      - 'test/test_opencl_fp32_krylov_native.c'
+      - 'test/test_opencl_fp32_mpi.c'
       - '.github/workflows/opencl-fp32-smoke.yml'
   workflow_dispatch:
 permissions:
@@ -19,12 +22,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Compile FP32 without SDK or OpenCL linkage
         run: |
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32
           if readelf -d /tmp/fp32 | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
           LIS_OPENCL_DEVICE=999999 /tmp/fp32 --require-unavailable
+          # The standalone fixture must compile even when serial tuning is excluded.
+          cc -std=c11 -O2 -DUSE_MPI -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-mpi-guard
+          LIS_OPENCL_DEVICE=invalid /tmp/fp32-mpi-guard --require-unavailable
       - name: Native binary32 SpMV and vector kernels on software runtime (CI only)
         run: |
           sudo apt-get update
@@ -37,6 +43,22 @@ jobs:
           cat /tmp/ilu-coop.log
           grep -E 'FP32 ILU cooperative launches=[1-9][0-9]* levels=[1-9]' /tmp/ilu-coop.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=group /tmp/fp32 --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32 --require-device >/tmp/fp32-sell.log 2>&1 || { cat /tmp/fp32-sell.log; exit 1; }
+          cat /tmp/fp32-sell.log
+          grep -q '^PASS: actual FP32 SELL permutation' /tmp/fp32-sell.log
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell-tune LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device >/tmp/fp32-sell-tune.log 2>&1 || { cat /tmp/fp32-sell-tune.log; exit 1; }
+          cat /tmp/fp32-sell-tune.log
+          grep -q '^PASS: measured FP32 CSR/SELL tuning' /tmp/fp32-sell-tune.log
+          grep -q '^PASS: FP32 SELL tune retries zero baseline and bounds repeated misses' /tmp/fp32-sell-tune.log
+          grep -Eq 'FP32 SELL tune .*choice=[012] .*candidates=[1-9][0-9]*$' /tmp/fp32-sell-tune.log
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/fp32 --require-device >/tmp/fp32-tune-cache.log 2>&1 || { cat /tmp/fp32-tune-cache.log; exit 1; }
+          cat /tmp/fp32-tune-cache.log
+          grep -q '^PASS: persistent FP32 SELL tuning exact CSR' /tmp/fp32-tune-cache.log
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32 --require-device >/tmp/fp32-sell-cache.log 2>&1 || { cat /tmp/fp32-sell-cache.log; exit 1; }
+          cat /tmp/fp32-sell-cache.log
+          grep -q '^PASS: persistent FP32 SELL exact CSR key' /tmp/fp32-sell-cache.log
+          grep -q '^PASS: persistent FP32 SELL layout/cache transitions' /tmp/fp32-sell-cache.log
+          grep -q '^PASS: persistent FP32 SELL four allocation failures' /tmp/fp32-sell-cache.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=tune LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=scalar LIS_OPENCL_FP32_FUSE=0 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_REDUCE=subgroup LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
@@ -48,6 +70,9 @@ jobs:
         run: |
           cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-ubsan
           LIS_OPENCL_DEVICE=0 /tmp/fp32-ubsan --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32-ubsan --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/fp32-ubsan --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32-ubsan --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_FP32_WORK_CACHE=1 /tmp/fp32-ubsan --require-device
       - name: Address and undefined behavior sanitizers (host code)
         run: |
@@ -58,11 +83,13 @@ jobs:
           # keep address/UB checks, isolate leak checks from driver code.
           ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=999999 /tmp/fp32-asan --require-unavailable
           ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_FP32_WORK_CACHE=1 LIS_OPENCL_FP32_ILU=coop /tmp/fp32-asan --require-device
+          ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32-asan --require-device
+          ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/fp32-asan --require-device
   fp64-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Preserve FP64 baseline and CPU fallback
         run: |
           sudo apt-get update
@@ -85,6 +112,31 @@ jobs:
           test "$(grep -c 'auto precision=cpu' /tmp/auto-missing.log)" = 8
           if grep -q 'resident .* certified' /tmp/auto-missing.log; then exit 1; fi
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_FP32_SPMV=group /tmp/krylov --require-resident
+          for precision in fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_FP32_SPMV=sell-tune /tmp/krylov --sell-require-resident > /tmp/tune-$precision.log 2>&1 || { cat /tmp/tune-$precision.log; exit 1; }
+            cat /tmp/tune-$precision.log
+            test "$(grep -c 'original residual=.* PASS' /tmp/tune-$precision.log)" = 8
+            test "$(grep -c 'FP32 SELL tune baseline_s=' /tmp/tune-$precision.log)" = 8
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/krylov --sell-require-resident >/tmp/tune-cache-$precision.log 2>&1 || { cat /tmp/tune-cache-$precision.log; exit 1; }
+            cat /tmp/tune-cache-$precision.log
+            test "$(grep -c 'original residual=.* PASS' /tmp/tune-cache-$precision.log)" = 8
+            test "$(grep -c 'FP32 SELL tune baseline_s=' /tmp/tune-cache-$precision.log)" = 2
+            test "$(grep -c 'FP32 SELL tune cache hit choice=' /tmp/tune-cache-$precision.log)" = 6
+          done
+          for precision in fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_FP32_SPMV=sell /tmp/krylov --sell-require-resident > /tmp/sell-$precision.log 2>&1 || { cat /tmp/sell-$precision.log; exit 1; }
+            cat /tmp/sell-$precision.log
+            test "$(grep -c 'original residual=.* PASS' /tmp/sell-$precision.log)" = 8
+            test "$(grep -Ec 'FP32 SELL launches=[1-9][0-9]* builds=[1-9][0-9]* refreshes=[0-9]+ fallback=0 cache_hits=0$' /tmp/sell-$precision.log)" = 8
+          done
+          for precision in fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_FP32_SPMV=sell /tmp/krylov --sell-require-resident > /tmp/sell-cache-$precision.log 2>&1 || { cat /tmp/sell-cache-$precision.log; exit 1; }
+            cat /tmp/sell-cache-$precision.log
+            test "$(grep -c 'original residual=.* PASS' /tmp/sell-cache-$precision.log)" = 8
+            test "$(grep -Ec 'FP32 SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 cache_hits=0$' /tmp/sell-cache-$precision.log)" = 1
+            test "$(grep -Ec 'FP32 SELL launches=[1-9][0-9]* builds=0 refreshes=1 fallback=0 cache_hits=1$' /tmp/sell-cache-$precision.log)" = 1
+            test "$(grep -Ec 'FP32 SELL launches=[1-9][0-9]* builds=0 refreshes=0 fallback=0 cache_hits=1$' /tmp/sell-cache-$precision.log)" = 6
+          done
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_FP32_FUSE=0 /tmp/krylov --require-resident
           for precision in fp32 mixed; do
             LIS_OPENCL_PRECISION=$precision /tmp/krylov --require-resident > /tmp/$precision.log 2>&1 || { cat /tmp/$precision.log; exit 1; }
@@ -106,6 +158,9 @@ jobs:
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICE=999999 /tmp/fp32-precon
           POCL_DEVICES='pthread pthread' /tmp/fp32-multi --require-device > /tmp/multi-probe.log 2>&1 || { cat /tmp/multi-probe.log; exit 1; }
           cat /tmp/multi-probe.log
+          POCL_DEVICES='pthread pthread' LIS_OPENCL_FP32_SPMV=sell LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64 LIS_OPENCL_TEST_DISTRIBUTED_SELL=1 LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1 /tmp/fp32-multi --require-device >/tmp/multi-sell32.log 2>&1 || { cat /tmp/multi-sell32.log; exit 1; }
+          cat /tmp/multi-sell32.log
+          grep -q '^PASS: actual two-device FP32 SELL weighted slices' /tmp/multi-sell32.log
           if grep -q 'PASS: actual two-device FP32 CSR partition' /tmp/multi-probe.log; then
             POCL_DEVICES='pthread pthread' LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1 /tmp/fp32-multi --require-device >/tmp/weighted.log 2>&1 || { cat /tmp/weighted.log; exit 1; }
             cat /tmp/weighted.log
@@ -170,7 +225,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build native MPI with test-only OpenCL device selection
         run: |
           sudo apt-get update
@@ -191,6 +246,19 @@ jobs:
             cat /tmp/mpi-krylov.log
             for method in BiCGSTAB GMRES FGMRES; do
               test "$(grep -c "MPI resident $method certified" /tmp/mpi-krylov.log)" = 4
+            done
+          done
+      - name: Require actual SELL in collective FP32 and mixed resident solves
+        run: |
+          export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_FP32_SPMV=sell LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64
+          for precision in fp32 mixed; do
+            export LIS_OPENCL_PRECISION=$precision
+            for mode in cg krylov; do
+              timeout 90s mpirun -n 2 /tmp/fp32-mpi --sell-$mode >/tmp/mpi-sell-$precision-$mode.log 2>&1 || { cat /tmp/mpi-sell-$precision-$mode.log; exit 1; }
+              cat /tmp/mpi-sell-$precision-$mode.log
+              expected=4; if test "$mode" = krylov; then expected=12; fi
+              test "$(grep -c 'MPI resident .* certified' /tmp/mpi-sell-$precision-$mode.log)" = "$expected"
+              test "$(grep -Ec 'FP32 SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 cache_hits=0$' /tmp/mpi-sell-$precision-$mode.log)" = "$expected"
             done
           done
       - name: Two software devices per MPI rank and collective slice failure

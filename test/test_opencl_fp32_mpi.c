@@ -23,8 +23,10 @@ int main(int argc,char **argv)
     LIS_SOLVER solver=NULL;
     LIS_INT i,is,ie;
     int rank,size,fail=0,allfail=0,pc;
-    int cg=argc>1 && !strcmp(argv[1],"--cg");
-    int krylov=argc>1 && !strcmp(argv[1],"--krylov");
+    int sell=argc>1 && (!strcmp(argv[1],"--sell-cg") || !strcmp(argv[1],"--sell-krylov"));
+    int cg=argc>1 && (!strcmp(argv[1],"--cg") || !strcmp(argv[1],"--sell-cg"));
+    int krylov=argc>1 && (!strcmp(argv[1],"--krylov") || !strcmp(argv[1],"--sell-krylov"));
+    int n=sell?256:4;
     int method;
     const char *precision=getenv("LIS_OPENCL_PRECISION");int loose=precision && !strcmp(precision,"fp32");
     const char *names[]={"bicgstab","gmres","fgmres"};
@@ -34,12 +36,12 @@ int main(int argc,char **argv)
     MPI_Comm_size(MPI_COMM_WORLD,&size);
     if(size!=2) { lis_finalize(); return 77; }
     if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
-       lis_matrix_set_size(A,0,4) || lis_matrix_get_range(A,&is,&ie)) fail=1;
+       lis_matrix_set_size(A,0,n) || lis_matrix_get_range(A,&is,&ie)) fail=1;
     MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
     if(allfail) goto done;
     for(i=is;i<ie;++i) {
-        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(cg||krylov)?(double)(i+3):2,A) ||
-           lis_matrix_set_value(LIS_INS_VALUE,i,(i+2)%4,krylov?(i<2?-1.0:0.5):-1.0,A)) fail=1;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,sell?5.+(i%11)*.125:(cg||krylov)?(double)(i+3):2,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+n/2)%n,krylov?(i<n/2?-1.0:0.5):-1.0,A)) fail=1;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR)) fail=1;
     MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
@@ -60,7 +62,7 @@ int main(int argc,char **argv)
     if(cg || krylov) {
         char options[256];
         for(i=is;i<ie;++i)
-            if(lis_vector_set_value(LIS_INS_VALUE,i,(double)(i+3)*(i+1)+(krylov?(i<2?-1.0:0.5):-1.0)*((i+2)%4+1),y)) fail=1;
+            if(lis_vector_set_value(LIS_INS_VALUE,i,(sell?5.+(i%11)*.125:(double)(i+3))*(sell?i%7+1:i+1)+(krylov?(i<n/2?-1.0:0.5):-1.0)*(sell?((i+n/2)%n)%7+1:(i+n/2)%n+1),y)) fail=1;
         MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
         if(allfail) goto done;
         for(method=0;method<(krylov?3:1);++method) for(pc=0;pc<2;++pc) {
@@ -73,7 +75,7 @@ int main(int argc,char **argv)
             if(lis_solve(A,y,x,solver) || solver->retcode!=LIS_SUCCESS ||
                !isfinite(solver->resid) || solver->resid>(loose?1e-5:1e-12)) fail=1;
             for(i=is;i<ie;++i)
-                if(!(fabs(x->value[i-is]-(double)(i+1))<=(loose?1e-4:1e-10))) fail=1;
+                if(!(fabs(x->value[i-is]-(double)(sell?i%7+1:i+1))<=(loose?1e-4:1e-10))) fail=1;
             MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
             lis_solver_destroy(solver);solver=NULL;
             if(allfail) goto done;

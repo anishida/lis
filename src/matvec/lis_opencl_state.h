@@ -162,6 +162,7 @@ typedef struct {
     unsigned char *shadow[3];
     size_t sizes[3];
     int valid, fused, subgroup, mode, key_mode;
+    int sell_explicit,sell_request_c,sell_request_sigma,sell_c,sell_sigma;
 } lis_opencl_tune_snapshot;
 
 static inline void lis_opencl_tune_snapshot_free(lis_opencl_tune_snapshot *t)
@@ -169,6 +170,24 @@ static inline void lis_opencl_tune_snapshot_free(lis_opencl_tune_snapshot *t)
     int i;
     for(i=0;i<3;++i) free(t->shadow[i]);
     memset(t,0,sizeof(*t));
+}
+
+/* Exact structure snapshot and SELL buffers, exclusively owned by the
+ * active state or its idle context. No borrowed matrix/solver pointers. */
+typedef struct {
+    unsigned char *key[2];
+    size_t sizes[2],bytes;
+    cl_mem buffers[4];
+    int *map;
+    double *values;
+    int n,c,sigma,slots;
+} lis_opencl_sell_cache;
+static inline void lis_opencl_sell_cache_release(lis_cl_api *cl,lis_opencl_sell_cache *c)
+{
+    int i;
+    for(i=0;i<4;++i)if(c->buffers[i])cl->clReleaseMemObject(c->buffers[i]);
+    free(c->key[0]);free(c->key[1]);free(c->map);free(c->values);
+    memset(c,0,sizeof(*c));
 }
 
 typedef struct {
@@ -194,7 +213,13 @@ typedef struct {
     int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty;
     int *sell_csr_to_slot;
     double *sell_host_values;
-    size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local;
+    size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local,sell_cache_hits;
+    lis_opencl_sell_cache sell_cache;
+    int sell_tune_done,sell_tune_n,sell_tune_mode,sell_tune_c,sell_tune_sigma;
+    int sell_tune_explicit,sell_tune_requested_c,sell_tune_requested_sigma;
+    size_t sell_tune_uploads,sell_tune_runs,sell_tune_candidates,sell_tune_hits;
+    int sell_tune_valid;
+    unsigned int sell_tune_attempts; /* bounded per uploaded matrix */
     size_t spmv_local,spmv_vector_local,spmv_vector_lanes,spmv_vector_calls;
     int spmv_vector_checked,spmv_vector_rows;
     int tune_cached,tune_cached_fused,tune_cached_mode,tune_cached_n;
