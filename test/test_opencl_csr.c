@@ -2828,6 +2828,25 @@ static int test_tns_polynomial(lis_opencl_state *s)
     int lc[N],uc[N],li0[N][N],ui0[N][N],*li[N],*ui[N],i,j,k,degree,upper,step,ok=0;
     double lv0[N][N],uv0[N][N],*lv[N],*uv[N],d[N],rhs[N],ref[N],old[N],next[N],got[N];
     cl_mem db=NULL,dx=NULL;cl_int err;int rejected;
+    {double exact[2]={.1,.2},approx[2]={.1,.2};
+     if(!lis_opencl_adaptive_tns_choice(10.,4.,8.,64,exact,approx) ||
+        lis_opencl_adaptive_tns_choice(10.,9.,0.,64,exact,approx) ||
+        lis_opencl_adaptive_tns_choice(10.,4.,500.,64,exact,approx) ||
+        lis_opencl_adaptive_tns_choice(10.,4.,0.,7,exact,approx))goto done;
+     approx[1]=.5;
+     if(lis_opencl_adaptive_tns_choice(10.,4.,0.,64,exact,approx))goto done;
+     approx[1]=NAN;
+     if(lis_opencl_adaptive_tns_choice(10.,4.,0.,64,exact,approx))goto done;}
+    puts("PASS: adaptive TNS decision timing, setup cost, quality and nonfinite guards");
+    if(!lis_opencl_adaptive_short_guard(0.,1e-8) ||
+       !lis_opencl_adaptive_short_guard(5e-10,1e-8) ||
+       lis_opencl_adaptive_short_guard(2e-9,1e-8) ||
+       lis_opencl_adaptive_short_guard(-1.,1e-8) ||
+       lis_opencl_adaptive_short_guard(NAN,1e-8) ||
+       lis_opencl_adaptive_short_guard(0.,NAN) ||
+       lis_opencl_adaptive_short_guard(0.,0.) ||
+       lis_opencl_adaptive_short_guard(0.,2.))goto done;
+    puts("PASS: adaptive short guard finite conservative tolerance");
     for(i=0;i<N;++i){
         lc[i]=i;uc[i]=N-i-1;li[i]=li0[i];ui[i]=ui0[i];lv[i]=lv0[i];uv[i]=uv0[i];
         d[i]=.25+.04*i;rhs[i]=1.+.2*i;
@@ -2905,6 +2924,39 @@ static cl_mem CL_API_CALL test_isai_fail_create_buffer(cl_context context,cl_mem
     }
     return test_isai_real_create_buffer(context,flags,bytes,host,err);
 }
+/* Detached pilot cleanup must not release or mutate the active factor. */
+static unsigned int detached_mem_releases,detached_kernel_releases;
+static int detached_bad_release;
+static cl_int CL_API_CALL detached_release_mem(cl_mem mem)
+{
+    if(mem!=(cl_mem)(uintptr_t)2)detached_bad_release=1;
+    ++detached_mem_releases;return CL_SUCCESS;
+}
+static cl_int CL_API_CALL detached_release_kernel(cl_kernel kernel)
+{
+    if(kernel!=(cl_kernel)(uintptr_t)3)detached_bad_release=1;
+    ++detached_kernel_releases;return CL_SUCCESS;
+}
+static int test_detached_ilu_cleanup(void)
+{
+    lis_opencl_state state={0};
+    lis_opencl_ilu alternate={0};
+    unsigned char before[sizeof(state.ilu)],empty[sizeof(alternate)]={0};
+    detached_mem_releases=detached_kernel_releases=0;detached_bad_release=0;
+    state.cl.clReleaseMemObject=detached_release_mem;
+    state.cl.clReleaseKernel=detached_release_kernel;
+    state.ilu.ready=1;state.ilu.n=5;state.ilu.diag=(cl_mem)(uintptr_t)1;
+    memcpy(before,&state.ilu,sizeof(before));
+    alternate.diag=(cl_mem)(uintptr_t)2;
+    alternate.level=(cl_kernel)(uintptr_t)3;
+    alternate.tri[0].offset=malloc(sizeof(*alternate.tri[0].offset));
+    if(!alternate.tri[0].offset)return 0;
+    lis_opencl_ilu_destroy_owned(&state,&alternate);
+    lis_opencl_ilu_destroy_owned(&state,&alternate);
+    return !detached_bad_release && detached_mem_releases==1 && detached_kernel_releases==1 &&
+        !memcmp(before,&state.ilu,sizeof(before)) && !memcmp(empty,&alternate,sizeof(empty));
+}
+
 static int test_isai_setup_retry(lis_opencl_state *s)
 {
     enum { N=5 };
@@ -2930,6 +2982,34 @@ static int test_isai_setup_retry(lis_opencl_state *s)
     if(!lis_native_isai_prepare(s,N,lc,li,lv,uc,ui,uv,d) ||
        lis_native_isai_prepare(s,N,lc,li,lv,uc,ui,uv,d))goto done;
     puts("PASS: ISAI partial allocation rollback and retry");
+    lis_opencl_ilu_destroy(s);
+    /* The upstream standalone guard still rejects a ready exact factor,
+     * but an explicitly requested adaptive candidate owns separate buffers. */
+    if(lis_native_isai_prepare_candidate(s,N,lc,li,lv,uc,ui,uv,d) ||
+       !lis_opencl_ilu_setup(s,N,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL))goto done;
+    {
+        cl_mem exact_l=s->ilu.tri[0].ptr,exact_u=s->ilu.tri[1].ptr,diag=s->ilu.diag;
+        /* Command-buffer policy must exclude adaptive preparation, even
+         * when the driver cannot record a command buffer. The ordinary
+         * command-buffer-disabled test exercises the positive path below. */
+        if(s->ilu.cmd_policy){
+            if(lis_native_isai_prepare(s,N,lc,li,lv,uc,ui,uv,d) ||
+               lis_native_isai_prepare_candidate(s,N,lc,li,lv,uc,ui,uv,d) ||
+               !s->ilu.ready || s->ilu.isai_enabled || s->ilu.isai_kernel ||
+               s->ilu.tri[0].ptr!=exact_l || s->ilu.tri[1].ptr!=exact_u ||
+               s->ilu.diag!=diag)goto done;
+            puts("PASS: adaptive ISAI excluded by command-buffer policy without changing exact schedule");
+            ok=1;goto done;
+        }
+        if(lis_native_isai_prepare(s,N,lc,li,lv,uc,ui,uv,d) ||
+           !lis_native_isai_prepare_candidate(s,N,lc,li,lv,uc,ui,uv,d) ||
+           lis_native_isai_prepare_candidate(s,N,lc,li,lv,uc,ui,uv,d) ||
+           !s->ilu.ready || !s->ilu.isai_enabled ||
+           s->ilu.tri[0].ptr!=exact_l || s->ilu.tri[1].ptr!=exact_u || s->ilu.diag!=diag ||
+           !lis_opencl_adaptive_isai_drop(s) || s->ilu.isai_enabled || !s->ilu.ready ||
+           s->ilu.tri[0].ptr!=exact_l || s->ilu.tri[1].ptr!=exact_u || s->ilu.diag!=diag)goto done;
+    }
+    puts("PASS: explicit adaptive ISAI candidate preserves exact schedule and rejects repeated preparation");
     ok=1;
 done:
     lis_opencl_ilu_destroy(s);return ok;
@@ -3034,6 +3114,24 @@ static int test_fsai_factor(lis_opencl_state *s)
         printf("FSAI cap=%d normalization product and alias PASS\n",cap);
         lis_opencl_fsai_destroy(s);
     }
+    /* Deliberately change the strongest neighbor; frozen rows retain
+     * the previous pattern, recompute normalization from new values. */
+    {
+        int fptr[N+1],fidx[NNZ],actual;
+        double fval[NNZ];uint64_t spent;
+        if(!lis_opencl_fsai_build_parallel(N,NNZ,p,j,a,2,gp,gj,gv,&work,1,&actual))goto done;
+        a[4*N]=a[4]=.5;
+        if(!lis_opencl_fsai_build_pattern(N,NNZ,p,j,a,2,fptr,fidx,fval,&spent,1,&actual,gp,gj,gp[N],0) ||
+           memcmp(gp,fptr,sizeof(gp)) || memcmp(gj,fidx,(size_t)gp[N]*sizeof(int)))goto done;
+        for(i=0;i<N;++i){
+            q=0.;
+            for(t=fptr[i];t<fptr[i+1];++t)for(u=fptr[i];u<fptr[i+1];++u)
+                q+=fval[t]*a[fidx[t]*N+fidx[u]]*fval[u];
+            if(fabs(q-1.)>1e-12 || !isfinite(q))goto done;
+        }
+        puts("FSAI frozen changed-value row normalization PASS");
+        a[4*N]=a[4]=.2/(1.+4);
+    }
     /* Reversed CSR rows must yield the same factor application without
      * modifying the source arrays; duplicates still fail after sorting. */
     {
@@ -3082,6 +3180,466 @@ done:
     if(db)s->cl.clReleaseMemObject(db);
     if(dx)s->cl.clReleaseMemObject(dx);
     return ok;
+}
+
+/* Direct device coefficient witness, independent of the full solver.
+ * Unsorted duplicate factor entries are intentional. The host builder
+ * supplies a restricted pattern; device results must match its FP64
+ * coefficients, and a deliberately narrow pattern must be rejected. */
+static int test_isai_device_refresh(lis_opencl_state *s)
+{
+    enum { N=4,CAP=4 };
+    int lower[]={0,1,3,2},upper[]={2,3,1,0};
+    int a0[]={0,1},a1[]={1,0,1},a2[]={0,2};
+    int b0[]={3,1},b1[]={3,2,3},b2[]={3};
+    double l0[]={-.2,.0},l1[]={.12,-.3,.04},l2[]={-.21,.17};
+    double u0[]={.31,-.2},u1[]={-.1,.23,.05},u2[]={.19};
+    int *li[]={NULL,a0,a1,a2},*ui[]={b0,b1,b2,NULL};
+    double *lv[]={NULL,l0,l1,l2},*uv[]={u0,u1,u2,NULL};
+    double d[]={.5,.75,.625,.8},ref[N*CAP],got[N*CAP];
+    int mp[N+1],mj[N*CAP],dp[]={0,1,2,3,4},dj[]={0,1,2,3};
+    uint64_t work,spent;cl_mem ptr=NULL,idx=NULL,out=NULL;
+    int ok=0,k;
+    for(k=0;k<2;++k) {
+        const int *counts=k?upper:lower;
+        int *const *indices=k?ui:li;double *const *values=k?uv:lv;
+        if(!lis_native_isai_rows(N,k,CAP,0.,counts,indices,values,d,mp,mj,ref,&work))goto done;
+        ptr=lis_opencl_const_buffer(s,sizeof(mp),mp);
+        idx=lis_opencl_const_buffer(s,(size_t)mp[N]*sizeof(int),mj);
+        if(!ptr || !idx || !lis_native_isai_device_factor(s,N,k,CAP,mp[N],1e-12,counts,indices,values,d,
+           ptr,idx,LIS_NATIVE_ISAI_BYTES,&spent,&out) || !spent || spent>LIS_NATIVE_ISAI_WORK ||
+           s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,(size_t)mp[N]*sizeof(double),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,mp[N]))goto done;
+        s->cl.clReleaseMemObject(out);out=NULL;
+        s->cl.clReleaseMemObject(ptr);ptr=NULL;s->cl.clReleaseMemObject(idx);idx=NULL;
+        ptr=lis_opencl_const_buffer(s,sizeof(dp),dp);idx=lis_opencl_const_buffer(s,sizeof(dj),dj);
+        if(!ptr || !idx || lis_native_isai_device_factor(s,N,k,CAP,N,.01,counts,indices,values,d,
+           ptr,idx,LIS_NATIVE_ISAI_BYTES,&spent,&out) || out || !spent || s->disabled)goto done;
+        s->cl.clReleaseMemObject(ptr);ptr=NULL;s->cl.clReleaseMemObject(idx);idx=NULL;
+    }
+    ok=1;
+done:
+    if(out)s->cl.clReleaseMemObject(out);
+    if(ptr)s->cl.clReleaseMemObject(ptr);
+    if(idx)s->cl.clReleaseMemObject(idx);
+    return ok;
+}
+static int test_parilut_sparse(lis_opencl_state *s)
+{
+    enum {N=1024,NNZ=N*3,MAX=N*4};
+    const int jp[]={0,1,2,0,1,3,0,2,3,1,2,3};
+    const double av[]={1.,-.12,.15,.11,1.,-.13,-.14,1.,.12,.17,-.16,1.};
+    int *p=NULL,*j=NULL,*op=NULL,*oj=NULL,*p2=NULL,*j2=NULL;
+    double *a=NULL,*ov=NULL,*v2=NULL;
+    int i,q,k,c,b,ok=0,nz,nz2;uint64_t work,work2;double defect,defect2,worst=0.;
+    p=malloc((N+1)*sizeof(int));j=malloc(NNZ*sizeof(int));a=malloc(NNZ*sizeof(double));
+    op=malloc((N+1)*sizeof(int));oj=malloc(MAX*sizeof(int));ov=malloc(MAX*sizeof(double));
+    p2=malloc((N+1)*sizeof(int));j2=malloc(MAX*sizeof(int));v2=malloc(MAX*sizeof(double));
+    if(!p||!j||!a||!op||!oj||!ov||!p2||!j2||!v2)goto done;
+    for(i=0;i<N;++i){
+        p[i]=3*i;b=i/4*4;
+        for(q=0;q<3;++q){j[3*i+q]=b+jp[(i%4)*3+q];a[3*i+q]=av[(i%4)*3+q];}
+    }
+    p[N]=NNZ;
+    for(i=0;i<MAX;++i)ov[i]=123.;
+    if(lis_opencl_parilut_sparse(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+          NNZ,op,oj,ov,&nz,&work,&defect) || nz)goto done;
+    for(i=0;i<MAX;++i)if(ov[i]!=123.)goto done;
+    if(!lis_opencl_parilut_sparse(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+          MAX,op,oj,ov,&nz,&work,&defect) ||
+       !lis_opencl_parilut_sparse(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+          MAX,p2,j2,v2,&nz2,&work2,&defect2) ||
+       nz!=nz2 || nz<=NNZ || work!=work2 || work>LIS_NATIVE_ISAI_WORK ||
+       memcmp(op,p2,(N+1)*sizeof(int)) || memcmp(oj,j2,(size_t)nz*sizeof(int)) ||
+       !matches(ov,v2,nz))goto done;
+    /* Independently check full A-LU in each four-row diagonal block.
+     * Reject every coefficient outside its block (not merely restricted
+     * pattern defect), and compare deterministic repeated construction. */
+    for(b=0;b<N;b+=4){
+        double A[16]={0},L[16]={0},U[16]={0};
+        for(i=0;i<4;++i){
+            L[i*4+i]=1.;
+            for(q=p[b+i];q<p[b+i+1];++q)A[i*4+j[q]-b]=a[q];
+            for(q=op[b+i];q<op[b+i+1];++q){
+                c=oj[q]-b;if(c<0||c>=4)goto done;
+                if(c<i)L[i*4+c]=ov[q];else U[i*4+c]=ov[q];
+            }
+        }
+        for(i=0;i<4;++i)for(c=0;c<4;++c){
+            double sum=0.;for(k=0;k<4;++k)sum+=L[i*4+k]*U[k*4+c];
+            if(!isfinite(sum))goto done;
+            worst=fmax(worst,fabs(A[i*4+c]-sum));
+        }
+    }
+    if(worst>1e-10 || !isfinite(defect) || defect>1e-10)goto done;
+    printf("PARILUT sparse rows=%d original=%d selected=%d full_defect=%.17g charged=%llu PASS\n",
+        N,NNZ,nz,worst,(unsigned long long)work);
+    puts("PARILUT sparse deterministic repeat and capacity rejection PASS");ok=1;
+done:
+    free(p);free(j);free(a);free(op);free(oj);free(ov);free(p2);free(j2);free(v2);return ok;
+}
+static int test_parilu0_numeric(lis_opencl_state *s)
+{
+    enum { N=6,NNZ=N*N };
+    int p[N+1],j[NNZ],i,k,t;
+    double a[NNZ],out[NNZ],lu[NNZ],defect;
+    uint64_t work;
+    for(i=0;i<N;++i){
+        p[i]=i*N;
+        for(k=0;k<N;++k){
+            j[i*N+k]=k;
+            a[i*N+k]=i==k?1.:.04*sin((i+1.)*(k+2.));
+            out[i*N+k]=123.;
+        }
+    }
+    p[N]=NNZ;
+    if(lis_opencl_parilu0_numeric(s,N,NNZ,p,j,a,1,1e-10,0.,out,&work,&defect))return 0;
+    for(i=0;i<NNZ;++i)if(out[i]!=123.)return 0;
+    if(!lis_opencl_parilu0_numeric(s,N,NNZ,p,j,a,32,1e-10,1e-12,out,&work,&defect) ||
+       work>LIS_NATIVE_ISAI_WORK || !isfinite(defect) || defect>1e-12)return 0;
+    /* Independent serial Doolittle factorization on the full pattern. */
+    memcpy(lu,a,sizeof(a));
+    for(k=0;k<N;++k)for(i=k+1;i<N;++i){
+        lu[i*N+k]/=lu[k*N+k];
+        for(t=k+1;t<N;++t)lu[i*N+t]-=lu[i*N+k]*lu[k*N+t];
+    }
+    if(!matches(out,lu,NNZ))return 0;
+    printf("PARILU0 dense factor coefficients=%d defect=%.17g charged=%llu PASS\n",
+        NNZ,defect,(unsigned long long)work);
+    for(i=0;i<NNZ;++i)out[i]=123.;
+    j[1]=j[0];
+    if(lis_opencl_parilu0_numeric(s,N,NNZ,p,j,a,32,1e-10,1e-12,out,&work,&defect))return 0;
+    j[1]=1;a[0]=0.;
+    if(lis_opencl_parilu0_numeric(s,N,NNZ,p,j,a,32,1e-10,1e-12,out,&work,&defect))return 0;
+    for(i=0;i<NNZ;++i)if(out[i]!=123.)return 0;
+    puts("PARILU0 invalid pattern, pivot and insufficient sweep rejection PASS");
+    /* Valid initial pivots, but row 1 loses its pivot during the actual
+     * device sweep. Its earlier off-diagonal entry was already written.
+     * The status check must reject the entire buffer, not publish a prefix. */
+    {
+        const int sp[]={0,2,4},sj[]={0,1,0,1};
+        const double sa[]={1.,1.,1.,1.};
+        double rejected[]={123.,123.,123.,123.};
+        if(lis_opencl_parilu0_numeric(s,2,4,sp,sj,sa,2,1e-10,1.,rejected,&work,&defect) || !work)return 0;
+        for(i=0;i<4;++i)if(rejected[i]!=123.)return 0;
+    }
+    puts("PARILU0 device partial sweep rejection preserves output PASS");
+    return 1;
+}
+/* Independent block action witness: r=B*x, where B is the
+ * diagonal block part of a matrix with nonzero off-block couplings. */
+static int test_block_jacobi(lis_opencl_state *s)
+{
+    enum {N=12,NNZ=N*N};
+    int p[N+1],j[NNZ],i,k,bs,alias,ok=0;
+    double a[NNZ],rhs[N],want[N],got[N];
+    cl_mem in=NULL,out=NULL;cl_int err;
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!in || err!=CL_SUCCESS)goto done;
+    out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!out || err!=CL_SUCCESS)goto done;
+    for(bs=3;bs<=6;bs+=3){
+        for(i=0;i<N;++i){
+            p[i]=i*N;want[i]=sin(.3*(i+1));
+            for(k=0;k<N;++k){
+                j[i*N+k]=k;
+                a[i*N+k]=i==k?4.+.125*i:i/bs==k/bs?-.25/(1.+abs(i-k)):.01/(1.+abs(i-k));
+            }
+        }
+        p[N]=NNZ;
+        for(i=0;i<N;++i){
+            rhs[i]=0.;
+            for(k=i-i%bs;k<i-i%bs+bs;++k)rhs[i]+=a[i*N+k]*want[k];
+        }
+        if(!lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,bs) ||
+           s->fsai.nnz!=N*(bs+1)/2)goto done;
+        for(alias=0;alias<2;++alias){
+            cl_mem dst=alias?in:out;
+            if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+               !lis_opencl_fsai_apply(s,N,in,dst) ||
+               s->cl.clEnqueueReadBuffer(s->queue,dst,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,want,N))goto done;
+        }
+        if(s->fsai.applies!=2 || s->fsai.launches!=4)goto done;
+        lis_opencl_fsai_destroy(s);
+        printf("BLOCK_JACOBI dof=%d inverse action and alias PASS\n",bs);
+    }
+    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,4) || s->fsai.ready)goto done;
+    a[1]+=.125;
+    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
+    a[1]=a[N]=10.;
+    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,6) || s->fsai.ready)goto done;
+    puts("BLOCK_JACOBI invalid size, asymmetric and local non-SPD rejection PASS");
+    ok=1;
+done:
+    lis_opencl_fsai_destroy(s);
+    if(in)s->cl.clReleaseMemObject(in);
+    if(out)s->cl.clReleaseMemObject(out);
+    return ok;
+}
+/* Independent dense product only on tiny manufactured test matrices.
+ * Check retained entries of L*U, exact chain, dropped fill on a cycle,
+ * alias, rejection, and transactional host action. */
+static int test_block_ilu0_host(void)
+{
+    enum {MAX=24};
+    int bs,cycle,n,i,j,k,bi,bj,nb=4,nz,ok=0,p[MAX+1],idx[MAX*MAX];
+    double a[MAX*MAX],A[MAX][MAX],L[MAX][MAX],U[MAX][MAX],M[MAX][MAX];
+    double rhs[MAX],want[MAX],got[MAX],alias[MAX],saved[MAX];
+    lis_opencl_block_ilu0 f={0},rejected={0};
+    for(bs=3;bs<=6;bs+=3)for(cycle=0;cycle<2;++cycle){
+        double outside=0.;
+        n=nb*bs;nz=0;
+        memset(A,0,sizeof(A));memset(L,0,sizeof(L));memset(U,0,sizeof(U));
+        for(i=0;i<n;++i){
+            bi=i/bs;p[i]=nz;want[i]=sin(.27*(i+1))+.1;
+            for(j=0;j<n;++j){
+                double v;
+                bj=j/bs;
+                if(bi==bj){
+                    v=i==j?3.+.1*(i%bs):.05*(1+i%bs)-.03*(j%bs);
+                    if(bi==0 && i==0 && j==0)v=.125;
+                    if(bi==0 && i==1 && j==0)v=2.;
+                    if(bi==0 && i==0 && j==1)v=1.;
+                }else if(abs(bi-bj)==1 || (cycle && abs(bi-bj)==nb-1)){
+                    v=(bi<bj?.04:-.025)*(1.+.1*(i%bs)+.03*(j%bs));
+                    if(i%bs==0 && j%bs==bs-1)v=0.; /* incomplete scalar block */
+                }else continue;
+                if(v!=0.){idx[nz]=j;a[nz++]=v;A[i][j]=v;}
+            }
+        }
+        p[n]=nz;
+        if(!lis_opencl_block_ilu0_build(&f,n,nz,p,idx,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK) ||
+           f.nnzb!=(cycle?12:10) || f.swaps<1 || !f.work ||
+           (!!f.dropped)!=cycle)goto done;
+        for(bi=0;bi<nb;++bi){
+            for(i=0;i<bs;++i)L[bi*bs+i][bi*bs+i]=1.;
+            for(k=f.p[bi];k<f.p[bi+1];++k){
+                bj=f.j[k];
+                if((k>f.p[bi] && bj<=f.j[k-1]) || bj<0 || bj>=nb)goto done;
+                for(i=0;i<bs;++i)for(j=0;j<bs;++j){
+                    if(bj<bi)L[bi*bs+i][bj*bs+j]=f.v[(size_t)k*bs*bs+i*bs+j];
+                    else U[bi*bs+i][bj*bs+j]=f.v[(size_t)k*bs*bs+i*bs+j];
+                }
+            }
+        }
+        for(i=0;i<n;++i){
+            rhs[i]=0.;
+            for(j=0;j<n;++j){
+                double v=0.;
+                for(k=0;k<n;++k)v+=L[i][k]*U[k][j];
+                M[i][j]=v;
+                bi=i/bs;bj=j/bs;
+                if(bi==bj || abs(bi-bj)==1 || (cycle && abs(bi-bj)==nb-1)){
+                    if(!isfinite(v) || fabs(v-A[i][j])>1e-10*fmax(1.,fabs(A[i][j])))goto done;
+                }else{
+                    if(!isfinite(v))goto done;
+                    outside=fmax(outside,fabs(v));
+                }
+                rhs[i]+=(cycle?M[i][j]:A[i][j])*want[j];
+            }
+        }
+        if((cycle && !(outside>1e-8)) || (!cycle && outside>1e-12))goto done;
+        memcpy(alias,rhs,(size_t)n*sizeof(double));
+        memcpy(saved,rhs,(size_t)n*sizeof(double));
+        if(!lis_opencl_block_ilu0_apply_host(&f,rhs,got) || !matches(got,want,n) ||
+           memcmp(saved,rhs,(size_t)n*sizeof(double)) ||
+           !lis_opencl_block_ilu0_apply_host(&f,alias,alias) || !matches(alias,want,n))goto done;
+        for(i=0;i<n;++i)got[i]=99.;
+        rhs[n-1]=NAN;
+        if(lis_opencl_block_ilu0_apply_host(&f,rhs,got))goto done;
+        for(i=0;i<n;++i)if(got[i]!=99.)goto done;
+        if(lis_opencl_block_ilu0_build(&f,n,nz,p,idx,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK))goto done;
+        if(lis_opencl_block_ilu0_build(&rejected,n,nz,p,idx,a,bs,1) || rejected.p)goto done;
+        printf("BLOCK_ILU0_HOST dof=%d cycle=%d blocks=%d nnzb=%d dropped=%llu work=%llu outside=%.17g PASS\n",
+            bs,cycle,f.blocks,f.nnzb,(unsigned long long)f.dropped,(unsigned long long)f.work,outside);
+        lis_opencl_block_ilu0_free(&f);
+        /* Reject noncanonical, nonfinite, zero and ill-conditioned
+         * leading diagonal blocks, leaving the output unpublished. */
+        i=idx[1];idx[1]=idx[0];
+        if(lis_opencl_block_ilu0_build(&rejected,n,nz,p,idx,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK) || rejected.p)goto done;
+        idx[1]=i;
+        {double v=a[0];a[0]=NAN;
+         if(lis_opencl_block_ilu0_build(&rejected,n,nz,p,idx,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK) || rejected.p)goto done;
+         a[0]=v;}
+        for(i=0;i<bs;++i)for(k=p[i];k<p[i+1];++k)if(idx[k]<bs)a[k]=0.;
+        if(lis_opencl_block_ilu0_build(&rejected,n,nz,p,idx,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK) || rejected.p)goto done;
+        for(i=0;i<bs;++i)for(k=p[i];k<p[i+1];++k)if(idx[k]==i)a[k]=i==0?1e-10:1.;
+        if(lis_opencl_block_ilu0_build(&rejected,n,nz,p,idx,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK) || rejected.p)goto done;
+    }
+    puts("PASS: sparse block ILU0 host exact-chain, dropped-fill, alias, work and numeric rejection");
+    ok=1;
+done:
+    lis_opencl_block_ilu0_free(&f);lis_opencl_block_ilu0_free(&rejected);return ok;
+}
+
+/* Independent host action compared with actual OpenCL levels on a
+ * diamond (width two) and a chain (width one), including alias. */
+static int test_block_ilu0_device(lis_opencl_state *s)
+{
+    enum {MAX=24};
+    int bs,shape,n,i,j,k,bi,bj,nz,p[MAX+1],idx[MAX*MAX],ok=0,alias;
+    int order[4],offset[5],levels,width;
+    double a[MAX*MAX],rhs[MAX],want[MAX],got[MAX],copy[MAX];
+    lis_opencl_block_ilu0 f={0};
+    lis_opencl_block_ilu0_device d={0};
+    cl_mem in=NULL,out=NULL;cl_int err;
+    for(bs=3;bs<=6;bs+=3)for(shape=0;shape<2;++shape){
+        n=4*bs;nz=0;
+        for(i=0;i<n;++i){
+            p[i]=nz;bi=i/bs;rhs[i]=sin(.32*(i+1))-.1;
+            for(j=0;j<n;++j){
+                double v;bj=j/bs;
+                if(bi==bj){
+                    v=i==j?3.+.15*(i%bs):.05*(1+i%bs)-.03*(j%bs);
+                    if(bi==0 && i==0 && j==0)v=.125;
+                    if(bi==0 && i==1 && j==0)v=2.;
+                    if(bi==0 && i==0 && j==1)v=1.;
+                }else if(shape?((bi==0 && (bj==1 || bj==2)) ||
+                   (bj==0 && (bi==1 || bi==2)) ||
+                   (bi==3 && (bj==1 || bj==2)) || (bj==3 && (bi==1 || bi==2))):
+                   abs(bi-bj)==1){
+                    v=(bi<bj?.04:-.025)*(1.+.1*(i%bs)+.03*(j%bs));
+                    if(i%bs==0 && j%bs==bs-1)v=0.;
+                }else continue;
+                if(v!=0.){idx[nz]=j;a[nz++]=v;}
+            }
+        }
+        p[n]=nz;
+        if(!lis_opencl_block_ilu0_build(&f,n,nz,p,idx,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK) ||
+           !lis_opencl_block_ilu0_apply_host(&f,rhs,want) || f.swaps<1 ||
+           lis_opencl_block_ilu0_schedule(&f,0,1,order,offset,&levels,&width) ||
+           !lis_opencl_block_ilu0_device_setup(s,&f,&d))goto done;
+        if(d.levels[0]!=(shape?3:4) || d.levels[1]!=(shape?3:4) ||
+           d.width[0]!=(shape?2:1) || d.width[1]!=(shape?2:1))goto done;
+        in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);
+        if(!in || err!=CL_SUCCESS)goto done;
+        out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);
+        if(!out || err!=CL_SUCCESS)goto done;
+        if(lis_opencl_block_ilu0_device_apply(s,&d,n-1,in,out) || d.applies || d.launches)goto done;
+        for(alias=0;alias<2;++alias){
+            cl_mem dst=alias?in:out;
+            if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,(size_t)n*sizeof(double),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+               !lis_opencl_block_ilu0_device_apply(s,&d,n,in,dst) ||
+               s->cl.clEnqueueReadBuffer(s->queue,dst,CL_TRUE,0,(size_t)n*sizeof(double),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,want,n) || d.applies!=(size_t)(alias+1) ||
+               d.launches!=(size_t)(alias+1)*(d.levels[0]+d.levels[1]))goto done;
+            if(!alias && (s->cl.clEnqueueReadBuffer(s->queue,in,CL_TRUE,0,(size_t)n*sizeof(double),copy,0,NULL,NULL)!=CL_SUCCESS ||
+               memcmp(copy,rhs,(size_t)n*sizeof(double))))goto done;
+        }
+        printf("BLOCK_ILU0_DEVICE dof=%d shape=%d levels=%d/%d width=%d/%d applications=%zu launches=%zu PASS\n",
+            bs,shape,d.levels[0],d.levels[1],d.width[0],d.width[1],d.applies,d.launches);
+        s->cl.clReleaseMemObject(in);in=NULL;s->cl.clReleaseMemObject(out);out=NULL;
+        lis_opencl_block_ilu0_device_free(s,&d);lis_opencl_block_ilu0_free(&f);
+        if(d.kernel || d.p || d.offset[0] || d.applies || d.launches)goto done;
+    }
+    ok=1;
+done:
+    if(in)s->cl.clReleaseMemObject(in);
+    if(out)s->cl.clReleaseMemObject(out);
+    lis_opencl_block_ilu0_device_free(s,&d);lis_opencl_block_ilu0_free(&f);return ok;
+}
+
+static int test_block_lu(lis_opencl_state *s)
+{
+    enum {N=12,NNZ=N*N};
+    int p[N+1],j[NNZ],i,k,bs,alias,ok=0;
+    double a[NNZ],rhs[N],want[N],got[N],b[6][6]={{0}},inv[6][6];
+    cl_mem in=NULL,out=NULL;cl_int err;
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!in || err!=CL_SUCCESS)goto done;
+    out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!out || err!=CL_SUCCESS)goto done;
+    for(bs=3;bs<=6;bs+=3){
+        int swaps=0;
+        for(i=0;i<N;++i){
+            p[i]=i*N;want[i]=sin(.3*(i+1));
+            for(k=0;k<N;++k){
+                j[i*N+k]=k;
+                a[i*N+k]=i==k?3.:i/bs==k/bs?-.1/(1.+abs(i-k)):.02;
+            }
+        }
+        p[N]=NNZ;
+        for(i=0;i<N;i+=bs){
+            a[i*N+i]=.125;a[(i+1)*N+i]=2.;a[i*N+i+1]=1.;
+        }
+        for(i=0;i<N;++i){
+            rhs[i]=0.;
+            for(k=i-i%bs;k<i-i%bs+bs;++k)rhs[i]+=a[i*N+k]*want[k];
+        }
+        for(i=0;i<bs;++i)for(k=0;k<bs;++k)b[i][k]=a[i*N+k];
+        if(!lis_opencl_block_lu_inverse(bs,b,inv,&swaps) || swaps<1)goto done;
+        if(!lis_opencl_block_lu_setup(s,N,NNZ,p,j,a,bs) || s->fsai.nnz!=N*bs ||
+           !s->fsai.single_stage || s->fsai.csr[1][0] || s->fsai.csr[1][1] || s->fsai.csr[1][2])goto done;
+        for(alias=0;alias<2;++alias){
+            cl_mem dst=alias?in:out;
+            if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+               !lis_opencl_fsai_apply(s,N,in,dst) ||
+               s->cl.clEnqueueReadBuffer(s->queue,dst,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,want,N) || s->fsai.applies!=(size_t)(alias+1) ||
+               s->fsai.launches!=(size_t)(alias+1))goto done;
+            if(!alias && (s->cl.clEnqueueReadBuffer(s->queue,in,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+                          memcmp(got,rhs,sizeof(rhs))))goto done;
+        }
+        if(s->fsai.applies!=2 || s->fsai.launches!=2)goto done;
+        lis_opencl_fsai_destroy(s);
+        if(s->fsai.single_stage || s->fsai.ready)goto done;
+        printf("BLOCK_LU_SINGLE_SPMV dof=%d disjoint=1 alias=1 PASS\n",bs);
+        for(k=0;k<bs;++k)a[N+k]=a[k];
+        if(lis_opencl_block_lu_setup(s,N,NNZ,p,j,a,bs) || s->fsai.ready)goto done;
+        memset(b,0,sizeof(b));for(i=0;i<bs;++i)b[i][i]=1.;
+        b[0][0]=1e-10;swaps=0;
+        if(lis_opencl_block_lu_inverse(bs,b,inv,&swaps))goto done;
+        printf("BLOCK_LU dof=%d pivot action alias singular and ill-conditioned rejection PASS\n",bs);
+    }
+    ok=1;
+done:
+    lis_opencl_fsai_destroy(s);
+    if(in)s->cl.clReleaseMemObject(in);
+    if(out)s->cl.clReleaseMemObject(out);
+    return ok;
+}
+static int test_fsai_parallel(void)
+{
+#ifdef _OPENMP
+    enum { N=257,W=17,MAX=N*W,CAP=8 };
+    int *p=NULL,*j=NULL,*g0=NULL,*g1=NULL,*p0=NULL,*p1=NULL,i,k,nz=0,cap,threads,actual,ok=0;
+    double *a=NULL,*v0=NULL,*v1=NULL;
+    uint64_t w0,w1;
+    p=malloc((N+1)*sizeof(int));j=malloc(MAX*sizeof(int));a=malloc(MAX*sizeof(double));
+    p0=malloc((N+1)*sizeof(int));p1=malloc((N+1)*sizeof(int));
+    g0=malloc(N*CAP*sizeof(int));g1=malloc(N*CAP*sizeof(int));
+    v0=malloc(N*CAP*sizeof(double));v1=malloc(N*CAP*sizeof(double));
+    if(!p||!j||!a||!p0||!p1||!g0||!g1||!v0||!v1)goto done;
+    for(i=0;i<N;++i){
+        p[i]=nz;
+        for(k=i>8?i-8:0;k<N && k<=i+8;++k){
+            if(k!=i && (i+k)%5==0)continue;
+            j[nz]=k;a[nz++]=k==i?8.+.01*i:-.25/(1.+abs(i-k));
+        }
+    }
+    p[N]=nz;
+    for(cap=1;cap<=CAP;cap=cap==1?3:cap==3?8:9){
+        if(!lis_opencl_fsai_build_parallel(N,nz,p,j,a,cap,p0,g0,v0,&w0,1,&actual) || actual!=1)goto done;
+        for(threads=2;threads<=4;threads+=2){
+            if(!lis_opencl_fsai_build_parallel(N,nz,p,j,a,cap,p1,g1,v1,&w1,threads,&actual) ||
+               actual!=threads || w0!=w1 || memcmp(p0,p1,(N+1)*sizeof(int)) ||
+               memcmp(g0,g1,(size_t)p0[N]*sizeof(int)) ||
+               memcmp(v0,v1,(size_t)p0[N]*sizeof(double)))goto done;
+            printf("FSAI parallel cap=%d threads=%d coefficients=%d work=%llu bitwise PASS\n",
+                cap,actual,p0[N],(unsigned long long)w1);
+        }
+    }
+    a[1]+=.125;
+    if(lis_opencl_fsai_build_parallel(N,nz,p,j,a,3,p1,g1,v1,&w1,4,&actual))goto done;
+    a[1]-=.125;
+    if(lis_opencl_fsai_build_parallel(N,nz,p,j,a,3,p1,g1,v1,&w1,17,&actual))goto done;
+    ok=1;
+done:
+    free(p);free(j);free(a);free(p0);free(p1);free(g0);free(g1);free(v0);free(v1);return ok;
+#else
+    return 0;
+#endif
 }
 int main(int argc, char **argv)
 {
@@ -3225,6 +3783,12 @@ int main(int argc, char **argv)
     CHECK(test_sell_host_refresh());
     puts("PASS: host SELL numeric refresh equals fresh packing (54 updates)");
     CHECK(test_isai_rows());
+    CHECK(test_detached_ilu_cleanup());
+    puts("PASS: detached ILU ownership and idempotent cleanup");
+    CHECK(test_block_ilu0_host());
+#ifdef _OPENMP
+    CHECK(test_fsai_parallel());
+#endif
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
     CHECK(!lis_opencl_generic_allowed(0,0,NULL,0,0));
@@ -3290,6 +3854,30 @@ int main(int argc, char **argv)
     CHECK(s.c_version == selected.c_version);
     if(argc==2 && !strcmp(argv[1],"--spmm-only")) {
         CHECK(test_spmm_staged());rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--block-ilu0-device")) {
+        CHECK(test_block_ilu0_device(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--block-lu-only")) {
+        CHECK(test_block_lu(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--block-jacobi-only")) {
+        CHECK(test_block_jacobi(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--parilut-sparse")) {
+        CHECK(test_parilut_sparse(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--parilu0-only")) {
+        CHECK(test_parilu0_numeric(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--isai-refresh-only")) {
+        CHECK(test_isai_device_refresh(&s));
+        puts("PASS: device ISAI refresh coefficients and defect rejection");
+        rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--isai-retry-only")) {
+        CHECK(test_isai_setup_retry(&s));
+        puts("PASS: ISAI allocation rollback and retry");rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--tns-only")) {
         CHECK(test_tns_polynomial(&s));rc=0;goto done;

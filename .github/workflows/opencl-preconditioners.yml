@@ -1,0 +1,193 @@
+name: OpenCL explicit preconditioners
+on:
+  push:
+    branches: [develop, main, master]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/test_opencl*'
+      - 'configure*'
+      - '**/Makefile.*'
+      - '.github/workflows/opencl-preconditioners.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/test_opencl*'
+      - 'configure*'
+      - '**/Makefile.*'
+      - '.github/workflows/opencl-preconditioners.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preconditioners:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [cpu-only, software-opencl]
+    env:
+      OMP_NUM_THREADS: '1'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: 'detect_leaks=1'
+      UBSAN_OPTIONS: 'halt_on_error=1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure and build
+        run: |
+          set -euo pipefail
+          flags=(-O2)
+          if [ '${{ matrix.mode }}' = software-opencl ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+            export CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE
+            mode=--enable-opencl
+          else
+            mode=--disable-opencl
+            export CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all'
+            export LDFLAGS='-fsanitize=address,undefined'
+            flags=(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -no-pie)
+          fi
+          ./configure "$mode" --enable-option-checking=fatal --enable-omp --disable-shared --enable-static --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
+          make -C src -j2
+          cc -std=c11 "${flags[@]}" -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_native_precon.c src/.libs/liblis.a -ldl -lm -o /tmp/native-precon
+          if readelf -d /tmp/native-precon | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+      - name: CPU reference and unavailable-device recovery
+        run: |
+          set -euo pipefail
+          export LIS_OPENCL=0 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_GMRES=1 LIS_OPENCL_TRIAL_MAXITER=0
+          for mode in isai tns parilut fsai cache refresh auto-refresh fsai-cache fsai-refresh; do
+            /tmp/native-precon --"$mode" --cpu
+          done
+          for bs in 3 6; do
+            for spec in 'block-jacobi:' 'block-jacobi-local:-local' 'block-lu:-lu' 'block-ilu0:-ilu0'; do
+              LIS_OPENCL_PRECON_AUTO="block$bs${spec#*:}" /tmp/native-precon --"${spec%:*}" --cpu
+            done
+          done
+          export LIS_OPENCL=1 LIS_OPENCL_DEVICE=invalid
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/native-precon --isai --cpu
+          LIS_OPENCL_ILU_TNS_DEGREE=2 /tmp/native-precon --tns --cpu
+          LIS_OPENCL_PARILUT_FILL=2 /tmp/native-precon --parilut --cpu
+          LIS_OPENCL_FSAI_CAP=3 /tmp/native-precon --fsai --cpu
+          LIS_OPENCL_PRECON_AUTO=block3-ilu0 /tmp/native-precon --block-ilu0 --cpu
+      - name: Host policy, numerical construction and allocation rollback sanitizers
+        run: |
+          set -euo pipefail
+          for spec in 'test/test_opencl_csr.c csr' 'test/test_opencl_isai_ls.c ls'; do
+            set -- $spec
+            cc -std=c11 -O0 -g -fopenmp -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -no-pie -Isrc/matvec/opencl_headers "$1" -ldl -lm -o "/tmp/$2-san"
+          done
+          /tmp/csr-san --policy-only
+          /tmp/ls-san > /tmp/ls.log 2>&1 || { cat /tmp/ls.log; exit 1; }
+          cat /tmp/ls.log
+          test "$(grep -c '^ISAI_LS_RETRY mode=.* allocation_failures=9 PASS$' /tmp/ls.log)" = 3
+      - name: Require actual device factor construction, application and rollback
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -fopenmp -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/precon-device
+          for mode in tns-only fsai-only block-jacobi-only block-lu-only block-ilu0-device parilut-sparse parilu0-only isai-refresh-only isai-retry-only; do
+            /tmp/precon-device --"$mode" > "/tmp/$mode.log" 2>&1 || { cat "/tmp/$mode.log"; exit 1; }
+            cat "/tmp/$mode.log"
+          done
+          test "$(grep -c '^TNS degree=.* PASS$' /tmp/tns-only.log)" = 6
+          test "$(grep -c '^FSAI cap=.* PASS$' /tmp/fsai-only.log)" = 3
+          test "$(grep -c '^BLOCK_JACOBI dof=.* PASS$' /tmp/block-jacobi-only.log)" = 2
+          test "$(grep -c '^BLOCK_LU dof=.* PASS$' /tmp/block-lu-only.log)" = 2
+          test "$(grep -c '^BLOCK_ILU0_DEVICE .* PASS$' /tmp/block-ilu0-device.log)" = 4
+          grep -q '^PARILUT sparse deterministic repeat and capacity rejection PASS$' /tmp/parilut-sparse.log
+          grep -q '^PARILU0 device partial sweep rejection preserves output PASS$' /tmp/parilu0-only.log
+          grep -q '^PASS: device ISAI refresh coefficients and defect rejection$' /tmp/isai-refresh-only.log
+          grep -q '^PASS: ISAI allocation rollback and retry$' /tmp/isai-retry-only.log
+      - name: Require certified explicit resident solves
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_PRECISION: fp64
+          LIS_OPENCL_ADAPTIVE: '0'
+          LIS_OPENCL_GMRES: '1'
+          LIS_OPENCL_TRIAL_MAXITER: '0'
+        run: |
+          set -euo pipefail
+          run() { /tmp/native-precon "$@" >/tmp/precon.log 2>&1 || { cat /tmp/precon.log; return 1; }; cat /tmp/precon.log; }
+          for storage in fp64 fp32 fp16 bf16; do
+            for lanes in 1 4 16; do
+              LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE="$storage" LIS_OPENCL_ILU_NATIVE_ISAI_LANES="$lanes" run --isai
+              test "$(grep -c "native ISAI storage=$storage lanes=$lanes " /tmp/precon.log)" = 12
+            done
+          done
+          for ls in 1 2; do
+            LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_LS="$ls" LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=8 run --isai
+            grep -q 'ISAI fixed-pattern LS' /tmp/precon.log
+          done
+          for threads in 2 4; do
+            LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_BUILD_THREADS="$threads" run --isai
+            test "$(grep -c "ISAI builder requested=$threads actual=$threads" /tmp/precon.log)" = 24
+            LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS="$threads" run --fsai
+            test "$(grep -c "FSAI builder requested=$threads actual=$threads" /tmp/precon.log)" = 2
+          done
+          for correction in 1 2; do
+            LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_RESIDUAL_CORRECTION="$correction" run --isai
+            grep -Eq 'native ISAI residual correction attempts=[1-9][0-9]* .*accepted=1' /tmp/precon.log
+          done
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_LS=2 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp32 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=8 LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=2 run --isai
+          grep -Eq 'native ISAI residual correction attempts=[1-9][0-9]* .*accepted=1' /tmp/precon.log
+          for degree in 0 1 2 4 8 16; do
+            LIS_OPENCL_ILU_TNS_DEGREE="$degree" run --tns
+            test "$(grep -c "native TNS selected degree=$degree$" /tmp/precon.log)" = 6
+          done
+          for fill in 1 2 4; do
+            LIS_OPENCL_PARILUT_FILL="$fill" run --parilut
+            test "$(grep -c "native ParILUT selected fill=$fill " /tmp/precon.log)" = 6
+          done
+          for cap in 1 3 8; do
+            LIS_OPENCL_FSAI_CAP="$cap" run --fsai
+            test "$(grep -c "native FSAI selected cap=$cap " /tmp/precon.log)" = 2
+          done
+          for bs in 3 6; do
+            for spec in 'block-jacobi:' 'block-jacobi-local:-local' 'block-lu:-lu' 'block-ilu0:-ilu0'; do
+              LIS_OPENCL_PRECON_AUTO="block$bs${spec#*:}" LIS_OPENCL_CONTEXT_CACHE=1 run --"${spec%:*}"
+              case "${spec%:*}" in
+                block-lu) label='LU';;
+                block-ilu0) label='ILU0';;
+                *) label='Jacobi';;
+              esac
+              grep -Eq "native block $label certified dof=$bs .*applications=[1-9][0-9]*" /tmp/precon.log
+            done
+          done
+      - name: Require exact cache and frozen-pattern refresh witnesses
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_PRECISION: fp64
+          LIS_OPENCL_ADAPTIVE: '0'
+          LIS_OPENCL_GMRES: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_TRIAL_MAXITER: '0'
+        run: |
+          set -euo pipefail
+          run() { /tmp/native-precon "$@" >/tmp/cache.log 2>&1 || { cat /tmp/cache.log; return 1; }; cat /tmp/cache.log; }
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_CACHE=1 run --cache
+          test "$(grep -c 'exact ISAI cache hit' /tmp/cache.log)" = 5
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_CACHE=1 LIS_OPENCL_ISAI_REFRESH=1 run --refresh
+          grep -q 'ISAI numeric refresh accepted' /tmp/cache.log
+          grep -q 'ISAI numeric refresh rejected; rebuilding' /tmp/cache.log
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_CACHE=1 LIS_OPENCL_ISAI_REFRESH=1 LIS_OPENCL_ISAI_REFRESH_DEVICE=1 run --refresh
+          grep -q 'ISAI device refresh accepted' /tmp/cache.log
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_CACHE=1 LIS_OPENCL_ISAI_REFRESH=1 LIS_OPENCL_ISAI_REFRESH_AUTO=1 run --auto-refresh
+          grep -q 'ISAI auto rebuild reason=age' /tmp/cache.log
+          grep -q 'ISAI auto rebuild reason=drift' /tmp/cache.log
+          LIS_OPENCL_FSAI_CACHE=1 run --fsai-cache
+          grep -q 'exact FSAI cache hit' /tmp/cache.log
+          LIS_OPENCL_FSAI_CACHE=1 LIS_OPENCL_FSAI_REFRESH=1 run --fsai-refresh
+          grep -q 'FSAI frozen refresh accepted' /tmp/cache.log
