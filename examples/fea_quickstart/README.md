@@ -106,6 +106,38 @@ preservation of configured exact/left/near/AMG basis and CA partition
 metadata through a profile transition. These tests are not a production
 contact benchmark or qualification of FEA defaults.
 
+### Two opt-in profiles in the existing quickstart catalogue
+
+The same native selector now supplies the options for just two additional
+`fea_bench` names. No solver strings are duplicated in the driver.
+
+```sh
+LIS_OPENCL=0 examples/fea_quickstart/fea_bench A.mtx sequence-mfamg-recycle geometry.txt
+LIS_OPENCL=0 examples/fea_quickstart/fea_bench A.mtx contact-camfamg geometry.txt partition.txt
+```
+
+By choosing either name, the caller asserts a suitable symmetric PSD
+nonlinear structural tangent; the second asserts frictionless potential
+contact. Neither assertion is inferred from Matrix Market symmetry.
+The partition file contains exactly one whitespace-separated integer
+label per equation, in zero-based equation order, each in [0,n-1].
+Missing, short, extra, malformed or out-of-range labels are rejected.
+The first profile does not accept a partition file. Both use the existing
+geometry reader for global translational interpolation candidates; these
+do not establish exact modes or a complete component-wise RBM basis for
+free disconnected bodies. Such models require an application-supplied
+basis and explicit nullspace handling through the native API instead.
+
+Both profiles use the existing three-step manufactured sequence with
+AUTO SAFE sequence policy and independent residual checks. They do not
+enable adaptive hierarchy reuse, change a contact active set, or solve
+a nonlinear load history. Existing profiles, numerical defaults,
+`fea_auto.py` fallback order and contact snapshot driver are unchanged.
+In particular, the generic fallback cannot infer the metadata needed to
+select these two candidates. For unsupported builds/layouts or incomplete
+metadata, the example refuses the requested profile rather than silently
+substituting another.
+
 ## Profiles
 
 | Name | Algorithm | Assumptions |
@@ -118,6 +150,8 @@ contact benchmark or qualification of FEA defaults.
 | balanced | CG / balanced Jacobi near-nullspace | SPD and positive coarse energies |
 | sequence | FGMRES / adaptive MFAMG | Geometry; adaptive hierarchy sequence |
 | contact-penalty | FGMRES / MFAMG+ILUTP | Geometry; experimental composite |
+| sequence-mfamg-recycle | FGCRO-DR / MFAMG AGG4 S1 | Explicit PSD structural tangent; geometry; CPU int32 |
+| contact-camfamg | FGCRO-DR / CA-MFAMG AGG3 S1 | Explicit PSD frictionless potential contact; geometry and partition labels; CPU int32 |
 | spd-ssor | CG / SSOR | SPD; symmetric positive preconditioner |
 | spd-amg | FGMRES / MFAMG | Suitable SPD scalar operator, explicit constant basis |
 | symmetric-indefinite | MINRES / identity | Real symmetric, nonsingular; no SPD claim |
@@ -198,9 +232,10 @@ The benchmark copies the candidates into LIS vectors and calls either
 the MFAMG interpolation setter or the balanced near-nullspace setter,
 not both. The native setters own copies, so temporary vectors are freed.
 Scalar AMG profiles explicitly install a constant interpolation vector.
-The geometry-based MFAMG profiles request fine aggregate target 2 times
+The legacy geometry-based MFAMG profiles request fine aggregate target 2 times
 the basis rank via -mfamg_fine_agg_factor 2, rather than the historical
-pairwise target. Coarsening is still not guaranteed for every graph.
+pairwise target. The two opt-in native candidates use factors 4 and 3
+respectively. Coarsening is still not guaranteed for every graph.
 To integrate the helper into an application, use the same procedure
 with your own coordinates and DOF map.
 
@@ -424,8 +459,8 @@ operator; the analysis name alone is not a certificate.
 | Analysis or numerical situation | Candidate profile(s) | Condition / limitation |
 |---|---|---|
 | Linear elastic static, solids, shells, beams | spd-ssor, spd-amg, elasticity, balanced | Confirm SPD for CG; explicit compatible geometry for RBM |
-| Geometric/material nonlinear static | sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle | Fixed pattern in these demos; nonsymmetric tangent use general family |
-| Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty | Condensed operator is not automatically a KKT system; geometry-dependent composite optional |
+| Geometric/material nonlinear static | sequence-mfamg-recycle, sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle | New native candidate requires confirmed PSD and no potential contact; fixed pattern in these demos; nonsymmetric tangent use general family |
+| Penalty contact, friction, condensed mortar, tied constraints | contact-camfamg, sequence-recycle, indefinite-robust, contact-penalty | CA candidate only for confirmed PSD frictionless potential contact with explicit labels; condensed operator is not automatically a KKT system |
 | Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
 | Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; explicit constant AMG basis |
 | Transient thermal, diffusion, implicit dynamics | dynamic-implicit, dynamic-implicit-jacobi, dynamic-implicit-sequence, sequence-amg, sequence-symbolic | Application assembles effective tangent; confirm SPD for CG; fixed pattern only in demo |
@@ -452,8 +487,8 @@ After building both drivers, run:
 python3 examples/fea_quickstart/test_profiles.py
 ```
 
-This tests all 27 scalar and three typed profile names advertised by
-the drivers, including seven three-step sequences, physical residual
+This tests all 29 scalar and three typed profile names advertised by
+the drivers, including nine three-step sequences, physical residual
 and output contracts, a nonidentity SPD mass pencil with known
 eigenvalues, sorted and unsorted symbolic input, unsupported sparse
 patterns, and invalid input rejection. Tests run with one OpenMP
@@ -464,7 +499,7 @@ application-specific production settings or full FE analysis.
 
 ## Optional native extensions (separate experimental library branches)
 
-The 26 profiles above remain the supported baseline of this quickstart.
+The existing legacy profiles remain the supported baseline of this quickstart.
 The optional `fea_next.c` driver demonstrates additional, separately
 developed native APIs; it is **not** a requirement for building LIS or
 running the baseline catalogue. The corresponding core changes are not
