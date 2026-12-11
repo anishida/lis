@@ -5,6 +5,7 @@
 #include "lis_config.h"
 #endif
 #include "lis.h"
+#include "lis_solver_options.h"
 #include "fea_rbm.h"
 #include <stdio.h>
 #include <string.h>
@@ -51,7 +52,10 @@ static const struct profile profiles[]={
     {"sequence-symbolic", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU},
     {"sequence-symbolic-adaptive", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU_ADAPTIVE},
     {"saddle-point", "-i fgmres -p kkt -kkt_triangular 1", 0,0,COLD},
-    {"saddle-point-small", "-i fgmres -p kkt -kkt_triangular 2", 0,0,COLD}
+    {"saddle-point-small", "-i fgmres -p kkt -kkt_triangular 2", 0,0,COLD},
+    /* NULL option text is resolved by the native opt-in FEA policy. */
+    {"sequence-mfamg-recycle", NULL, 1,0,SEQUENCE_SAFE},
+    {"contact-camfamg", NULL, 1,0,SEQUENCE_SAFE}
 };
 
 /* Geometry file: dimension node_count, then dim coordinates followed by
@@ -90,6 +94,36 @@ static int read_basis(const char *path,size_t n,double **q,size_t *rank){
     rc=fea_rbm_build(n,(size_t)nn,(int)d,xyz,rows,q,rank);
 done:
     fclose(f);free(xyz);free(rows);return rc;
+}
+
+/* Contact labels are explicit, zero-based and in equation order.
+ * No topology is inferred from the sparse matrix or geometry map. */
+static int read_partition(const char *path,LIS_INT n,LIS_INT **out)
+{
+    FILE *f;
+    LIS_INT *labels=NULL,i;
+    int64_t value;
+    char extra[128];
+    int rc=1;
+    *out=NULL;
+    if(!path || n<=0 || (uintmax_t)n>SIZE_MAX/sizeof(*labels))return 1;
+    f=fopen(path,"r");
+    if(!f)return 1;
+    labels=malloc((size_t)n*sizeof(*labels));
+    if(!labels)goto done;
+    for(i=0;i<n;i++){
+        if(!integer(f,&value)||value<0||value>=n)goto done;
+        labels[i]=(LIS_INT)value;
+    }
+    if(token(f,extra)||ferror(f))goto done;
+    *out=labels;labels=NULL;rc=0;
+done:
+    free(labels);fclose(f);return rc;
+}
+
+static int contact_profile(const struct profile *p)
+{
+    return !strcmp(p->name,"contact-camfamg");
 }
 
 /* Matrix Market input need not arrive in sorted CSR order. Symbolic
@@ -152,7 +186,8 @@ done:
     return rc;
 }
 
-static int benchmark(const char *path,const struct profile *p,const char *geo){
+static int benchmark(const char *path,const struct profile *p,const char *geo,
+                     const char *partition){
     LIS_MATRIX A=NULL; LIS_SOLVER solver=NULL;
     LIS_VECTOR b=NULL,x=NULL,truth=NULL,res=NULL,modes[FEA_RBM_MAX]={NULL};
     LIS_INT n=0,local=0,nnz=0,i,j,rc=LIS_SUCCESS,status=-1,it=-1;
@@ -161,11 +196,18 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     double *q=NULL, start,wall=0,total=0,itime=0,ptime=0,setup=0,apply=0;
     size_t rank=0,k; int success=0, exit_code=1, split_profile=!strncmp(p->name,"saddle-point",12); char options[512];
     int64_t split=0;
+    LIS_INT *labels=NULL;
+    const char *base_options=p->options;
+    LIS_FEA_PROFILE_INPUT input={0};
+    LIS_FEA_PROFILE_DECISION decision;
     if(sizeof(LIS_SCALAR)!=sizeof(double)){
         fprintf(stderr,"real-double build required\n");return 2;
     }
     if(p->basis && !geo){
         fprintf(stderr,"profile %s requires a geometry map\n",p->name);return 2;
+    }
+    if(contact_profile(p)!=!!partition){
+        fprintf(stderr,"contact-camfamg requires geometry and partition labels; other profiles do not accept labels\n");return 2;
     }
     if(split_profile){
         char *end;intmax_t v;
@@ -196,11 +238,40 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     }
     TRY(lis_vector_set_all(0,x));
     TRY(lis_solver_create(&solver));
-    snprintf(options,sizeof(options),"%s -scale none -tol 1e-8 -maxiter 1000",p->options);
+    if(!base_options){
+        const char *opencl=getenv("LIS_OPENCL");
+        /* Explicit selection of one of these two documented profiles is
+         * the caller's assertion of the analysis class and PSD tangent.
+         * The Matrix Market header is not a PSD certificate. */
+        if(read_basis(geo,(size_t)n,&q,&rank)||!rank){
+            fprintf(stderr,"invalid or rank-zero geometry basis\n");exit_code=2;goto done;
+        }
+        if(partition && read_partition(partition,n,&labels)){
+            fprintf(stderr,"invalid contact partition labels\n");exit_code=2;goto done;
+        }
+        input.requested=LIS_FEA_PROFILE_AUTO_V2;
+        input.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+        input.contact=partition?LIS_FEA_CONTACT_FRICTIONLESS:LIS_FEA_CONTACT_NONE;
+        input.n=n;
+        input.basis_count=(LIS_INT)rank;
+        input.partition_count=labels?n:0;
+        input.symmetric_psd=1;
+        input.cpu_serial_fp64_csr=
+            A->matrix_type==LIS_MATRIX_CSR && !A->is_scaled &&
+            !A->is_splited && (!opencl || !strcmp(opencl,"0"));
+        TRY(lis_fea_select_profile(&input,&decision));
+        if(!decision.options){
+            fprintf(stderr,"native FEA profile unavailable: %s\n",decision.reason);
+            exit_code=2;goto done;
+        }
+        base_options=decision.options;
+    }
+    if(snprintf(options,sizeof(options),"%s -scale none -tol 1e-8 -maxiter 1000",base_options)
+       >=(int)sizeof(options))goto done;
     if(split_profile){size_t len=strlen(options);snprintf(options+len,sizeof(options)-len," -kkt_primal %" PRId64,split);}
     TRY(lis_solver_set_option(options,solver));
     if(p->basis){
-        if(read_basis(geo,(size_t)n,&q,&rank)||!rank){
+        if(!q && (read_basis(geo,(size_t)n,&q,&rank)||!rank)){
             fprintf(stderr,"invalid or rank-zero geometry basis\n");goto done;
         }
         for(k=0;k<rank;k++){
@@ -216,6 +287,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
         free(q);q=NULL;
         for(k=0;k<rank;k++){lis_vector_destroy(modes[k]);modes[k]=NULL;}
     }
+    if(labels)TRY(lis_solver_set_mfamg_contact_partition(solver,n,labels));
     /* MFAMG requires an explicit interpolation basis even for scalar
        diffusion. Use the algebraic constant, not invented geometry. */
     if(!strcmp(p->name,"spd-amg") || !strcmp(p->name,"sequence-amg")){
@@ -283,7 +355,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
 done:
     if(solver)lis_solver_destroy(solver);
     for(k=0;k<FEA_RBM_MAX;k++)if(modes[k])lis_vector_destroy(modes[k]);
-    free(q);
+    free(q);free(labels);
     if(res)lis_vector_destroy(res);
     if(truth)lis_vector_destroy(truth);
     if(x)lis_vector_destroy(x);
@@ -297,11 +369,14 @@ int main(int argc,char **argv){
     char *args[]={argv[0],NULL},**lisargv=args;
     if(argc==2 && !strcmp(argv[1],"--list")){
         for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
-            printf("%s\t%s%s\n",profiles[j].name,profiles[j].options,profiles[j].basis?" [geometry]":!strncmp(profiles[j].name,"saddle-point",12)?" [primal_count]":"");
+            printf("%s\t%s%s\n",profiles[j].name,
+                   profiles[j].options?profiles[j].options:"[native FEA selector]",
+                   contact_profile(&profiles[j])?" [geometry] [partition]":
+                   profiles[j].basis?" [geometry]":!strncmp(profiles[j].name,"saddle-point",12)?" [primal_count]":"");
         return 0;
     }
-    if(argc<3||argc>4){
-        fprintf(stderr,"usage: %s matrix.mtx profile [geometry.txt|primal_count]\nprofiles:",argv[0]);
+    if(argc<3||argc>5){
+        fprintf(stderr,"usage: %s matrix.mtx profile [geometry.txt|primal_count] [partition.txt]\nprofiles:",argv[0]);
         for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
             fprintf(stderr," %s",profiles[j].name);
         fputc('\n',stderr);return 2;
@@ -312,7 +387,7 @@ int main(int argc,char **argv){
         fprintf(stderr,"unknown profile\n");return 2;
     }
     if(lis_initialize(&lisargc,&lisargv)!=LIS_SUCCESS)return 2;
-    rc=benchmark(argv[1],&profiles[j],argc==4?argv[3]:NULL);
+    rc=benchmark(argv[1],&profiles[j],argc>=4?argv[3]:NULL,argc==5?argv[4]:NULL);
     if(lis_finalize()!=LIS_SUCCESS)return 2;
     return rc;
 }
