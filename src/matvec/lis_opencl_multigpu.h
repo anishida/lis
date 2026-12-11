@@ -170,7 +170,13 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
         if(s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,s->sizes[4],
             s->result,0,NULL,NULL)!=CL_SUCCESS) goto fail;
     }
-    if(!lis_opencl_multi_publish(p,bounds,y))goto fail;
+    if(!lis_opencl_multi_publish(p,bounds,y)) {
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: multi-device CSR SpMV rejected nonfinite result; CPU fallback for current solve\n");
+        /* Avoid repeated offloads after numerical failure in this solve.
+         * The caller owns a fresh multi-device state for each new solve. */
+        goto fail;
+    }
     free(row);
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: multi-device CSR SpMV completed devices=%d rows=%d\n",count,n);
     return 1;
