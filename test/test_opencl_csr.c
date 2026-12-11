@@ -2532,6 +2532,46 @@ done:
     lis_opencl_state_destroy(&a);lis_opencl_state_destroy(&b);lis_opencl_cache_clear();
     return ok;
 }
+/* Exact decision ownership, rejection, and the shared idle payload cap.
+ * Accounted sizes are synthetic; no large allocation or device required. */
+static int test_precon_decision_idle(void)
+{
+    int pass,ok=1;
+    for(pass=0;pass<7;++pass){
+        lis_opencl_state a={0},b={0};unsigned char *key;
+        lis_opencl_cache_clear();
+        a.context=(cl_context)(uintptr_t)1;a.program=(cl_program)(uintptr_t)2;
+        a.device=(cl_device_id)(uintptr_t)3;a.api_version=a.c_version=120;
+        a.cl.clReleaseContext=mock_cache_release_context;
+        a.cl.clReleaseProgram=mock_cache_release_program;
+        a.profile.accepted=1;
+        key=malloc(8);if(!key){a.profile.accepted=0;lis_opencl_state_destroy(&a);return 0;}
+        memset(key,42,8);a.precon_choice.key=key;a.precon_choice.bytes=8;
+        a.precon_choice.ready=a.precon_choice.certified=1;a.precon_choice.iterations=3;
+        if(pass==1)a.precon_choice.certified=0;
+        if(pass==2)a.isai_cache.bytes=128u*1024u*1024u-4;
+        if(pass==3)a.precon_choice.age=8;
+        if(pass==4)a.precon_choice.bytes=LIS_OPENCL_PRECON_KEY_MAX+1u;
+        if(pass==6){a.tune_cached=1;for(int i=0;i<3;++i){
+            a.shadow[i]=malloc(4);if(!a.shadow[i]){ok=0;break;}
+            a.valid[i]=1;a.sizes[i]=4;
+        }a.isai_cache.bytes=128u*1024u*1024u-16;}
+        if(ok){
+            lis_opencl_cache_put_policy(&a,1,pass==6?1:0,pass==5?"tns":"tns-cache");
+            if(a.precon_choice.key || !lis_opencl_idle.context ||
+               (!!lis_opencl_idle.precon_choice.key!=(pass==0)))ok=0;
+            if(pass==6 && !lis_opencl_idle.tune.valid)ok=0;
+            b.device=a.device;b.api_version=b.c_version=120;
+            if(!lis_opencl_cache_take_impl(&b,1) || lis_opencl_idle.precon_choice.key ||
+               (!!b.precon_choice.key!=(pass==0)))ok=0;
+            if(pass==0 && (b.precon_choice.key!=key || b.precon_choice.key[0]!=42))ok=0;
+        }
+        a.profile.accepted=b.profile.accepted=0;
+        lis_opencl_state_destroy(&a);lis_opencl_state_destroy(&b);lis_opencl_cache_clear();
+        if(!ok)return 0;
+    }
+    return 1;
+}
 static int test_context_cache(void)
 {
     lis_opencl_state a={0},b={0},c={0};
@@ -3918,6 +3958,21 @@ int main(int argc, char **argv)
 #ifdef LIS_CL_CONTEXT_CACHE
     CHECK(test_context_cache());
     CHECK(test_recycle_idle_budget());
+    CHECK(test_precon_decision_idle());
+    {
+        unsigned char dst[5]={9,9,9,9,9},src[5]={1,2,3,4,5};
+        size_t used=0;
+        CHECK(lis_opencl_precon_key_append(NULL,&used,LIS_OPENCL_PRECON_KEY_MAX,src,4));
+        CHECK(used==4);used=0;
+        CHECK(lis_opencl_precon_key_append(dst,&used,4,src,3));
+        CHECK(!lis_opencl_precon_key_append(dst,&used,4,src,2));
+        CHECK(used==3 && dst[3]==9 && dst[4]==9);
+        CHECK(!lis_opencl_precon_key_append(dst,&used,4,NULL,1));
+        CHECK(lis_opencl_precon_key_append(dst,&used,4,src+3,1));
+        CHECK(used==4 && !memcmp(dst,src,4) && dst[4]==9);
+    }
+    puts("PASS: adaptive key serialization bounded by actual allocation");
+    puts("PASS: adaptive decision cache ownership and combined payload limit (mock)");
     puts("PASS: exclusive recycle cache ownership and idle budget eviction (mock)");
     puts("PASS: exclusive context ownership and exact/structural tuning cache invalidation (mock)");
 #endif

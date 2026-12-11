@@ -6,6 +6,9 @@ on:
       - 'src/**'
       - 'include/**'
       - 'test/test_opencl*'
+      - 'test/bench_opencl_native.c'
+      - 'tools/benchmark_opencl*.py'
+      - 'tools/qualify_opencl.py'
       - 'configure*'
       - '**/Makefile.*'
       - '.github/workflows/opencl-preconditioners.yml'
@@ -14,6 +17,9 @@ on:
       - 'src/**'
       - 'include/**'
       - 'test/test_opencl*'
+      - 'test/bench_opencl_native.c'
+      - 'tools/benchmark_opencl*.py'
+      - 'tools/qualify_opencl.py'
       - 'configure*'
       - '**/Makefile.*'
       - '.github/workflows/opencl-preconditioners.yml'
@@ -23,7 +29,7 @@ permissions:
 jobs:
   preconditioners:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +37,7 @@ jobs:
     env:
       OMP_NUM_THREADS: '1'
       OMP_DYNAMIC: 'FALSE'
+      POCL_MAX_PTHREAD_COUNT: '2'
       ASAN_OPTIONS: "${{ matrix.mode == 'software-opencl' && 'detect_leaks=0' || 'detect_leaks=1' }}"
       UBSAN_OPTIONS: 'halt_on_error=1'
     steps:
@@ -52,6 +59,8 @@ jobs:
           ./configure "$mode" --enable-option-checking=fatal --enable-omp --disable-shared --enable-static --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
           make -C src -j2
           cc -std=c11 "${flags[@]}" -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_native_precon.c src/.libs/liblis.a -ldl -lm -o /tmp/native-precon
+          cc -std=c11 "${flags[@]}" -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_adaptive.c src/.libs/liblis.a -ldl -lm -o /tmp/native-adaptive
+          cc -std=c11 "${flags[@]}" -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/native-bench
           if readelf -d /tmp/native-precon | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
       - name: CPU reference and unavailable-device recovery
         run: |
@@ -205,3 +214,100 @@ jobs:
           grep -q 'exact FSAI cache hit' /tmp/cache.log
           LIS_OPENCL_FSAI_CACHE=1 LIS_OPENCL_FSAI_REFRESH=1 run --fsai-refresh
           grep -q 'FSAI frozen refresh accepted' /tmp/cache.log
+      - name: Adaptive CPU references and benchmark tool contracts
+        env:
+          LIS_OPENCL: '0'
+          LIS_OPENCL_ADAPTIVE: '0'
+          LIS_OPENCL_GMRES: '1'
+          LIS_OPENCL_TRIAL_MAXITER: '0'
+        run: |
+          set -euo pipefail
+          for mode in quality cache revalidate grid grid-reject isai parilut isai-cache parilut-cache execution-key multi-cache multi-cost fsai fsai-cache; do
+            /tmp/native-adaptive --"$mode"
+          done
+          python3 test/test_opencl_tools.py
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          n=64
+          Path('/tmp/adaptive-A.mtx').write_text('%%MatrixMarket matrix coordinate real symmetric\n'+f'{n} {n} {2*n-1}\n'+''.join(f'{i} {i} 4\n' for i in range(1,n+1))+''.join(f'{i} {i-1} -1\n' for i in range(2,n+1)))
+          Path('/tmp/adaptive-basis.mtx').write_text('%%MatrixMarket matrix array real general\n'+f'{n} 1\n'+'1\n'*n)
+          PYTHON
+          LIS_OPENCL_BENCH_REUSE_REPEATS=3 /tmp/native-bench /tmp/adaptive-A.mtx known fgmres ilut 1e-10 >/tmp/bench.csv 2>/tmp/bench.log
+          LIS_OPENCL_BENCH_REUSE_REPEATS=3 LIS_OPENCL_BENCH_MFAMG_BASIS_FILE=/tmp/adaptive-basis.mtx /tmp/native-bench /tmp/adaptive-A.mtx known fgmres mfamg 1e-10 >/tmp/basis.csv 2>/tmp/basis.log
+          PYTHONPATH=tools python3 - <<'PYTHON'
+          from pathlib import Path
+          from benchmark_opencl_reuse import cpu_samples
+          for name,precon in [('bench','ilut'),('basis','mfamg')]:
+              rows=cpu_samples(Path('/tmp/'+name+'.csv').read_text(),Path('/tmp/'+name+'.log').read_text(),'fgmres',precon,1e-10,3,0)
+              assert len(rows)==3
+          PYTHON
+      - name: Require actual adaptive pilots, cache transitions and CPU recovery
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_PRECISION: fp64
+          LIS_OPENCL_ADAPTIVE: '0'
+          LIS_OPENCL_GMRES: '1'
+          LIS_OPENCL_TRIAL_MAXITER: '0'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          set -euo pipefail
+          run() {
+            policy=$1; fixture=$2; log="/tmp/adaptive-$policy.log"
+            LIS_OPENCL_PRECON_AUTO="$policy" /tmp/native-adaptive --"$fixture" --require-resident >"$log" 2>&1 || { cat "$log"; return 1; }
+            cat "$log"
+          }
+          run tns quality
+          run tns-guarded quality
+          run tns-cache cache
+          run tns-revalidate revalidate
+          run isai-cache isai-cache
+          run parilut-cache parilut-cache
+          run fsai-cache fsai-cache
+          run multi-cache multi-cache
+          PYTHONPATH=tools python3 - <<'PYTHON'
+          import math,re
+          from pathlib import Path
+          from benchmark_opencl_reuse import adaptive_evidence
+          def log(p): return Path('/tmp/adaptive-'+p+'.log').read_text()
+          for p in ('tns','tns-guarded'):
+              evidence=adaptive_evidence(log(p),3,p,True)
+              assert evidence['full_pilots']+evidence['short_guards']==3,evidence
+          s=log('tns-cache')
+          assert s.count('adaptive precon cache hit selected=')==2
+          assert s.count('adaptive precon cache miss')==4
+          assert s.count('adaptive precon certified selected=')==7
+          for p,label in [('tns-revalidate','precon'),('isai-cache','ISAI'),('parilut-cache','ParILUT')]:
+              s=log(p)
+              assert s.count(f'adaptive {label} certified selected=')==12,p
+              assert s.count('adaptive precon cache hit selected=')>=1,p
+              assert s.count(f'adaptive {label} selected=')>=1,p
+          for p,label in [('fsai-cache','FSAI'),('multi-cache','multi')]:
+              s=log(p)
+              hits=re.findall(r'adaptive '+label+r' cache hit selected=(\S+) age=(\d+) iterations=(\d+) total_s=(\S+)',s)
+              assert [int(r[1]) for r in hits]==list(range(1,9))+[1,1],(p,hits)
+              assert all(int(r[2])>0 and math.isfinite(float(r[3])) and float(r[3])>0 for r in hits)
+              assert s.count(f'adaptive {label} certified iterations=')==14,p
+              assert s.count(f'adaptive {label} selected=')==4,p
+              assert s.count('FGMRES trial rejected')==1,p
+          s=log('multi-cache')
+          rows=re.findall(r'adaptive multi candidate=(\S+) total_s=(\S+) iterations=(\d+) applications=(\d+) residual=(\S+)',s)
+          assert len(rows)==20,rows
+          assert [r[0] for r in rows]==['exact-first','tns','isai','parilut','exact-last']*4
+          assert all(math.isfinite(float(t)) and float(t)>0 and int(i)==int(a)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-8 for _,t,i,a,r in rows)
+          PYTHON
+          LIS_OPENCL_PRECON_AUTO=tns-cache /tmp/native-adaptive --execution-key --require-resident >/tmp/adaptive-key.log 2>&1 || { cat /tmp/adaptive-key.log; exit 1; }
+          PYTHONPATH=tools python3 - <<'PYTHON'
+          import re
+          from pathlib import Path
+          s=Path('/tmp/adaptive-key.log').read_text()
+          assert re.findall(r'adaptive precon cache (miss|hit)',s)==['miss','hit']*4
+          assert s.count('adaptive precon certified selected=')==8
+          PYTHON
+          for policy in tns isai parilut fsai multi invalid; do
+            fixture=quality; if [ "$policy" = fsai ]; then fixture=fsai; fi
+            LIS_OPENCL_DEVICE=invalid LIS_OPENCL_PRECON_AUTO="$policy" /tmp/native-adaptive --"$fixture" >/tmp/adaptive-invalid.log 2>&1 || { cat /tmp/adaptive-invalid.log; exit 1; }
+            if grep -Eq 'resident FGMRES certified|adaptive .* certified' /tmp/adaptive-invalid.log; then cat /tmp/adaptive-invalid.log; exit 1; fi
+          done
