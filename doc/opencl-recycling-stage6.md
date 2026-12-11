@@ -12,7 +12,9 @@ It depends on the explicit sparse preconditioner extension.
   required. Unsupported policies retain the CPU path.
 - Serial FP64 supports identity, fixed Jacobi, supported native exact
   ILU/ILUT and MFAMG. Fixed GCRO-DR never silently substitutes an
-  approximate inverse for the native preconditioner.
+  approximate inverse for the native preconditioner. The recycling path
+  does not apply the ordinary resident Krylov ILU CPU-preference heuristic;
+  long triangular dependency chains may be slower than native CPU solves.
 - Explicit serial flexible combinations use `LIS_OPENCL_RECYCLE_ISAI=1`,
   `LIS_OPENCL_RECYCLE_TNS=1` or `LIS_OPENCL_RECYCLE_FSAI=1` together with
   the corresponding preconditioner selector. The historical physical Z
@@ -28,7 +30,10 @@ It depends on the explicit sparse preconditioner extension.
   FP32 and mixed trials use global projections and root-selected harmonic
   coefficients, and reject together on voted local device failures.
   The existing native solver must still be correctly configured on all
-  ranks. No persistent MPI device-basis cache is claimed.
+  ranks. No persistent MPI device-basis cache is claimed. In OpenCL-enabled
+  MPI builds, the new GCRO-DR allocation votes and collective preparation /
+  eligibility checks can add reductions even when OpenCL is disabled at
+  runtime. These votes are retained for rank-consistent entry and recovery.
 
 ## Ownership and memory
 
@@ -67,9 +72,14 @@ is not evidence for physical finite-element near-nullspace quality.
 
 The dedicated workflow tests CPU references, sanitizer builds, exact
 cache ownership, strict software OpenCL certificates, disjoint factor
-applications and two-rank collective recovery. Software devices are not
-physical GPU benchmarks. The optional evidence runner
-`tools/qualify_opencl_recycling.py --self-test` checks evidence parsing;
-its wider qualification modes may require additional features from other
-PRs. Use matching real-GPU test binaries and inspect the runner's
-untested-scope report. No new physical GPU speedup is claimed.
+applications and two-rank collective recovery with ASan/UBSan (driver
+and MPI leak detection disabled in the MPI job). The two-device tests
+require a completed partitioned SpMV witness for each of FP64, FP32 and
+mixed precision, not just resident solve certificates. Software devices
+are not physical GPU benchmarks. The optional evidence runner
+`tools/qualify_opencl_recycling.py --self-test` checks evidence parsing.
+For hardware qualification use `test_opencl_cg` and, optionally, the
+separate MPI build of `test_opencl_mpi`; `--devices 0,1` requires actual
+partitioned execution. Native packed ISAI, combined ISAI-cache sequences,
+block products and pencil qualification are not modes of this runner.
+Inspect the untested-scope report. No new physical GPU speedup is claimed.

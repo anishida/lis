@@ -9,6 +9,7 @@ on:
       - 'configure*'
       - '**/Makefile.*'
       - 'tools/qualify_opencl_recycling.py'
+      - 'tools/qualify_opencl.py'
       - '.github/workflows/opencl-recycling.yml'
   pull_request:
     paths:
@@ -18,6 +19,7 @@ on:
       - 'configure*'
       - '**/Makefile.*'
       - 'tools/qualify_opencl_recycling.py'
+      - 'tools/qualify_opencl.py'
       - '.github/workflows/opencl-recycling.yml'
   workflow_dispatch:
 permissions:
@@ -73,6 +75,25 @@ jobs:
           /tmp/composite --recycle
           if [ '${{ matrix.mode }}' = software-opencl ]; then /tmp/partition --host-only; fi
           python3 tools/qualify_opencl_recycling.py --self-test
+          # Exercise the actual fixture CLI as well as the synthetic parser.
+          # Invalid devices must never qualify; the CPU reference must pass.
+          if [ '${{ matrix.mode }}' = software-opencl ]; then
+            mkdir /tmp/recycle-qualification-bin
+            ln -s /tmp/cg /tmp/recycle-qualification-bin/test_opencl_cg
+            rc=0
+            python3 tools/qualify_opencl_recycling.py --test-dir /tmp/recycle-qualification-bin --device invalid --devices 0,999999 --out /tmp/recycle-negative --timeout 90 || rc=$?
+            test "$rc" = 1
+            python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          summary = json.loads(Path('/tmp/recycle-negative/summary.json').read_text())
+          cases = summary['cases']
+          assert not summary['passed'] and len(cases) == 10
+          assert sum(c['name'] == 'serial-cpu-reference' for c in cases) == 1
+          assert all(c['passed'] == (c['name'] == 'serial-cpu-reference') for c in cases)
+          print('PASS: real fixture CPU reference accepted, all nine GPU qualifications rejected')
+          PYTHON
+          fi
       - name: Host cache ownership and payload budgets with leak detection
         if: matrix.mode == 'software-opencl'
         env:
@@ -110,9 +131,23 @@ jobs:
           LIS_OPENCL_VERBOSE: '1'
           LIS_OPENCL_DEVICES: '0,1'
         run: |
-          LIS_OPENCL_PRECISION=fp64 /tmp/cg --recycle --require-resident
-          LIS_OPENCL_PRECISION=fp32 /tmp/cg --recycle-fp32 --require-resident
-          LIS_OPENCL_PRECISION=mixed /tmp/cg --recycle-mixed --require-resident
+          set -euo pipefail
+          for precision in fp64 fp32 mixed; do
+            mode=recycle; if [ "$precision" != fp64 ]; then mode=recycle-$precision; fi
+            log="/tmp/multi-$precision.log"
+            LIS_OPENCL_PRECISION=$precision /tmp/cg --"$mode" --require-resident > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            PYTHONPATH=tools python3 - "$precision" "$log" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          from qualify_opencl_recycling import partition_errors
+          precision, path = sys.argv[1:]
+          errors = partition_errors(Path(path).read_text(errors="replace"), precision, 2)
+          if errors:
+              sys.exit("; ".join(errors))
+          print(f"PASS: {precision} actual two-device partition witnessed")
+          PYTHON
+          done
       - name: Require approximate factors and exact recycle-cache witnesses
         if: matrix.mode == 'software-opencl'
         env:
@@ -164,13 +199,16 @@ jobs:
       POCL_MAX_PTHREAD_COUNT: '2'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Build MPI with software OpenCL
+      - name: Build sanitized MPI with software OpenCL
+        env:
+          CFLAGS: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all'
+          LDFLAGS: '-fsanitize=address,undefined'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin ocl-icd-libopencl1 pocl-opencl-icd
           CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure --enable-opencl --enable-option-checking=fatal --enable-mpi --disable-shared --enable-static --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
           make -C src -j2
-          mpicc -std=c11 -O2 -Iinclude -DHAVE_CONFIG_H test/test_opencl_mpi.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-mpi
+          mpicc -std=c11 $CFLAGS -no-pie -Iinclude -DHAVE_CONFIG_H test/test_opencl_mpi.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-mpi
           cat > /tmp/rank-env <<'SCRIPT'
           #!/bin/sh
           set -eu
@@ -184,6 +222,9 @@ jobs:
           SCRIPT
           chmod +x /tmp/rank-env
       - name: Require collective resident recycling and rank-local failure recovery
+        env:
+          ASAN_OPTIONS: 'detect_leaks=0'
+          UBSAN_OPTIONS: 'halt_on_error=1'
         run: |
           set -euo pipefail
           LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --recycle
