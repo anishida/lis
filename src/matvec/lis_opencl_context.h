@@ -13,6 +13,7 @@ typedef struct {
     cl_program program, optional_program;
     int api_version,c_version;
     lis_opencl_tune_snapshot tune;
+    lis_opencl_recycle_cache recycle;
     lis_opencl_isai_cache isai,fsai;
 } lis_opencl_idle_context;
 static lis_opencl_idle_context lis_opencl_idle;
@@ -25,6 +26,7 @@ static inline void lis_opencl_cache_unlock(void)
 
 static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
 {
+    lis_opencl_recycle_cache_release(&c->cl,&c->recycle);
     lis_opencl_isai_cache_release(&c->cl,&c->isai);
     lis_opencl_isai_cache_release(&c->cl,&c->fsai);
     if(c->optional_program) c->cl.clReleaseProgram(c->optional_program);
@@ -64,7 +66,7 @@ static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
     lis_cl_unload(&s->cl);s->cl=c.cl;
     s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
     s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
-    s->isai_cache=c.isai;s->fsai_cache=c.fsai;
+    s->recycle=c.recycle;s->isai_cache=c.isai;s->fsai_cache=c.fsai;
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
     return 1;
 }
@@ -87,10 +89,20 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         if(!s->valid[i] || !s->shadow[i] || s->sizes[i]>128u*1024u*1024u-bytes) save=0;
         else bytes+=s->sizes[i];
     }
-    /* Joint retained payload budget; release before taking the idle lock. */
-    if((uint64_t)s->isai_cache.bytes+s->isai_cache.payload[0]+s->isai_cache.payload[1]+
-       s->fsai_cache.bytes+s->fsai_cache.payload[0]+s->fsai_cache.payload[1]+(save?bytes:0)>UINT64_C(128)*1024*1024)
-        save=0;
+    /* One idle payload budget for inverse, basis and tuning keys.
+     * Drop lower-priority snapshots before taking the lock. */
+    {
+        const uint64_t cap=UINT64_C(128)*1024*1024;
+        uint64_t inverse=(uint64_t)s->isai_cache.bytes+s->isai_cache.payload[0]+s->isai_cache.payload[1]+
+            s->fsai_cache.bytes+s->fsai_cache.payload[0]+s->fsai_cache.payload[1];
+        uint64_t basis=(uint64_t)s->recycle.bytes+(uint64_t)s->recycle.n*s->recycle.count*
+            (s->recycle.companion?3u:2u)*sizeof(double);
+        if(inverse>cap)return; /* retain active ownership for destruction */
+        if(basis>cap-inverse) {
+            lis_opencl_recycle_cache_release(&s->cl,&s->recycle);basis=0;
+        }
+        if(save && bytes>cap-inverse-basis)save=0;
+    }
     if(!lis_opencl_cache_lock())return;
     if(save) {
         c.tune.valid=1;c.tune.key_mode=save_tune;c.tune.fused=s->tune_cached_fused;
@@ -100,6 +112,7 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
             c.tune.shadow[i]=s->shadow[i];s->shadow[i]=NULL;
         }
     }
+    c.recycle=s->recycle;memset(&s->recycle,0,sizeof(s->recycle));
     c.isai=s->isai_cache;memset(&s->isai_cache,0,sizeof(s->isai_cache));
     c.fsai=s->fsai_cache;memset(&s->fsai_cache,0,sizeof(s->fsai_cache));
     old=lis_opencl_idle;lis_opencl_idle=c;
@@ -399,7 +412,8 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->queue && s->cl.clReleaseCommandQueue(s->queue)!=CL_SUCCESS) finished=0;
-    if(finished) lis_opencl_cache_put(s);
+    if(finished && !s->disabled) lis_opencl_cache_put(s);
+    lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
     lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
     lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);
     if (s->optional_program) s->cl.clReleaseProgram(s->optional_program);

@@ -2314,6 +2314,50 @@ static cl_int CL_API_CALL test_auto_weight_info(cl_device_id dev,cl_device_info 
     return CL_SUCCESS;
 }
 
+static int test_recycle_multi(lis_opencl_state *s)
+{
+    enum { N=4 };
+    const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3};
+    const double a[]={1,2,3,4},b[]={1,1,1,1},initial[]={0,0,0,0};
+    const double want[]={1,0.5,1.0/3,0.25};
+    double x[N],zc[N]={99,99,99,99},cc[N]={99,99,99,99};
+    double *zp[]={zc},*cp[]={cc},res;
+    lis_opencl_multi multi={0};
+    lis_opencl_multi_adapter adapter={0};
+    lis_opencl_recycle_export snap={0};
+    lis_cl_api cl={0};
+    int i,it,updates,have_two=0,ok=0;
+    adapter.multi=&multi;adapter.n=N;adapter.nnz=N;adapter.ptr=ptr;
+    adapter.idx=idx;adapter.val=a;adapter.selection="0,999999999";
+    snap.capacity=1;snap.zu=zp;snap.c=cp;
+    snap.op.ctx=&adapter;snap.op.multiply=lis_opencl_multi_multiply;
+    memcpy(x,initial,sizeof(x));it=-1;updates=-1;res=99;
+    if(lis_opencl_gmres_trial_recycle_export(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        150,3,&it,&res,0,NULL,1,test_recycle_choose_first,&updates,&snap) ||
+       memcmp(x,initial,sizeof(x)) || it!=-1 || updates!=-1 || res!=99 || snap.count!=0)goto done;
+    for(i=0;i<N;++i)if(zc[i]!=99 || cc[i]!=99)goto done;
+    lis_opencl_multi_destroy(&multi);
+    if(lis_cl_load(&cl)) {
+        have_two=lis_opencl_select_gpu_ordinal(&cl,1).device!=NULL;
+        lis_cl_unload(&cl);
+    }
+    if(!have_two) {
+        puts("SKIP: FP64 multi-device recycle success needs a second eligible device");
+        ok=1;goto done;
+    }
+    adapter.selection="0,1";
+    if(!lis_opencl_gmres_trial_recycle_export(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        150,3,&it,&res,0,NULL,1,test_recycle_choose_first,&updates,&snap) ||
+       updates<1 || it<=3 || res>1e-12 || snap.count!=1 || multi.count!=2)goto done;
+    for(i=0;i<N;++i)if(!(fabs(x[i]-want[i])<=2e-12/a[i]+16*DBL_EPSILON*fabs(want[i])))goto done;
+    puts("PASS: actual multi-device FP64 augmented recycle trial");
+    ok=1;
+done:
+    lis_opencl_multi_adapter_drop(&adapter);lis_opencl_multi_destroy(&multi);
+    return ok;
+}
+
+
 static int test_multi_policy(void)
 {
     long ord[LIS_OPENCL_MULTI_LIMIT];
@@ -2455,6 +2499,39 @@ static cl_int CL_API_CALL mock_cache_release_context(cl_context c)
 { if(c) ++mock_cache_context_releases;return CL_SUCCESS; }
 static cl_int CL_API_CALL mock_cache_release_program(cl_program p)
 { if(p) ++mock_cache_program_releases;return CL_SUCCESS; }
+static int mock_recycle_releases;
+static cl_int CL_API_CALL mock_recycle_release(cl_mem m)
+{ if(m)++mock_recycle_releases;return CL_SUCCESS; }
+static int test_recycle_idle_budget(void)
+{
+    lis_opencl_state a={0},b={0};int ok=0;
+    lis_opencl_cache_clear();mock_recycle_releases=0;
+    a.context=(cl_context)(uintptr_t)1;a.program=(cl_program)(uintptr_t)2;
+    a.device=(cl_device_id)(uintptr_t)3;a.api_version=a.c_version=120;
+    a.cl.clReleaseContext=mock_cache_release_context;
+    a.cl.clReleaseProgram=mock_cache_release_program;
+    a.cl.clReleaseMemObject=mock_recycle_release;
+    a.profile.accepted=1;
+    a.recycle.n=4;a.recycle.count=1;a.recycle.companion=1;
+    a.recycle.bytes=4;a.recycle.key=malloc(4);
+    if(!a.recycle.key)goto done;
+    a.recycle.c[0]=(cl_mem)(uintptr_t)4;a.recycle.z[0]=(cl_mem)(uintptr_t)5;
+    a.recycle.w[0]=(cl_mem)(uintptr_t)6;
+    lis_opencl_cache_put_impl(&a,1,0);
+    if(a.recycle.key || lis_opencl_idle.recycle.count!=1 || mock_recycle_releases)goto done;
+    b.device=a.device;b.api_version=b.c_version=120;
+    if(!lis_opencl_cache_take_impl(&b,1) || !b.recycle.key || lis_opencl_idle.recycle.key)goto done;
+    b.profile.accepted=1;
+    /* Simulate an oversized accounting value, not an actual allocation. */
+    b.recycle.bytes=128u*1024u*1024u;
+    lis_opencl_cache_put_impl(&b,1,0);
+    if(b.recycle.key || lis_opencl_idle.recycle.key || mock_recycle_releases!=3)goto done;
+    ok=1;
+done:
+    a.profile.accepted=b.profile.accepted=0;
+    lis_opencl_state_destroy(&a);lis_opencl_state_destroy(&b);lis_opencl_cache_clear();
+    return ok;
+}
 static int test_context_cache(void)
 {
     lis_opencl_state a={0},b={0},c={0};
@@ -3831,9 +3908,17 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_device_better(120,120,1,120,120,0));
     CHECK(!lis_opencl_device_better(120,120,0,120,120,1));
     puts("PASS: capability-first device ranking and CU tie-break");
+    CHECK(lis_opencl_mpi_recycle_workspace_ok(4,6,12,8,3));
+    CHECK(lis_opencl_mpi_recycle_workspace_ok(2,6,12,8,3));
+    CHECK(!lis_opencl_mpi_recycle_workspace_ok(4,3,12,8,3));
+    CHECK(!lis_opencl_mpi_recycle_workspace_ok(4,6,12,8,8));
+    CHECK(!lis_opencl_mpi_recycle_workspace_ok(INT_MAX,INT_MAX,INT_MAX,128,127));
+    puts("PASS: MPI recycle payload bound includes ghosts and detached candidates");
     CHECK(test_profile_accounting());
 #ifdef LIS_CL_CONTEXT_CACHE
     CHECK(test_context_cache());
+    CHECK(test_recycle_idle_budget());
+    puts("PASS: exclusive recycle cache ownership and idle budget eviction (mock)");
     puts("PASS: exclusive context ownership and exact/structural tuning cache invalidation (mock)");
 #endif
     puts("PASS: optional host phase profiling accounting");
@@ -3997,6 +4082,7 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_recycle_workspace_ok(4,4,3,3));
     CHECK(test_recycle_dynamic(&s));
     CHECK(test_recycle_resize(&s));
+    CHECK(test_recycle_multi(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     CHECK(test_spmv_sell(&s));

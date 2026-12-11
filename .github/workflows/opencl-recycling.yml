@@ -1,0 +1,208 @@
+name: OpenCL recycling and MFAMG composition
+on:
+  push:
+    branches: [develop, main, master]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/**'
+      - 'configure*'
+      - '**/Makefile.*'
+      - 'tools/qualify_opencl_recycling.py'
+      - '.github/workflows/opencl-recycling.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/**'
+      - 'configure*'
+      - '**/Makefile.*'
+      - 'tools/qualify_opencl_recycling.py'
+      - '.github/workflows/opencl-recycling.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  serial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [cpu-only, software-opencl]
+    env:
+      OMP_NUM_THREADS: '1'
+      OMP_DYNAMIC: 'FALSE'
+      POCL_MAX_PTHREAD_COUNT: '2'
+      ASAN_OPTIONS: "${{ matrix.mode == 'software-opencl' && 'detect_leaks=0' || 'detect_leaks=1' }}"
+      UBSAN_OPTIONS: 'halt_on_error=1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build sanitized native library and fixtures
+        run: |
+          set -euo pipefail
+          export CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all'
+          export LDFLAGS='-fsanitize=address,undefined'
+          if [ '${{ matrix.mode }}' = software-opencl ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+            export CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE
+            mode=--enable-opencl
+          else
+            mode=--disable-opencl
+          fi
+          ./configure "$mode" --enable-option-checking=fatal --enable-omp --disable-shared --enable-static --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
+          make -C src -j2
+          for spec in 'test_opencl_cg cg' 'test_opencl_recycle_precon precon' 'test_opencl_recycle_composite composite'; do
+            set -- $spec
+            cc -std=c11 $CFLAGS -no-pie -fopenmp -Iinclude -DHAVE_CONFIG_H "test/$1.c" src/.libs/liblis.a -ldl -lm -o "/tmp/$2"
+          done
+          if [ "$mode" = --enable-opencl ]; then
+            cc -std=c11 $CFLAGS -no-pie -fopenmp -Iinclude -Isrc/matvec/opencl_headers -DHAVE_CONFIG_H -DLIS_OPENCL_TEST_CPU_DEVICE test/test_opencl_partition.c src/.libs/liblis.a -ldl -lm -o /tmp/partition
+          fi
+      - name: CPU references, physical residuals and ownership
+        env:
+          LIS_OPENCL: '0'
+          LIS_MFAMG_SPARSE_TERMINAL: '1'
+          LIS_MFAMG_SPARSE_TERMINAL_PASSES: '8'
+        run: |
+          set -euo pipefail
+          for mode in recycle recycle-factors recycle-cache recycle-mfamg recycle-fp32 recycle-mixed; do /tmp/cg --"$mode"; done
+          for mode in isai tns fsai; do /tmp/precon --"$mode"; done
+          /tmp/composite --ordinary
+          /tmp/composite --recycle
+          if [ '${{ matrix.mode }}' = software-opencl ]; then /tmp/partition --host-only; fi
+          python3 tools/qualify_opencl_recycling.py --self-test
+      - name: Host cache ownership and payload budgets with leak detection
+        if: matrix.mode == 'software-opencl'
+        env:
+          ASAN_OPTIONS: 'detect_leaks=1'
+        run: |
+          cc -std=c11 -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -fopenmp -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/recycle-host
+          /tmp/recycle-host --policy-only
+      - name: Require actual FP64, FP32 and mixed recycled solves
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_DEVICE: '0'
+        run: |
+          set -euo pipefail
+          for mode in recycle recycle-factors recycle-mfamg; do /tmp/cg --"$mode" --require-resident; done
+          LIS_OPENCL_RECYCLE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/cg --recycle-cache --require-resident
+          for precision in fp32 mixed; do LIS_OPENCL_PRECISION=$precision /tmp/cg --recycle-$precision --require-resident; done
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/cg --recycle > /tmp/reject.log 2>&1
+          cat /tmp/reject.log
+          if grep -Eq 'resident (F?GCRO-DR) certified' /tmp/reject.log; then exit 1; fi
+          for precision in fp64 fp32 mixed; do
+            mode=recycle; if [ "$precision" != fp64 ]; then mode=recycle-$precision; fi
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_DEVICES=0,999999 /tmp/cg --"$mode" > /tmp/invalid.log 2>&1
+            cat /tmp/invalid.log
+            if grep -Eq 'resident (F?GCRO-DR) certified' /tmp/invalid.log; then exit 1; fi
+          done
+      - name: Require actual two-device recycling
+        if: matrix.mode == 'software-opencl'
+        env:
+          POCL_DEVICES: 'pthread pthread'
+          LIS_OPENCL: '1'
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_DEVICES: '0,1'
+        run: |
+          LIS_OPENCL_PRECISION=fp64 /tmp/cg --recycle --require-resident
+          LIS_OPENCL_PRECISION=fp32 /tmp/cg --recycle-fp32 --require-resident
+          LIS_OPENCL_PRECISION=mixed /tmp/cg --recycle-mixed --require-resident
+      - name: Require approximate factors and exact recycle-cache witnesses
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          set -euo pipefail
+          LIS_OPENCL_RECYCLE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_CACHE=1 LIS_OPENCL_ISAI_REFRESH=1 LIS_OPENCL_ISAI_REFRESH_MAX_PCT=100 LIS_OPENCL_ISAI_REFRESH_DEVICE=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp64 LIS_OPENCL_ILU_NATIVE_ISAI_LANES=1 LIS_OPENCL_ISAI_BUILD_THREADS=2 /tmp/precon --isai --require-resident
+          LIS_OPENCL_RECYCLE_TNS=1 LIS_OPENCL_ILU_TNS_DEGREE=2 LIS_OPENCL_ILU_NATIVE_ISAI=0 LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_ILU_BATCH_LEVELS=0 /tmp/precon --tns --require-resident
+          LIS_OPENCL_RECYCLE_FSAI=1 LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_CACHE=1 LIS_OPENCL_FSAI_REFRESH=1 LIS_OPENCL_FSAI_BUILD_THREADS=2 LIS_OPENCL_ILU_NATIVE_ISAI=0 LIS_OPENCL_COMMAND_BUFFER=0 /tmp/precon --fsai --require-resident
+      - name: Require disjoint partition factor actions and composite certificates
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_PRECISION: fp64
+          LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP: '4'
+          LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP: '6'
+          LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT: '20'
+          LIS_OPENCL_ISAI_BUILD_THREADS: '1'
+          LIS_OPENCL_ISAI_RESIDUAL_CORRECTION: '0'
+          LIS_MFAMG_SPARSE_TERMINAL: '1'
+          LIS_MFAMG_SPARSE_TERMINAL_PASSES: '8'
+          LIS_OPENCL_ADAPTIVE: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_MFAMG_COARSE: gpu
+          LIS_OPENCL_GMRES: '1'
+        run: |
+          set -euo pipefail
+          LIS_OPENCL_ILU_NATIVE_ISAI=0 /tmp/partition
+          export LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_LS=1
+          for storage in fp64 fp32; do
+            export LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=$storage
+            /tmp/partition
+            LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_RECYCLE=0 LIS_OPENCL_TRIAL_MAXITER=200 /tmp/composite --ordinary --require-resident
+            LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_RECYCLE_MFAMG_ISAI=1 LIS_OPENCL_TRIAL_MAXITER=200 /tmp/composite --recycle --require-resident
+          done
+          LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_RECYCLE_MFAMG_ISAI=1 LIS_OPENCL_TRIAL_MAXITER=1 /tmp/composite --recycle
+  mpi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OMP_NUM_THREADS: '1'
+      POCL_MAX_PTHREAD_COUNT: '2'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build MPI with software OpenCL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin ocl-icd-libopencl1 pocl-opencl-icd
+          CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure --enable-opencl --enable-option-checking=fatal --enable-mpi --disable-shared --enable-static --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
+          make -C src -j2
+          mpicc -std=c11 -O2 -Iinclude -DHAVE_CONFIG_H test/test_opencl_mpi.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-mpi
+          cat > /tmp/rank-env <<'SCRIPT'
+          #!/bin/sh
+          set -eu
+          case "${OMPI_COMM_WORLD_RANK:-}" in
+            0) value=$2;;
+            1) value=$3;;
+            *) exit 2;;
+          esac
+          export "$1=$value"
+          exec /tmp/opencl-mpi "$4"
+          SCRIPT
+          chmod +x /tmp/rank-env
+      - name: Require collective resident recycling and rank-local failure recovery
+        run: |
+          set -euo pipefail
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --recycle
+          export LIS_OPENCL=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_MPI_RECYCLE=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1
+          for precision in fp64 fp32 mixed; do
+            export LIS_OPENCL_PRECISION=$precision
+            mode=recycle; if [ "$precision" != fp64 ]; then mode=recycle-$precision; fi
+            for overlap in 0 1; do
+              LIS_OPENCL_MPI_OVERLAP=$overlap timeout 90s mpirun -n 2 /tmp/opencl-mpi --"$mode" > /tmp/mpi.log 2>&1 || { cat /tmp/mpi.log; exit 1; }
+              cat /tmp/mpi.log
+              for method in GCRO-DR FGCRO-DR; do test "$(grep -c "MPI resident $method certified" /tmp/mpi.log)" = 8; done
+            done
+            timeout 90s mpirun -n 2 /tmp/rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --"$mode" > /tmp/mpi-fail.log 2>&1
+            cat /tmp/mpi-fail.log
+            if grep -q 'MPI resident .* certified' /tmp/mpi-fail.log; then exit 1; fi
+          done
+          for policy in LIS_OPENCL_MPI_RECYCLE LIS_OPENCL_ILU_NATIVE_ISAI; do
+            LIS_OPENCL_PRECISION=fp64 timeout 90s mpirun -n 2 /tmp/rank-env "$policy" 1 0 --recycle > /tmp/mpi-policy.log 2>&1
+            if grep -q 'MPI resident .* certified' /tmp/mpi-policy.log; then cat /tmp/mpi-policy.log; exit 1; fi
+          done
+          timeout 90s mpirun -n 2 /tmp/rank-env LIS_OPENCL_PRECISION fp32 mixed --recycle-mixed > /tmp/mpi-mode.log 2>&1
+          if grep -q 'MPI resident .* certified' /tmp/mpi-mode.log; then cat /tmp/mpi-mode.log; exit 1; fi

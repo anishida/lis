@@ -14,6 +14,7 @@
 #endif
 #include "lis.h"
 #include "lis_precon.h"
+#include "../src/precon/lis_ilut_ras_export.h"
 
 static LIS_INT
 make_matrix(LIS_MATRIX *A,LIS_INT n)
@@ -532,6 +533,74 @@ done:
     return failed;
 }
 
+
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+static int check_partition_export(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR exact,LIS_VECTOR x)
+{
+    LIS_ILUT_RAS_EXPORT p={0},q={0};
+    LIS_SOLVER s=NULL,c=NULL;
+    LIS_PRECON pc=NULL,cp=NULL;
+    LIS_VECTOR v=NULL,ref=NULL;
+    LIS_INT i,k,case_id;
+    int failed=1;
+    if(sizeof(LIS_INT)!=sizeof(int) || sizeof(LIS_SCALAR)!=sizeof(double)) return 0;
+    if(lis_vector_duplicate(A,&v) || lis_vector_duplicate(A,&ref)) goto done;
+    for(case_id=0;case_id<3;case_id++) {
+        char opts[512];
+        int domains=case_id==0?3:4,overlap=case_id==2?1:0;
+        snprintf(opts,sizeof(opts),"-i fgmres -p ilut -scale none -print none "
+                 "-ilutp 1 -ilutp_threshold 0.5 -ilut_rcm 1 -ilut_equil 1 "
+                 "-ilut_drop 0.005 -ilut_rate 8 -ilut_ras_overlap %d -ilut_ras_domains %d",overlap,domains);
+        if(lis_solver_create(&s) || lis_solver_set_option(opts,s) ||
+           lis_solver_set_matrix(A,s)) goto done;
+        if(lis_precon_create(s,&pc)) {pc=NULL;goto done;}
+        s->precon=pc;
+        if(overlap) {
+            if(lis_ilut_ras_export(s,&p) || p.n) goto done;
+        } else {
+            if(!lis_ilut_ras_export(s,&p) || p.n!=A->n || p.domains!=domains ||
+               lis_ilut_ras_export(s,&p)) goto done;
+            for(k=0;k<3;k++) {
+                for(i=0;i<A->n;i++) v->value[i]=sin(.37*(i+1)*(k+1))+.1*k;
+                if(lis_psolve(s,v,ref) || !lis_ilut_ras_export_apply(&p,v->value,x->value)) goto done;
+                for(i=0;i<A->n;i++)
+                    if(!isfinite(x->value[i]) || fabs(x->value[i]-ref->value[i])>1e-12*(1+fabs(ref->value[i]))) goto done;
+                if(!lis_ilut_ras_export_apply(&p,v->value,v->value)) goto done;
+                for(i=0;i<A->n;i++)
+                    if(fabs(v->value[i]-ref->value[i])>1e-12*(1+fabs(ref->value[i]))) goto done;
+            }
+        }
+        lis_ilut_ras_export_destroy(&p);
+        lis_precon_destroy(pc);pc=NULL;s->precon=NULL;lis_solver_destroy(s);s=NULL;
+    }
+    if(lis_solver_create(&c) ||
+       lis_solver_set_option("-i fgmres -p mfamg_ilutp -scale none -print none "
+           "-ilutp_threshold 0.5 -ilut_rcm 1 -ilut_equil 1 "
+           "-ilut_drop 0.005 -ilut_rate 8 -ilut_ras_overlap 0 -ilut_ras_domains 3",c) ||
+       lis_solver_set_amg_coarse_basis(c,1,&exact) || lis_solver_set_matrix(A,c)) goto done;
+    if(lis_precon_create(c,&cp)) {cp=NULL;goto done;}
+    c->precon=cp;
+    if(!lis_mfamg_ilutp_ras_export(c,&q) || q.n!=A->n || q.domains!=3 ||
+       !lis_ilut_ras_export_apply(&q,b->value,x->value)) goto done;
+    if(lis_matrix_mark_values_changed(A)) goto done;
+    lis_ilut_ras_export_destroy(&q);
+    if(lis_mfamg_ilutp_ras_export(c,&q) || q.n) goto done;
+    failed=0;
+done:
+    lis_ilut_ras_export_destroy(&p);lis_ilut_ras_export_destroy(&q);
+    if(pc) {lis_precon_destroy(pc);s->precon=NULL;}
+    if(cp) {lis_precon_destroy(cp);c->precon=NULL;}
+    if(s) lis_solver_destroy(s);
+    if(c) lis_solver_destroy(c);
+    if(v) lis_vector_destroy(v);
+    if(ref) lis_vector_destroy(ref);
+    printf("MFAMG_ILUTP_PARTITION_EXPORT %s\n",failed?"FAILED":"PASS");
+    return failed;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     LIS_MATRIX A=NULL;
@@ -604,6 +673,11 @@ int main(int argc,char **argv)
     if(!failed) failed|=reject_setup(A,exact,"multiple OpenMP threads",0,0,0,1,0);
 #endif
     if(!failed) failed|=test_stale_matrix_rejection(A,b,exact,x);
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    if(!failed) failed|=check_partition_export(A,b,exact,x);
+#endif
     if(!failed) printf("MFAMG_ILUTP serial and rejection regressions PASSED\n");
 
 cleanup:
