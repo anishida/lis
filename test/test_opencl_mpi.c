@@ -16,12 +16,42 @@
 extern LIS_INT lis_fgcrodr_get_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
 extern LIS_INT lis_fgcrodr_get_policy_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
 extern LIS_INT lis_fgcrodr_validate_recycle(LIS_SOLVER,LIS_REAL *,LIS_REAL *);
+/* Independent oracle for this specific 12-row cyclic fixture.  It does
+ * not use LIS SpMV, ghost mapping, or the solver's reported residual.
+ * The exact RHS is reconstructed from the fixture, including the diagonal
+ * update.  Initial x is zero, so NRM2_R has denominator ||b||_2. */
+static int recycle_independent_residual(LIS_VECTOR x,LIS_INT is,LIS_INT ie,
+    int step,int updates,double tol,int rank)
+{
+    enum { N=12 };
+    double local_x[N]={0.},global_x[N],want[N],local[2]={0.,0.},global[2];
+    int i,j,left,right;
+    double diag,rhs,ax,residual;
+    for(i=is;i<ie;++i)local_x[i]=x->value[i-is];
+    if(MPI_Allreduce(local_x,global_x,N,MPI_DOUBLE,MPI_SUM,MPI_COMM_WORLD)!=MPI_SUCCESS)return 0;
+    for(i=0;i<N;++i)want[i]=1.0+0.03*i+0.02*step*(i%3);
+    for(i=is;i<ie;++i){
+        left=(i+N-1)%N;right=(i+1)%N;
+        diag=3.0+0.07*i;
+        /* The fixture retains diagonal updates across solver/preconditioner pairs. */
+        for(j=0;j<updates;++j)diag+=0.01;
+        rhs=diag*want[i]-0.5*want[left]-0.7*want[right];
+        ax=diag*global_x[i]-0.5*global_x[left]-0.7*global_x[right];
+        local[0]+=(rhs-ax)*(rhs-ax);local[1]+=rhs*rhs;
+    }
+    if(MPI_Allreduce(local,global,2,MPI_DOUBLE,MPI_SUM,MPI_COMM_WORLD)!=MPI_SUCCESS)return 0;
+    if(!isfinite(global[0]) || global[0]<0. || !isfinite(global[1]) || global[1]<=0.)return 0;
+    residual=sqrt(global[0]/global[1]);
+    if(!rank)printf("MPI_RECYCLE_ORACLE step=%d updates=%d residual=%.17g tol=%.17g\n",
+        step,updates,residual,tol);
+    return isfinite(residual) && residual<=tol;
+}
 static int recycle_case(int precision)
 {
     enum { N=12 };
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL,exact=NULL;
     LIS_SOLVER solver=NULL;
-    LIS_INT i,j,is,ie;int method,pc,step,fail=0,all=0,rank;
+    LIS_INT i,j,is,ie;int method,pc,step,updates=0,fail=0,all=0,rank;
     double diag,tol=precision==1?1e-5:precision==2?1e-10:1e-12;
     LIS_UNSIGNED_INT builds,uses,cross,previous;
     LIS_REAL orth,relation;
@@ -54,6 +84,7 @@ static int recycle_case(int precision)
                 for(i=0;i<A->n;++i)for(j=A->ptr[i];j<A->ptr[i+1];++j)
                     if(A->index[j]==i)A->value[j]+=0.01;
                 if(lis_matrix_mark_values_changed(A))fail=1;
+                ++updates;
             }
             for(i=is;i<ie;++i)exact->value[i-is]=1.0+0.03*i+0.02*step*(i%3);
             if(lis_matvec(A,exact,b) || lis_vector_set_all(0.0,x))fail=1;
@@ -61,6 +92,8 @@ static int recycle_case(int precision)
             if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
                !isfinite(solver->resid) || solver->resid>tol)fail=1;
             for(i=is;i<ie;++i)if(!(fabs(x->value[i-is]-exact->value[i-is])<=100*tol))fail=1;
+            MPI_Allreduce(&fail,&all,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);if(all)goto done;
+            if(!recycle_independent_residual(x,is,ie,step,updates,tol,rank))fail=1;
             MPI_Allreduce(&fail,&all,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);if(all)goto done;
             if(method) {
                 if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
