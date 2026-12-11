@@ -254,6 +254,101 @@ static inline int lis_opencl_reduction_reserve(lis_opencl_state *s, size_t group
     return 1;
 }
 
+/* Private experimental block-vector primitives. Caller owns valid
+ * same-context row-major buffers and their extents. Gram publication is
+ * transactional; failed update candidates must not be used by a solver. */
+static inline int lis_opencl_block_shape(int n,int k)
+{
+    return n>0 && k>=2 && k<=32 &&
+        (uint64_t)n*k*sizeof(double)<=UINT64_C(256)*1024*1024;
+}
+
+/* Only schedule a physical certificate; recursive convergence is never
+ * sufficient for publishing a device iterate. After a failed certificate,
+ * use a conservative trigger and always check the last available iterate. */
+static inline int lis_opencl_block_cg_checkpoint(int k,const double *gram,
+    const double *bn,double tol,int retrying,int last)
+{
+    int j,ready=1;
+    double rel,target=retrying?tol*.5:tol;
+    if(k<1 || k>32 || !gram || !bn || !isfinite(tol) || tol<=0.)return -1;
+    for(j=0;j<k;++j){
+        if(!isfinite(gram[j*k+j]) || gram[j*k+j]<0. ||
+           !isfinite(bn[j]) || bn[j]<0.)return -1;
+        rel=sqrt(gram[j*k+j]);
+        if(bn[j]>0.)rel/=bn[j];
+        if(!isfinite(rel))return -1;
+        if(rel>target)ready=0;
+    }
+    return last || ready;
+}
+
+static inline int lis_opencl_block_gram(lis_opencl_state *s,int n,int k,
+    cl_mem u,cl_mem v,double *gram)
+{
+    cl_kernel kernel=NULL;
+    cl_int err,status;
+    cl_event event=NULL;
+    size_t local,global,pairs,bytes,i;
+    double candidate[32*32];
+    int ok=0;
+    if(!s || s->disabled || !u || !v || !gram || !s->queue ||
+       !lis_opencl_block_shape(n,k) ||
+       u==s->reduction[0] || u==s->reduction[1] ||
+       v==s->reduction[0] || v==s->reduction[1])return 0;
+    pairs=(size_t)k*k;bytes=pairs*sizeof(double);
+    kernel=lis_opencl_optional_kernel(s,"lis_block_gram",&err);
+    if(!kernel || err!=CL_SUCCESS)goto done;
+    local=lis_opencl_local_width(s,kernel,128,sizeof(cl_double));
+    if(!local || (local&(local-1)) || !lis_opencl_reduction_reserve(s,pairs))goto done;
+    global=pairs*local;
+    if(s->cl.clSetKernelArg(kernel,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,1,sizeof(cl_int),&k)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,2,sizeof(cl_mem),&u)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,3,sizeof(cl_mem),&v)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,4,sizeof(cl_mem),&s->reduction[0])!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,5,local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+       s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,&local,0,NULL,&event)!=CL_SUCCESS || !event ||
+       s->cl.clEnqueueReadBuffer(s->queue,s->reduction[0],CL_TRUE,0,bytes,candidate,1,&event,NULL)!=CL_SUCCESS ||
+       s->cl.clGetEventInfo(event,CL_EVENT_COMMAND_EXECUTION_STATUS,sizeof(status),&status,NULL)!=CL_SUCCESS ||
+       status!=CL_COMPLETE)goto done;
+    for(i=0;i<pairs;++i)if(!isfinite(candidate[i]))goto done;
+    ok=1;
+done:
+    if(event && s->cl.clReleaseEvent(event)!=CL_SUCCESS)ok=0;
+    if(kernel && s->cl.clReleaseKernel(kernel)!=CL_SUCCESS)ok=0;
+    if(ok)memcpy(gram,candidate,bytes);
+    return ok;
+}
+
+static inline int lis_opencl_block_axpy(lis_opencl_state *s,int n,int k,double alpha,
+    cl_mem base,cl_mem u,cl_mem coeff,cl_mem out,cl_event *event)
+{
+    cl_kernel kernel=NULL;
+    cl_int err;
+    size_t global;
+    int ok=0;
+    if(!s || s->disabled || !s->queue || !lis_opencl_block_shape(n,k) ||
+       !isfinite(alpha) || !base || !u || !coeff || !out || out==u ||
+       coeff==base || coeff==u || coeff==out || !event || *event)return 0;
+    global=(size_t)n*k;
+    kernel=lis_opencl_optional_kernel(s,"lis_block_axpy",&err);
+    if(!kernel || err!=CL_SUCCESS)goto done;
+    if(s->cl.clSetKernelArg(kernel,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,1,sizeof(cl_int),&k)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,2,sizeof(cl_double),&alpha)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,3,sizeof(cl_mem),&base)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,4,sizeof(cl_mem),&u)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,5,sizeof(cl_mem),&coeff)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,6,sizeof(cl_mem),&out)!=CL_SUCCESS ||
+       s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,NULL,0,NULL,event)!=CL_SUCCESS ||
+       !*event)goto done;
+    ok=1;
+done:
+    if(kernel && s->cl.clReleaseKernel(kernel)!=CL_SUCCESS)ok=0;
+    return ok;
+}
+
 /* No enqueue here: failures can safely disable an optimization before a
  * trial changes its recurrence. Reserve scratch before the first iteration. */
 static inline int lis_opencl_optional_prepare(lis_opencl_state *s,cl_kernel *kernel,

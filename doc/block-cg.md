@@ -68,6 +68,24 @@ initial solution. Diagnostic arrays are initialized after argument
 validation; on an early numerical or allocation error not all
 residuals may have been computed (infinity indicates unavailable).
 
+## Optional resident OpenCL trial
+
+With `LIS_OPENCL=1`, `LIS_OPENCL_BLOCK_SPMM=1` and
+`LIS_OPENCL_BLOCK_CG=1`, eligible real FP64 CG/diagonal PCG systems may
+first run a speculative full-rank device trial. A finite recursive
+residual reaching `tol` triggers an independent original-CSR physical
+certificate. If it misses, another certificate is attempted at half
+that recursive threshold or at the last available trial step. Only a
+physical residual at or below the original `tol` for every RHS permits
+publication. Numerical rank loss, invalid arithmetic or device failure
+still abort the private trial. No trial iterate is published on failure;
+the native CPU recurrence starts from the original iterate with its full
+budget. Consequently total work may exceed `maxiter`, and the reported
+steps exclude discarded trial work. Rejection also disables staged block
+SpMM for the remaining lifetime of this solve-local device workspace.
+A subsequent independent solve starts fresh. The option is not a speed
+guarantee.
+
 ## Scope
 
 Real-double, non-MPI, assembled, unscaled and unsplit CSR only.
