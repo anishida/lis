@@ -543,6 +543,16 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
 {
     enum { LIMIT=LIS_OPENCL_GMRES_LIMIT };
     cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
+    cl_mem composite_rhs=NULL,composite_z=NULL;
+    size_t correction_attempts=0,correction_updates=0,correction_clipped=0;
+    size_t correction_pair_reads=0;
+    double correction_min=0.,correction_max=0.;
+    const char *correction_option=getenv("LIS_OPENCL_ISAI_RESIDUAL_CORRECTION");
+    int correction=correction_option && strcmp(correction_option,"0");
+    int correction_paired=correction_option && !strcmp(correction_option,"2");
+    const char *ls_option=getenv("LIS_OPENCL_ISAI_LS");
+    int correction_ls_fp32=s && s->ilu.isai_storage==1 &&
+        ls_option && (!strcmp(ls_option,"1") || !strcmp(ls_option,"2"));
     cl_mem rc[LIMIT]={0},rzu[LIMIT]={0},newc[LIMIT]={0},newzu[LIMIT]={0};
     cl_mem domain[LIMIT]={0},inverse_d=NULL,rw[LIMIT]={0},neww[LIMIT]={0};
     int flexible=snapshot && snapshot->w;
@@ -583,6 +593,12 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         (size_t)n > (size_t)-1 / sizeof(cl_double) ||
         (size_t)nnz > (size_t)-1 / sizeof(cl_int) ||
         (size_t)nnz > (size_t)-1 / sizeof(cl_double)) return 0;
+    if(correction && ((strcmp(correction_option,"1") && !correction_paired) || !s->ilu.ready ||
+       !s->ilu.isai_enabled || (s->ilu.isai_storage && !correction_ls_fp32) ||
+       s->amg.ready ||
+       snapshot || recycle_count || recycle_target ||
+       diagonal || (uint64_t)n*2*sizeof(cl_double)>UINT64_C(128)*1024*1024))return 0;
+    if(s->block_ilu0.kernel && (snapshot || recycle_count || recycle_target))return 0;
     if (ptr[0]!=0 || ptr[n]!=nnz) return 0;
     for (i=0;i<n;++i)
         if (ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz ||
@@ -661,6 +677,12 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
             if (err!=CL_SUCCESS || !z[i]) goto done;
         }
     }
+    if(correction) {
+        composite_rhs=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(err!=CL_SUCCESS || !composite_rhs) goto done;
+        composite_z=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(err!=CL_SUCCESS || !composite_z) goto done;
+    }
     if (s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_PREPARE);
@@ -695,8 +717,59 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         for (j=0;j<m && iter<maxiter;++j) {
             double *col=h+(size_t)j*ld;
             if(lis_opencl_trial_expired(deadline)) goto done;
-            if (!lis_opencl_apply_diag(s,n,d,v[j],z[j]) ||
-                !lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
+            if(correction) {
+                /* Right-preconditioned FGMRES, original physical coordinates.
+                 * z0=M r; e=r-A z0; d=ISAI(e); w=A d.
+                 * M is ISAI for standalone or MFAMG for the composite.
+                 * Minimize ||e-alpha w|| over alpha in [-2,2].
+                 * No exact factors, additional host vectors or changed CSR.
+                 * Recompute A*z below, not a separately rounded recurrence. */
+                double cross,ww,alpha=0.;
+                if(!lis_opencl_ilu_apply(s,n,v[j],z[j]) ||
+                   !lis_opencl_spmv_device(s,n,z[j],composite_rhs) ||
+                   !lis_opencl_vec_xpay(s,n,-1.,v[j],composite_rhs) ||
+                   !lis_opencl_ilu_apply(s,n,composite_rhs,composite_z) ||
+                   !lis_opencl_spmv_device(s,n,composite_z,v[j+1]))goto done;
+                if(correction_paired) {
+                    double wn,ratio;
+                    /* Reuse the existing scaled DOT/NRM2 reduction:
+                     * x=w, y=e, returning (w^T e, ||w||) together.
+                     * Divide by the norm twice, clipping before the second
+                     * division; do not form ||w||^2 (overflow/underflow).
+                     * A failed optional kernel rejects the device trial. */
+                    if(!lis_opencl_vec_dot_norm_scaled(s,n,v[j+1],composite_rhs,&cross,&wn) ||
+                       !isfinite(cross) || !isfinite(wn) || wn<0.)goto done;
+                    ++correction_pair_reads;
+                    if(wn>0.) {
+                        ratio=cross/wn;
+                        if(fabs(ratio)*.5>wn) {
+                            alpha=cross>0.?2.:-2.;
+                            ++correction_clipped;
+                        } else alpha=ratio/wn;
+                        if(!isfinite(alpha))goto done;
+                    }
+                } else {
+                    if(!lis_opencl_vec_dot(s,n,composite_rhs,v[j+1],&cross) ||
+                       !lis_opencl_vec_dot(s,n,v[j+1],v[j+1],&ww) ||
+                       !isfinite(cross) || !isfinite(ww) || ww<0.)goto done;
+                    if(ww>0.) {
+                        /* Avoid overflowing the quotient before clipping. */
+                        if(fabs(cross)*.5>ww) {
+                            alpha=cross>0.?2.:-2.;
+                            ++correction_clipped;
+                        } else alpha=cross/ww;
+                        if(!isfinite(alpha))goto done;
+                    }
+                }
+                if(alpha!=0.) {
+                    if(!lis_opencl_vec_axpy(s,n,alpha,composite_z,z[j]))goto done;
+                    ++correction_updates;
+                }
+                if(!correction_attempts || alpha<correction_min)correction_min=alpha;
+                if(!correction_attempts || alpha>correction_max)correction_max=alpha;
+                ++correction_attempts;
+            } else if(!lis_opencl_apply_diag(s,n,d,v[j],z[j])) goto done;
+            if(!lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
             if(recycle_count && !lis_opencl_recycle_arnoldi(s,n,recycle_count,rc,v[j+1],
                 bc+(size_t)j*bld)) goto done;
             if(cgs2 && j>=3 && !lis_opencl_cgs2(s,n,j+1,v,v[j+1],col,&norm)) {
@@ -849,11 +922,18 @@ certify:
     if((fused || fused_calls) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES fused AXPY/NRM2 reads=%zu\n",fused_calls);
 done:
+    if(correction && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native ISAI residual correction attempts=%zu updates=%zu clipped=%zu alpha_min=%.17g alpha_max=%.17g accepted=%d\n",
+            correction_attempts,correction_updates,correction_clipped,correction_min,correction_max,ok);
+    if(correction_paired && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native ISAI correction paired_reductions=%zu\n",correction_pair_reads);
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_TRIAL_CLEANUP);
     if (s->queue) s->cl.clFinish(s->queue);
     if (dx) s->cl.clReleaseMemObject(dx);
     if (db) s->cl.clReleaseMemObject(db);
     if (d) s->cl.clReleaseMemObject(d);
+    if(composite_rhs) s->cl.clReleaseMemObject(composite_rhs);
+    if(composite_z) s->cl.clReleaseMemObject(composite_z);
     if(inverse_d) s->cl.clReleaseMemObject(inverse_d);
     for (i=0;i<=LIMIT;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
     for (i=0;i<LIMIT;++i) if (z[i]) s->cl.clReleaseMemObject(z[i]);
