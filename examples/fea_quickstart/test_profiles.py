@@ -255,7 +255,9 @@ class Profiles(unittest.TestCase):
                     expected=2,env={"LIS_OPENCL":"1"},
                     diagnostic="native FEA profile unavailable: backend-or-layout")
         for i,labels in enumerate(([0]*63,[0]*65,[-1]+[0]*63,
-                                   [64]+[0]*63,["invalid"]+[0]*63)):
+                                   [64]+[0]*63,["invalid"]+[0]*63,
+                                   ["0"*128]+[0]*62,["0\x00x"]+[0]*63,
+                                   ["9"*200]+[0]*63)):
             bad = Path(self.temp.name)/f"bad_partition_{i}.txt"
             bad.write_text(" ".join(map(str,labels)))
             self.invoke("fea_bench",path,"contact-camfamg",geo,bad,
