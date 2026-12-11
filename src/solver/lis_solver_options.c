@@ -20,6 +20,7 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
 {
     LIS_FEA_PROFILE_DECISION result;
     if(input==NULL || decision==NULL ||
+       input->struct_size!=sizeof(*input) ||
        input->requested<LIS_FEA_PROFILE_OFF ||
        input->requested>LIS_FEA_PROFILE_AUTO_V2 ||
        input->analysis<LIS_FEA_ANALYSIS_UNKNOWN ||
@@ -36,36 +37,36 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     result.profile=LIS_FEA_PROFILE_KEEP;
     result.options=NULL;
     if(input->requested==LIS_FEA_PROFILE_OFF)
-        result.reason="off";
+        result.reason=LIS_FEA_REASON_OFF;
     else if(input->explicit_options)
-        result.reason="explicit-options";
+        result.reason=LIS_FEA_REASON_EXPLICIT_OPTIONS;
     else if(input->analysis!=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE)
-        result.reason="analysis";
+        result.reason=LIS_FEA_REASON_ANALYSIS;
     else if(input->contact!=LIS_FEA_CONTACT_NONE &&
             input->contact!=LIS_FEA_CONTACT_FRICTIONLESS)
-        result.reason="contact-class";
+        result.reason=LIS_FEA_REASON_CONTACT_CLASS;
     else if(!input->symmetric_psd)
-        result.reason="operator-class";
+        result.reason=LIS_FEA_REASON_OPERATOR_CLASS;
     else if(!input->cpu_serial_fp64_csr)
-        result.reason="backend-or-layout";
+        result.reason=LIS_FEA_REASON_BACKEND_OR_LAYOUT;
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || \
     defined(_LONG__DOUBLE) || defined(_LONG__LONG)
     else
-        result.reason="build";
+        result.reason=LIS_FEA_REASON_BUILD;
 #else
     else if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)
-        result.reason="build";
+        result.reason=LIS_FEA_REASON_BUILD;
     else if(input->n<48)
-        result.reason="dimension";
+        result.reason=LIS_FEA_REASON_DIMENSION;
     else if(input->basis_count==0 || input->basis_count>=input->n)
-        result.reason="amg-basis";
+        result.reason=LIS_FEA_REASON_AMG_BASIS;
     else if(input->contact==LIS_FEA_CONTACT_FRICTIONLESS &&
             input->partition_count!=input->n)
-        result.reason="contact-partition";
+        result.reason=LIS_FEA_REASON_CONTACT_PARTITION;
     else if(input->contact==LIS_FEA_CONTACT_FRICTIONLESS)
     {
         result.profile=LIS_FEA_PROFILE_CA_MFAMG;
-        result.reason="frictionless-contact";
+        result.reason=LIS_FEA_REASON_FRICTIONLESS_CONTACT;
         result.options=
             "-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 "
             "-fgcrodr_projected_relative 1 -p ca-mfamg "
@@ -75,7 +76,7 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     else
     {
         result.profile=LIS_FEA_PROFILE_MFAMG;
-        result.reason="nonlinear-no-contact";
+        result.reason=LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
         result.options=
             "-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 "
             "-fgcrodr_projected_relative 1 -p mfamg "

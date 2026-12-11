@@ -63,7 +63,11 @@ class Profiles(unittest.TestCase):
     def invoke(self, tool, *args, expected=0, env=None, diagnostic=None):
         child_env = dict(ENV)
         if env is not None:
-            child_env.update(env)
+            for key, value in env.items():
+                if value is None:
+                    child_env.pop(key,None)
+                else:
+                    child_env[key] = value
         result = subprocess.run([str(HERE/tool),*map(str,args)],
                                 capture_output=True,text=True,env=child_env,timeout=45)
         if expected is None:
@@ -251,12 +255,23 @@ class Profiles(unittest.TestCase):
         self.invoke("fea_bench",path,"sequence-mfamg-recycle",geo,self.partition,expected=2)
         self.invoke("fea_bench",self.chain,"sequence-mfamg-recycle",self.geo,
                     expected=2,diagnostic="native FEA profile unavailable: dimension")
-        self.invoke("fea_bench",path,"contact-camfamg",geo,self.partition,
-                    expected=2,env={"LIS_OPENCL":"1"},
-                    diagnostic="native FEA profile unavailable: backend-or-layout")
+        for value in (None,"","1","auto"):
+            with self.subTest(opencl=value):
+                self.invoke("fea_bench",path,"contact-camfamg",geo,self.partition,
+                            expected=2,env={"LIS_OPENCL":value},
+                            diagnostic="native FEA profile unavailable: backend-or-layout")
+        # A long run of leading zeros is one valid decimal label, not
+        # several width-limited tokens. Preserve the same two partitions.
+        leading = Path(self.temp.name)/"leading_zero_partition.txt"
+        leading.write_text(" ".join(["0"*128]+["0"]*31+["1"]*32))
+        rows = self.records(self.invoke("fea_bench",path,"contact-camfamg",geo,leading),
+                            "profile,n,nnz,","contact-camfamg",3)
+        for row in rows:
+            self.assertEqual(row["certified"],"1")
+            self.assertLessEqual(float(row["relative_residual"]),1e-8)
         for i,labels in enumerate(([0]*63,[0]*65,[-1]+[0]*63,
                                    [64]+[0]*63,["invalid"]+[0]*63,
-                                   ["0"*128]+[0]*62,["0\x00x"]+[0]*63,
+                                   ["+0"]+[0]*63,["0\x00x"]+[0]*63,
                                    ["9"*200]+[0]*63)):
             bad = Path(self.temp.name)/f"bad_partition_{i}.txt"
             bad.write_text(" ".join(map(str,labels)))

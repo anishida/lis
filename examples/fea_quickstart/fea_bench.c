@@ -212,6 +212,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
     const char *base_options=p->options;
     LIS_FEA_PROFILE_INPUT input={0};
     LIS_FEA_PROFILE_DECISION decision;
+    int written;
     if(sizeof(LIS_SCALAR)!=sizeof(double)){
         fprintf(stderr,"real-double build required\n");return 2;
     }
@@ -251,7 +252,6 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
     TRY(lis_vector_set_all(0,x));
     TRY(lis_solver_create(&solver));
     if(!base_options){
-        const char *opencl=getenv("LIS_OPENCL");
         /* Explicit selection of one of these two documented profiles is
          * the caller's assertion of the analysis class and PSD tangent.
          * The Matrix Market header is not a PSD certificate. */
@@ -261,6 +261,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
         if(partition && read_partition(partition,n,&labels)){
             fprintf(stderr,"invalid contact partition labels\n");exit_code=2;goto done;
         }
+        input.struct_size=sizeof(input);
         input.requested=LIS_FEA_PROFILE_AUTO_V2;
         input.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
         input.contact=partition?LIS_FEA_CONTACT_FRICTIONLESS:LIS_FEA_CONTACT_NONE;
@@ -268,9 +269,13 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
         input.basis_count=(LIS_INT)rank;
         input.partition_count=labels?n:0;
         input.symmetric_psd=1;
+        /* Matrix Market input assembles the owned CSR before returning.
+         * Check the actual assembled state, not just the requested type.
+         * main() has already required LIS_OPENCL=0 before initialization. */
         input.cpu_serial_fp64_csr=
-            A->matrix_type==LIS_MATRIX_CSR && !A->is_scaled &&
-            !A->is_splited && (!opencl || !strcmp(opencl,"0"));
+            A->status==LIS_MATRIX_CSR && A->matrix_type==LIS_MATRIX_CSR &&
+            !A->is_scaled && !A->is_splited && !A->csr_external &&
+            A->is_destroy && A->ptr && A->index && A->value;
         TRY(lis_fea_select_profile(&input,&decision));
         if(!decision.options){
             fprintf(stderr,"native FEA profile unavailable: %s\n",decision.reason);
@@ -278,9 +283,20 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
         }
         base_options=decision.options;
     }
-    if(snprintf(options,sizeof(options),"%s -scale none -tol 1e-8 -maxiter 1000",base_options)
-       >=(int)sizeof(options))goto done;
-    if(split_profile){size_t len=strlen(options);snprintf(options+len,sizeof(options)-len," -kkt_primal %" PRId64,split);}
+    written=snprintf(options,sizeof(options),"%s%s -tol 1e-8 -maxiter 1000",
+                     base_options,p->options?" -scale none":"");
+    if(written<0 || (size_t)written>=sizeof(options)){
+        fprintf(stderr,"profile %s: option text exceeds buffer or formatting failed\n",p->name);
+        goto done;
+    }
+    if(split_profile){
+        size_t len=(size_t)written;
+        written=snprintf(options+len,sizeof(options)-len," -kkt_primal %" PRId64,split);
+        if(written<0 || (size_t)written>=sizeof(options)-len){
+            fprintf(stderr,"profile %s: KKT option text exceeds buffer or formatting failed\n",p->name);
+            goto done;
+        }
+    }
     TRY(lis_solver_set_option(options,solver));
     if(p->basis){
         if(!q && (read_basis(geo,(size_t)n,&q,&rank)||!rank)){
@@ -397,6 +413,15 @@ int main(int argc,char **argv){
         if(strcmp(argv[2],profiles[j].name)==0)break;
     if(j==sizeof(profiles)/sizeof(profiles[0])){
         fprintf(stderr,"unknown profile\n");return 2;
+    }
+    if(!profiles[j].options){
+        const char *opencl=getenv("LIS_OPENCL");
+        /* Reject before LIS initialization, independent of GPU support. */
+        if(!opencl || strcmp(opencl,"0")){
+            fprintf(stderr,"native FEA profile unavailable: %s (set LIS_OPENCL=0 explicitly)\n",
+                    LIS_FEA_REASON_BACKEND_OR_LAYOUT);
+            return 2;
+        }
     }
     if(lis_initialize(&lisargc,&lisargv)!=LIS_SUCCESS)return 2;
     rc=benchmark(argv[1],&profiles[j],argc>=4?argv[3]:NULL,argc==5?argv[4]:NULL);

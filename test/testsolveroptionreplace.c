@@ -537,39 +537,40 @@ static int check_fea_profile_selection(void)
 #define FEA_CHECK(expr) do { if(!(expr)) { \
     fprintf(stderr,"FEA profile selection failure at line %d: %s\n", \
             __LINE__,#expr); goto done; } } while(0)
+    in.struct_size=sizeof(in);
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS);
     FEA_CHECK(out.profile==LIS_FEA_PROFILE_KEEP && out.options==NULL &&
-              strcmp(out.reason,"off")==0);
+              strcmp(out.reason,LIS_FEA_REASON_OFF)==0);
     in.requested=LIS_FEA_PROFILE_AUTO_V2;
     in.explicit_options=1;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-              out.options==NULL && strcmp(out.reason,"explicit-options")==0);
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_EXPLICIT_OPTIONS)==0);
     in.explicit_options=0;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-              out.options==NULL && strcmp(out.reason,"analysis")==0);
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_ANALYSIS)==0);
     in.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-              out.options==NULL && strcmp(out.reason,"contact-class")==0);
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_CONTACT_CLASS)==0);
     in.contact=LIS_FEA_CONTACT_OTHER;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-              out.options==NULL && strcmp(out.reason,"contact-class")==0);
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_CONTACT_CLASS)==0);
     in.contact=LIS_FEA_CONTACT_NONE;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-              out.options==NULL && strcmp(out.reason,"operator-class")==0);
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_OPERATOR_CLASS)==0);
     in.symmetric_psd=1;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-              out.options==NULL && strcmp(out.reason,"backend-or-layout")==0);
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_BACKEND_OR_LAYOUT)==0);
     in.cpu_serial_fp64_csr=1;
     in.n=128;
     in.basis_count=2;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS);
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || \
     defined(_LONG__DOUBLE) || defined(_LONG__LONG)
-    FEA_CHECK(out.options==NULL && strcmp(out.reason,"build")==0);
+    FEA_CHECK(out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_BUILD)==0);
 #else
     if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)
     {
-        FEA_CHECK(out.options==NULL && strcmp(out.reason,"build")==0);
+        FEA_CHECK(out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_BUILD)==0);
     }
     else
     {
@@ -612,10 +613,10 @@ static int check_fea_profile_selection(void)
         in.contact=LIS_FEA_CONTACT_FRICTIONLESS;
         /* Potential contact without active springs still needs partitions. */
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-                  out.options==NULL && strcmp(out.reason,"contact-partition")==0);
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_CONTACT_PARTITION)==0);
         in.partition_count=in.n-1;
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-                  out.options==NULL && strcmp(out.reason,"contact-partition")==0);
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_CONTACT_PARTITION)==0);
         in.partition_count=in.n;
         for(j=0;j<128;j++) labels[j]=j/64;
         FEA_CHECK(lis_solver_set_mfamg_contact_partition(
@@ -641,10 +642,10 @@ static int check_fea_profile_selection(void)
         in.partition_count=0;
         in.basis_count=0;
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-                  out.options==NULL && strcmp(out.reason,"amg-basis")==0);
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_AMG_BASIS)==0);
         in.n=47;
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
-                  out.options==NULL && strcmp(out.reason,"dimension")==0);
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_DIMENSION)==0);
     }
 #endif
     /* Error output is unchanged, and KEEP never supplies solver options. */
@@ -666,6 +667,42 @@ static int check_fea_profile_selection(void)
     in.partition_count=129;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
               out.profile==-77);
+    /* All fields are validated even when the policy is OFF. */
+    memset(&in,0,sizeof(in));
+    in.struct_size=sizeof(in);
+#define FEA_INVALID(field,value) do { \
+    in.field=(value); \
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG && \
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 && \
+              strcmp(out.options,"sentinel")==0); \
+    in.field=0; } while(0)
+    FEA_INVALID(analysis,-1);
+    FEA_INVALID(analysis,LIS_FEA_ANALYSIS_OTHER+1);
+    FEA_INVALID(contact,-1);
+    FEA_INVALID(contact,LIS_FEA_CONTACT_OTHER+1);
+    FEA_INVALID(explicit_options,2);
+    FEA_INVALID(symmetric_psd,2);
+    FEA_INVALID(cpu_serial_fp64_csr,2);
+    FEA_INVALID(basis_count,-1);
+    FEA_INVALID(partition_count,-1);
+    FEA_INVALID(basis_count,1);
+#undef FEA_INVALID
+    in.struct_size=0;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 &&
+              strcmp(out.options,"sentinel")==0);
+    in.struct_size=sizeof(in)-1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 &&
+              strcmp(out.options,"sentinel")==0);
+    in.struct_size=sizeof(in)+1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 &&
+              strcmp(out.options,"sentinel")==0);
+    in.struct_size=sizeof(in);
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+              out.profile==LIS_FEA_PROFILE_KEEP && out.options==NULL &&
+              strcmp(out.reason,LIS_FEA_REASON_OFF)==0);
     failed=0;
 done:
     if(solver) lis_solver_destroy(solver);

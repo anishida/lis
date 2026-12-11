@@ -62,6 +62,7 @@ LIS_FEA_PROFILE_DECISION decision;
 LIS_INT err;
 
 /* Populate from verified application metadata. */
+input.struct_size = sizeof(input);
 input.requested = LIS_FEA_PROFILE_AUTO_V2;
 input.analysis = LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
 input.contact = LIS_FEA_CONTACT_FRICTIONLESS;
@@ -76,7 +77,10 @@ err = lis_fea_select_profile(&input, &decision);
  * is NULL for KEEP; otherwise decision.options is the candidate text. */
 ```
 
-The example counts are illustrative, not an operator certificate. At a
+The input size is mandatory, including for OFF; initialize all other fields
+to zero before filling validated metadata. The `LIS_FEA_REASON_*` strings
+are stable diagnostics for this API version. Invalid input leaves the
+output unchanged. The example counts are illustrative, not an operator certificate. At a
 configuration transition, the host may install the candidate using the
 existing transactional option-profile API and bind its actual
 `lis_solver_set_amg_coarse_basis()` vectors,
@@ -121,7 +125,11 @@ nonlinear structural tangent; the second asserts frictionless potential
 contact. Neither assertion is inferred from Matrix Market symmetry.
 The partition file contains exactly one whitespace-separated integer
 label per equation, in zero-based equation order, each in [0,n-1].
+Only unsigned decimal digits are accepted; leading zeros are allowed.
 Missing, short, extra, malformed or out-of-range labels are rejected.
+Both names require explicit `LIS_OPENCL=0` before LIS initialization;
+missing, empty, auto or other values are rejected, even in a CPU-only build.
+The driver also verifies assembled owned unsplit unscaled CSR storage.
 The first profile does not accept a partition file. Both use the existing
 geometry reader for global translational interpolation candidates; these
 do not establish exact modes or a complete component-wise RBM basis for
@@ -459,8 +467,8 @@ operator; the analysis name alone is not a certificate.
 | Analysis or numerical situation | Candidate profile(s) | Condition / limitation |
 |---|---|---|
 | Linear elastic static, solids, shells, beams | spd-ssor, spd-amg, elasticity, balanced | Confirm SPD for CG; explicit compatible geometry for RBM |
-| Geometric/material nonlinear static | sequence-mfamg-recycle, sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle | New native candidate requires confirmed PSD and no potential contact; fixed pattern in these demos; nonsymmetric tangent use general family |
-| Penalty contact, friction, condensed mortar, tied constraints | contact-camfamg, sequence-recycle, indefinite-robust, contact-penalty | CA candidate only for confirmed PSD frictionless potential contact with explicit labels; condensed operator is not automatically a KKT system |
+| Geometric/material nonlinear static | sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle, sequence-mfamg-recycle (experimental) | New native candidate requires confirmed PSD and no potential contact; fixed pattern in these demos; nonsymmetric tangent use general family |
+| Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty, contact-camfamg (experimental) | CA candidate only for confirmed PSD frictionless potential contact with explicit labels; condensed operator is not automatically a KKT system |
 | Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
 | Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; explicit constant AMG basis |
 | Transient thermal, diffusion, implicit dynamics | dynamic-implicit, dynamic-implicit-jacobi, dynamic-implicit-sequence, sequence-amg, sequence-symbolic | Application assembles effective tangent; confirm SPD for CG; fixed pattern only in demo |
