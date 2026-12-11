@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/opencl-native.yml"
       - "src/matvec/lis_opencl_*.h"
+      - "src/matvec/lis_matvec_opencl.h"
       - "src/matvec/lis_matvec_csr.c"
       - "test/test_opencl_csr.c"
       - "test/test_opencl_cg.c"
@@ -107,7 +108,14 @@ jobs:
           test "$(grep -c 'FP64 SELL tune baseline_s=' /tmp/fp64-tune-layout.log)" = 6
           test "$(grep -c 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-layout.log)" = 5
           LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --sell-cache >/tmp/fp64-tune-reject.log 2>&1 || { cat /tmp/fp64-tune-reject.log; exit 1; }
-          ! grep -q 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-reject.log
+          # A standalone ! grep is exempt from errexit. Require a real
+          # no-match result (1); a match or a grep error must fail CI.
+          if grep -q 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-reject.log; then
+            cat /tmp/fp64-tune-reject.log
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
           grep -q '^Resident SELL certifications: 0/5$' /tmp/fp64-tune-reject.log
           LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-csr --sell-faults >/tmp/fp64-sell-faults.log 2>&1 || { cat /tmp/fp64-sell-faults.log; exit 1; }
           cat /tmp/fp64-sell-faults.log

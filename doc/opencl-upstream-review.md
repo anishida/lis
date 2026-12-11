@@ -126,9 +126,17 @@ finite nonzero scalar reference, using a relative infinity-norm test of
 choice, with at most three tuning attempts per uploaded matrix. The
 16 MiB host scratch budget covers both comparison vectors; larger inputs
 retain scalar CSR. Verbose mode reports this limit and unsupported MPI or
-multi-device requests (which preserve CPU fallback). Explicit C/sigma
+multi-device requests (which use the CPU fallback in FP64, unlike FP32,
+which retains scalar device CSR in these unsupported tuning modes).
+Explicit C/sigma
 constrain the candidate layouts. `LIS_OPENCL_SELL_TUNE_CACHE=1`
 retains an accepted exact-value decision with the idle context. CSR remains
 a fallback; the selected layout is timing-dependent and does not imply a
-whole-solve speedup. No default, solver tolerance or preconditioner policy
-is changed.
+whole-solve speedup. In FP64, candidates must beat the scalar baseline by
+more than 10%, and the fastest qualifying candidate is selected. This
+is different from the FP32 current-leader hysteresis policy. FP64
+`sell-tune` also disables fused SpMV paths even when scalar CSR wins or
+retuning is skipped. Its measurements cover SpMV, not the cost of lost
+fusion or total solve time. Benchmark the complete solve on the target
+physical device before enabling this policy for production workloads.
+No default, solver tolerance or preconditioner policy is changed.
