@@ -3018,12 +3018,20 @@ LIS_INT lis_eigen_block_inverse_pencil_ex(LIS_MATRIX K,LIS_MATRIX B,
             g[i*width+j]=g[j*width+i]=.5*a+.5*b;
         }
         err=lis_eigen_projected_solve(width,g,eval,evec,&sweeps,&errmax);if(err)goto done;
+        for(k=0;k<width;++k)if(!isfinite(eval[k])){err=LIS_BREAKDOWN;goto done;}
         memset(selected,0,sizeof(selected));converged=1;
         for(j=0;j<wanted;++j){
             best=-1;
             for(k=0;k<width;++k)
                 if(!selected[k] && isfinite(eval[k]) && (best<0 || eval[k]>eval[best]))best=k;
-            if(best<0 || eval[best]<=0.){err=LIS_BREAKDOWN;goto done;}
+            if(best<0){err=LIS_BREAKDOWN;goto done;}
+            if(eval[best]<=0.){
+                /* An indefinite B can initially have too few positive Ritz
+                 * values. The shifted iteration can improve this subspace;
+                 * only a terminal shortage prevents certification. */
+                if(t+1==outer_max){err=LIS_BREAKDOWN;goto done;}
+                goto advance;
+            }
             selected[best]=1;lam[j]=1./eval[best];
             if(!isfinite(lam[j])){err=LIS_BREAKDOWN;goto done;}
             for(i=0;i<width;++i)coeff[i*wanted+j]=evec[i*width+best];
@@ -3058,6 +3066,7 @@ LIS_INT lis_eigen_block_inverse_pencil_ex(LIS_MATRIX K,LIS_MATRIX B,
             *outer_steps=t+1;err=LIS_SUCCESS;goto done;
         }
         if(t+1==outer_max)break;
+advance:
         /* rhs already holds BQ; KQ is available from metric normalization.
          * K W=(B+shift K)Q. Existing native Block FGMRES owns certification. */
         for(j=0;j<width;++j){

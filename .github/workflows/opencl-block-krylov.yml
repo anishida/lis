@@ -34,11 +34,14 @@ jobs:
         mode: [cpu-only, software-opencl]
     env:
       OMP_NUM_THREADS: '1'
+      ASAN_OPTIONS: 'detect_leaks=1'
+      UBSAN_OPTIONS: 'halt_on_error=1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Configure and build native library
         run: |
           set -euo pipefail
+          fixture_flags=(-O2)
           if [ '${{ matrix.mode }}' = software-opencl ]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
@@ -46,14 +49,20 @@ jobs:
             mode=--enable-opencl
           else
             mode=--disable-opencl
+            # Instrument the entire CPU library and its regression binaries.
+            export CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all'
+            export LDFLAGS='-fsanitize=address,undefined'
+            fixture_flags=(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
           fi
           ./configure "$mode" --enable-option-checking=fatal --enable-omp --disable-shared --enable-static --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
           make -C src -j2
           for spec in 'examples/fea_quickstart/test_block_pcg.c pcg' 'test/test_opencl_block_pencil.c pencil' 'test/testmatvecblock.c matvecblock'; do
             set -- $spec
-            cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H "$1" src/.libs/liblis.a -ldl -lm -o "/tmp/$2"
+            cc -std=c11 "${fixture_flags[@]}" -fopenmp -Iinclude -DHAVE_CONFIG_H "$1" src/.libs/liblis.a -ldl -lm -o "/tmp/$2"
           done
           if readelf -d /tmp/pcg /tmp/pencil /tmp/matvecblock | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+          printf '%s\n' '#include "lis.h"' 'int main(void){return lis_eigen_block_inverse_pencil(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)==LIS_ERR_ILL_ARG?0:1;}' > /tmp/public-pencil.c
+          cc -std=c11 "${fixture_flags[@]}" -fopenmp -Werror=implicit-function-declaration -Iinclude -DHAVE_CONFIG_H /tmp/public-pencil.c src/.libs/liblis.a -ldl -lm -o /tmp/public-pencil
       - name: CPU reference, public pencil contract and rollback
         env:
           LIS_OPENCL: '0'
@@ -71,8 +80,7 @@ jobs:
           grep -q '^ITERATIVE_PENCIL insufficient budget preserves outputs PASS' /tmp/pencil-cpu.log
           grep -q '^CONNECTED_PENCIL public API alias and nonfinite guards PASS' /tmp/pencil-cpu.log
           grep -q '^PRECONDITIONED_PENCIL .* PASS$' /tmp/pencil-cpu.log
-          printf '%s\n' '#include "lis.h"' 'int main(void){return lis_eigen_block_inverse_pencil(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)==LIS_ERR_ILL_ARG?0:1;}' > /tmp/public-pencil.c
-          cc -std=c11 -O2 -fopenmp -Werror=implicit-function-declaration -Iinclude -DHAVE_CONFIG_H /tmp/public-pencil.c src/.libs/liblis.a -ldl -lm -o /tmp/public-pencil
+          grep -q '^NEGATIVE_START_PENCIL .* PASS$' /tmp/pencil-cpu.log
           /tmp/public-pencil
       - name: Host policy sanitizers
         if: matrix.mode == 'software-opencl'
@@ -161,4 +169,5 @@ jobs:
           test "$(grep -c '^ITERATIVE_PENCIL kind=.* PASS$' /tmp/iterative.log)" = 2
           test "$(grep -c '^CONNECTED_PENCIL kind=.* PASS$' /tmp/iterative.log)" = 2
           grep -q '^PRECONDITIONED_PENCIL .* PASS$' /tmp/iterative.log
+          grep -q '^NEGATIVE_START_PENCIL .* PASS$' /tmp/iterative.log
           grep -q 'block SpMM completed rows=32 rhs=4' /tmp/iterative.log

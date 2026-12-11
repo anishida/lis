@@ -81,7 +81,10 @@ publication. Numerical rank loss, invalid arithmetic or device failure
 still abort the private trial. No trial iterate is published on failure;
 the native CPU recurrence starts from the original iterate with its full
 budget. Consequently total work may exceed `maxiter`, and the reported
-steps exclude discarded trial work. The option is not a speed guarantee.
+steps exclude discarded trial work. Rejection also disables staged block
+SpMM for the remaining lifetime of this solve-local device workspace.
+A subsequent independent solve starts fresh. The option is not a speed
+guarantee.
 
 ## Scope
 

@@ -391,11 +391,53 @@ done:
     if(d)lis_vector_destroy(d);if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);
     return rc;
 }
-/* Long exact triangular schedules, small off-diagonal entries. The
- * TNS quality gate should pass; actual timing still decides whether
- * to retain TNS. Independent full CSR certificate remains mandatory. */
-/* Same matrix/RHS and device; only the execution policy changes.
- * Reverting an option is also a miss: a single decision is retained. */
+/* A full-rank start dominated by negative reciprocal modes must not
+ * prevent the shifted iteration from finding its positive modes. */
+static int iterative_pencil_negative_start(void)
+{
+    enum {N=4,WIDTH=2,WANTED=2};
+    const double mu[N]={2.,1.,-3.,-2.};
+    LIS_MATRIX K=NULL,B=NULL;
+    LIS_VECTOR V[WIDTH]={0},R[WANTED]={0};
+    double lambda[WANTED]={-7.,-7.},rel[WANTED]={-7.,-7.},maxres=0.;
+    LIS_INT i,j,steps=-1,err,rc=1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&K) || lis_matrix_create(LIS_COMM_WORLD,&B) ||
+       lis_matrix_set_size(K,0,N) || lis_matrix_set_size(B,0,N))goto done;
+    for(i=0;i<N;++i)if(lis_matrix_set_value(LIS_INS_VALUE,i,i,1.,K) ||
+        lis_matrix_set_value(LIS_INS_VALUE,i,i,mu[i],B))goto done;
+    if(lis_matrix_set_type(K,LIS_MATRIX_CSR) || lis_matrix_set_type(B,LIS_MATRIX_CSR) ||
+       lis_matrix_assemble(K) || lis_matrix_assemble(B))goto done;
+    for(j=0;j<WIDTH;++j){
+        if(lis_vector_duplicate(K,&V[j]) || lis_vector_duplicate(K,&R[j]) ||
+           lis_vector_set_all(0.,V[j]) || lis_vector_set_all(17.,R[j]))goto done;
+        V[j]->value[j]=.05;V[j]->value[j+2]=1.;
+    }
+    /* Both initial Rayleigh quotients are negative. Exhausting the
+     * outer budget in this state must leave every output untouched. */
+    err=lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,4.,
+        1e-8,2,16,8,1e-12,&steps);
+    if(err!=LIS_BREAKDOWN || steps!=-1)goto done;
+    for(j=0;j<WANTED;++j){
+        if(lambda[j]!=-7. || rel[j]!=-7.)goto done;
+        for(i=0;i<N;++i)if(R[j]->value[i]!=17.)goto done;
+    }
+    err=lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,4.,
+        1e-8,64,16,8,1e-12,&steps);
+    if(err || steps<=2){fprintf(stderr,"NEGATIVE_START_PENCIL status=%d steps=%d\n",(int)err,(int)steps);goto done;}
+    for(j=0;j<WANTED;++j){
+        double rn=0.,kn=0.,bn=0.;
+        if(fabs(lambda[j]-1./mu[j])>1e-7 || !isfinite(rel[j]) || rel[j]>1e-8)goto done;
+        for(i=0;i<N;++i){double kv=R[j]->value[i],bv=mu[i]*kv;
+            rn=hypot(rn,kv-lambda[j]*bv);kn=hypot(kn,kv);bn=hypot(bn,bv);}
+        rn/=kn+fabs(lambda[j])*bn;
+        if(!isfinite(rn) || rn>1e-8)goto done;
+        maxres=fmax(maxres,rn);
+    }
+    printf("NEGATIVE_START_PENCIL steps=%d residual=%.17g PASS\n",(int)steps,maxres);rc=0;
+done:
+    for(j=0;j<WIDTH;++j){if(V[j])lis_vector_destroy(V[j]);if(R[j])lis_vector_destroy(R[j]);}
+    if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);return rc;
+}
 
 int main(int argc,char **argv)
 {
@@ -404,7 +446,7 @@ int main(int argc,char **argv)
     if(lis_initialize(&argc,&argv))return 1;
     if(!strcmp(mode,"--block-spmm"))rc=block_spmm_sequence();
     else if(!strcmp(mode,"--pencil"))rc=pencil_sequence();
-    else if(!strcmp(mode,"--pencil-iterative"))rc=iterative_pencil_sequence() || iterative_pencil_connected() || iterative_pencil_preconditioned();
+    else if(!strcmp(mode,"--pencil-iterative"))rc=iterative_pencil_sequence() || iterative_pencil_connected() || iterative_pencil_preconditioned() || iterative_pencil_negative_start();
     else rc=1;
     lis_finalize();return rc;
 }

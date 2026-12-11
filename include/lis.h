@@ -1971,6 +1971,8 @@ extern LIS_INT lis_vector_export_real64_tolerant(
  * width<=inner_restart<=64 and 0<inner_tol<tol. Bad arguments, including
  * a memory-budget violation, return LIS_ERR_ILL_ARG. Unpreconditioned
  * inner solves may return LIS_MAXITER for ill-conditioned K.
+ * A shortage of positive Ritz values permits further shifted iterations;
+ * if still insufficient at the outer limit, returns LIS_BREAKDOWN.
  * Unsupported builds return LIS_ERR_NOT_IMPLEMENTED.
  * Does not change lis_esolve/lis_gesolve selection or options. */
 #define LIS_BLOCK_INVERSE_MAX_WIDTH 8
@@ -1985,7 +1987,9 @@ extern LIS_INT lis_eigen_block_inverse_pencil(LIS_MATRIX K,LIS_MATRIX B,
  * borrowed; each inner solve restarts direction numbering at zero.
  * The callback may only write its z argument, not matrices, inputs or
  * caller outputs. Errors are propagated without publishing Ritz pairs.
- * As with Block FGMRES, arbitrary callbacks are executed on CPU. */
+ * As with Block FGMRES, arbitrary callbacks are executed on CPU. The
+ * experimental lis_bfg_diag_precon callback (lis_solver.h) accepts a
+ * borrowed immutable inverse diagonal and enables eligible device solves. */
 extern LIS_INT lis_eigen_block_inverse_pencil_ex(LIS_MATRIX K,LIS_MATRIX B,
     LIS_INT width,LIS_INT wanted,LIS_VECTOR initial[],LIS_VECTOR ritz[],
     LIS_REAL lambda[],LIS_REAL residual[],LIS_REAL shift,LIS_REAL tol,
