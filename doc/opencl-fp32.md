@@ -121,6 +121,27 @@ updates. Unsupported workgroup capability selects scalar. Numerical
 certification remains independent. No performance gain is asserted until
 physical-device measurements.
 
+## Optional FP32 SELL-C-sigma
+
+`LIS_OPENCL_FP32_SPMV=sell` requests a shared SELL-C-sigma layout with
+binary32 coefficients. `LIS_OPENCL_SELL_C` accepts 16, 32 or 64;
+`LIS_OPENCL_SELL_SIGMA` must be a multiple of C between C and 4096.
+The default explicit SELL layout is C=32, sigma=256. CSR is authoritative;
+layouts exceeding the padding or conservative 128 MiB packing/mirror
+budget fall back to CSR. Execution errors reject the trial rather than
+publish partial output. This option also works with mixed precision.
+
+`LIS_OPENCL_SELL_CACHE=1` opts in to retention across solves when the
+context and FP32 CSR caches are enabled. Exact CSR structure, device and
+layout keys govern reuse, and changed coefficients refresh the retained
+map. Rejected trials do not publish reusable SELL mirrors or output.
+`LIS_OPENCL_FP32_SPMV=sell-tune` optionally measures qualified scalar,
+group and SELL candidates in serial single-device solves, and
+`LIS_OPENCL_SELL_TUNE_CACHE=1` retains the qualified selection when the
+context and FP32 CSR caches are enabled. Tuning is not a guarantee of
+end-to-end acceleration. Set environment options before starting a solve;
+do not mutate the process environment concurrently with LIS solves.
+
 ## Optional subgroup and offline IL
 
 `LIS_OPENCL_FP32_REDUCE=subgroup` uses a separately compiled FP32 DOT
