@@ -395,18 +395,71 @@ static int lis_opencl_adaptive_fsai_key(unsigned char *dst,size_t *used,size_t c
     return 1;
 }
 
+/* Return code distinct from a fully measured/selected adaptive trial. */
+#define LIS_OPENCL_ADAPTIVE_RECOVERED 2
+
+/* Fault injection is absent from ordinary builds. These hooks exercise
+ * rejection/cleanup paths; they do not simulate driver hangs. */
+#ifdef LIS_OPENCL_TEST_ADAPTIVE_FAULTS
+static int lis_opencl_adaptive_fault(const char *phase,int mode)
+{
+    const char *request=getenv("LIS_OPENCL_TEST_ADAPTIVE_FAULT");
+    char point[32];
+    if(!request)return 0;
+    snprintf(point,sizeof(point),"%s-%d",phase,mode);
+    if(strcmp(request,point))return 0;
+    fprintf(stderr,"LIS OpenCL: adaptive test fault point=%s\n",point);
+    return 1;
+}
+#else
+#define lis_opencl_adaptive_fault(phase,mode) 0
+#endif
+
+/* The synchronized first baseline is private and immutable throughout
+ * subsequent trials. A failure invalidates the device and all decisions.
+ * Recheck the original CSR immediately before copying a result to x. */
+static int lis_opencl_adaptive_recover_baseline(lis_opencl_state *s,LIS_SOLVER solver,
+    const double *base,int iterations,double *residual)
+{
+    LIS_MATRIX A=solver->A;
+    double rn=0.,ax;int i,j,k;
+    s->disabled=1;s->cache_allowed=0;
+    lis_opencl_precon_snapshot_free(&s->precon_choice);
+    if(!base || iterations<=0 || !A || A->n<=0 || A->nnz<A->n ||
+       !A->ptr || !A->index || !A->value || A->ptr[0]!=0 || A->ptr[A->n]!=A->nnz ||
+       !solver->b || !solver->b->value || !solver->x || !solver->x->value ||
+       !isfinite(solver->bnrm) || solver->bnrm<=0. ||
+       !isfinite(solver->tol) || solver->tol<0.)return 0;
+    for(i=0;i<A->n;++i){
+        if(!isfinite(base[i]) || !isfinite(solver->b->value[i]) ||
+           A->ptr[i]<0 || A->ptr[i+1]<A->ptr[i] || A->ptr[i+1]>A->nnz)return 0;
+        ax=0.;
+        for(j=A->ptr[i];j<A->ptr[i+1];++j){
+            k=A->index[j];if(k<0 || k>=A->n || !isfinite(A->value[j]))return 0;
+            ax+=A->value[j]*base[k];
+        }
+        if(!isfinite(ax))return 0;
+        rn=hypot(rn,solver->b->value[i]-ax);
+    }
+    rn*=solver->bnrm;
+    if(!isfinite(rn) || rn>solver->tol)return 0;
+    memcpy(solver->x->value,base,(size_t)A->n*sizeof(double));
+    *residual=rn;
+    return LIS_OPENCL_ADAPTIVE_RECOVERED;
+}
+
 /* Compare fully certified private solves, not application timings.
  * Bracket the FSAI trial by two Jacobi trials on the same context.
  * Use the faster baseline (conservative against warm-up bias).
- * No retained candidate, timing decision or probe result is published
- * until every trial succeeds. This expensive opt-in experiment does
+ * Only a complete pilot can retain a timing decision. A later rejection
+ * can retain the independently recertified first baseline. This experiment does
  * not claim to save time on the first solve. */
 static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
     const double *r,const double *d,int budget,int retain,int *iterations,double *residual)
 {
     LIS_MATRIX A=solver->A;
-    int n=A->n,limit=budget<64?budget:64,mode,its[3]={0,0,0},ok=0,chosen=0;
-    double *base=NULL,*candidate=NULL,*initial=solver->x->value,*out;
+    int n=A->n,limit=budget<64?budget:64,mode,its[3]={0,0,0},ok=0,chosen=0,baseline_ok=0;
+    double *base=NULL,*last_base=NULL,*candidate=NULL,*initial=solver->x->value,*out;
     double times[3]={0.,0.,0.},res[3]={0.,0.,0.},start,end;
     size_t bytes,applies=0,keybytes=0,actual=0;
     unsigned char *key=NULL;
@@ -416,8 +469,8 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
         return 0;
     }
     bytes=(size_t)n*sizeof(double);
-    base=malloc(bytes);candidate=malloc(bytes);
-    if(!base || !candidate)goto done;
+    base=malloc(bytes);last_base=malloc(bytes);candidate=malloc(bytes);
+    if(!base || !last_base || !candidate)goto done;
     s->cache_allowed=retain;
     if(!lis_opencl_state_init(s))goto done;
     if(retain && lis_opencl_cache_enabled(s) &&
@@ -434,15 +487,17 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
         memcpy(base,initial,bytes);
         start=lis_opencl_spmv_tune_now();
         if(chosen && !lis_opencl_fsai_setup(s,n,A->nnz,A->ptr,A->index,A->value,3))goto done;
+        if(lis_opencl_adaptive_fault("cache",0))goto done;
         if(!lis_opencl_gmres_trial(s,n,A->nnz,A->ptr,A->index,A->value,
                 solver->b->value,r,chosen?NULL:d,base,solver->bnrm,solver->tol,limit,
                 solver->options[LIS_OPTIONS_RESTART],&its[0],&res[0]) ||
            s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
         end=lis_opencl_spmv_tune_now();
-        if(!isfinite(start) || start<0. || !isfinite(end) || end<=start ||
+        if(s->disabled || !isfinite(start) || start<0. || !isfinite(end) || end<=start ||
            its[0]<=0 || !isfinite(res[0]) || res[0]>solver->tol ||
            (chosen && s->fsai.applies!=(size_t)its[0]))goto done;
         if(chosen)lis_opencl_fsai_destroy(s);
+        if(s->disabled)goto done;
         memcpy(initial,base,bytes);
         *iterations=its[0];*residual=res[0];ok=1;
         ++p->age;p->certified=1;p->iterations=its[0];
@@ -454,26 +509,34 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
     lis_opencl_precon_snapshot_free(p);
     if(key && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive FSAI cache miss\n");
     for(mode=0;mode<3;++mode){
-        out=mode==1?candidate:base;
+        out=mode==1?candidate:mode==2?last_base:base;
         memcpy(out,initial,bytes);
         start=lis_opencl_spmv_tune_now();
-        if(mode==1 && !lis_opencl_fsai_setup(s,n,A->nnz,A->ptr,A->index,A->value,3))goto done;
+        if(lis_opencl_adaptive_fault("setup",mode) ||
+           (mode==1 && !lis_opencl_fsai_setup(s,n,A->nnz,A->ptr,A->index,A->value,3)))goto done;
+        if(lis_opencl_adaptive_fault("solve",mode))goto done;
         if(!lis_opencl_gmres_trial(s,n,A->nnz,A->ptr,A->index,A->value,
                 solver->b->value,r,mode==1?NULL:d,out,solver->bnrm,solver->tol,limit,
                 solver->options[LIS_OPTIONS_RESTART],&its[mode],&res[mode]) ||
            s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
         end=lis_opencl_spmv_tune_now();
-        if(!isfinite(start) || start<0. || !isfinite(end) || end<=start ||
-           its[mode]<=0 || !isfinite(res[mode]) || res[mode]>solver->tol)goto done;
+        if(lis_opencl_adaptive_fault("result",mode))res[mode]=NAN;
+        if(s->disabled || its[mode]<=0 || !isfinite(res[mode]) || res[mode]>solver->tol)goto done;
+        if(mode==0){
+            baseline_ok=1;
+            if(lis_opencl_adaptive_fault("corrupt",0)){base[0]=NAN;goto done;}
+        }
+        if(!isfinite(start) || start<0. || !isfinite(end) || end<=start)goto done;
         times[mode]=end-start;
         if(mode==1){
             applies=s->fsai.applies;
             if(applies!=(size_t)its[mode])goto done;
             lis_opencl_fsai_destroy(s);
+            if(s->disabled)goto done;
         }
     }
     chosen=times[1]<.9*fmin(times[0],times[2]);
-    memcpy(initial,chosen?candidate:base,bytes);
+    memcpy(initial,chosen?candidate:last_base,bytes);
     *iterations=its[chosen?1:2];*residual=res[chosen?1:2];ok=1;
     if(key){
         p->key=key;key=NULL;p->bytes=keybytes;p->selected=chosen;
@@ -483,15 +546,20 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
         "LIS OpenCL: adaptive FSAI selected=%s jacobi_first_s=%.9g fsai_total_s=%.9g jacobi_last_s=%.9g jacobi_first_iter=%d fsai_iter=%d jacobi_last_iter=%d fsai_applications=%zu selected_iter=%d\n",
         chosen?"fsai":"jacobi",times[0],times[1],times[2],its[0],its[1],its[2],applies,*iterations);
 done:
+    if(!ok && baseline_ok){
+        ok=lis_opencl_adaptive_recover_baseline(s,solver,base,its[0],residual);
+        if(ok)*iterations=its[0];
+    }
     if(!ok)lis_opencl_precon_snapshot_free(p);
-    free(key);free(base);free(candidate);
+    free(key);free(base);free(last_base);free(candidate);
     return ok;
 }
 
 /* Expensive, explicit full-solve oracle for the ILUT family.
  * Each candidate owns only one device schedule, with separate immutable
- * starting data and private results. All five trials must certify; the
- * selected solution alone is published. Optional retention stores only
+ * starting data and private results. All five trials must certify for
+ * a timing decision; later failure can retain the recertified first
+ * exact baseline. Optional retention stores only
  * the exact-input winning mode, never the factors or solution.
  * The measured setup includes native factor upload but not the common
  * host ILUT construction or context initialization. */
@@ -501,7 +569,7 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
     static const char *const names[]={"exact-first","tns","isai","parilut","exact-last"};
     LIS_MATRIX A=solver->A;LIS_PRECON pc=solver->precon;
     int n=A->n,i,k,mode,limit=budget<64?budget:64,chosen=4,ok=0,its[5]={0};
-    int hit=0,first=0,last=4;
+    int hit=0,first=0,last=4,baseline_ok=0;
     lis_opencl_precon_snapshot *p=&s->precon_choice;
     unsigned char *key=NULL;size_t keybytes=0,actual=0;
     double elapsed[5]={0.},res[5]={0.},started,end,best;
@@ -542,6 +610,7 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
         out=outputs+(size_t)mode*n;
         memcpy(out,solver->x->value,bytes);
         started=lis_opencl_spmv_tune_now();
+        if(!hit && lis_opencl_adaptive_fault("setup",mode))goto done;
         if(mode==3){
             if(!lis_opencl_parilut_setup(s,n,A->nnz,A->ptr,A->index,A->value,1))goto done;
         }else{
@@ -555,20 +624,27 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
            s->ilu.tri[0].levels>512 || s->ilu.tri[1].levels>512 ||
            !!s->ilu.tns_enabled!=(mode==1) || !!s->ilu.isai_enabled!=(mode==2) ||
            !!s->ilu.parilut_enabled!=(mode==3))goto done;
+        if(hit?lis_opencl_adaptive_fault("cache",0):lis_opencl_adaptive_fault("solve",mode))goto done;
         if(!lis_opencl_gmres_trial(s,n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r,NULL,out,solver->bnrm,solver->tol,limit,
             solver->options[LIS_OPTIONS_RESTART],&its[mode],&res[mode]) ||
            s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
         end=lis_opencl_spmv_tune_now();
         applies=mode==1?s->ilu.tns_applies:mode==2?s->ilu.isai_applies:s->ilu.direct_applies;
-        if(s->disabled || !isfinite(started) || started<0. || !isfinite(end) || end<=started ||
-           its[mode]<=0 || !isfinite(res[mode]) || res[mode]>solver->tol ||
+        if(!hit && lis_opencl_adaptive_fault("result",mode))res[mode]=NAN;
+        if(s->disabled || its[mode]<=0 || !isfinite(res[mode]) || res[mode]>solver->tol ||
            applies!=(size_t)its[mode])goto done;
+        if(!hit && mode==0){
+            baseline_ok=1;
+            if(lis_opencl_adaptive_fault("corrupt",0)){outputs[0]=NAN;goto done;}
+        }
+        if(!isfinite(started) || started<0. || !isfinite(end) || end<=started)goto done;
         elapsed[mode]=end-started;
         if(!hit && lis_opencl_verbose())fprintf(stderr,
             "LIS OpenCL: adaptive multi candidate=%s total_s=%.9g iterations=%d applications=%zu residual=%.17g\n",
             names[mode],elapsed[mode],its[mode],applies,res[mode]);
         lis_opencl_ilu_destroy(s);
+        if(s->disabled)goto done;
     }
     if(!hit){
         best=.9*fmin(elapsed[0],elapsed[4]);
@@ -590,6 +666,10 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
             chosen==4?"exact":names[chosen],*iterations);
     }
 done:
+    if(!ok && baseline_ok){
+        ok=lis_opencl_adaptive_recover_baseline(s,solver,outputs,its[0],residual);
+        if(ok)*iterations=its[0];
+    }
     if(!ok)lis_opencl_precon_snapshot_free(p);
     free(key);free(outputs);
     return ok;

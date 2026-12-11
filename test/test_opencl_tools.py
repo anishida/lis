@@ -269,6 +269,42 @@ class OfflineTools(unittest.TestCase):
         self.assertFalse(qualify.structure_cache_ok(case(0,False)+case(1,True)+passed))
         self.assertFalse(qualify.structure_cache_ok(case(0,False)+case(1,True)+case(2,False)))
 
+    def test_context_device_mismatch(self):
+        for compare_cpu in (False, True):
+            cases={"cache-0":{"device":"GPU A","warm_median_s":4.,"cold_s":6.},
+                   "cache-1":{"device":"GPU B","warm_median_s":2.,"cold_s":3.},
+                   "cpu":{"warm_median_s":8.,"cold_s":9.}}
+            summary={"cases":cases,"errors":[]}
+            reuse.context_comparison(summary,compare_cpu)
+            self.assertEqual(summary["errors"],["different devices in context comparison"])
+            self.assertFalse(any(k.endswith("speedup") for k in summary))
+            self.assertNotIn("physical_gpu",summary)
+            cases["cache-1"]["device"]="GPU A"
+            summary={"cases":cases,"errors":[]}
+            reuse.context_comparison(summary,compare_cpu)
+            self.assertEqual(summary["errors"],[])
+            self.assertEqual(summary["warm_speedup"],2.)
+            if compare_cpu:
+                self.assertEqual(summary["cpu_to_gpu_warm_speedup"],4.)
+                self.assertEqual(summary["cpu_to_gpu_cold_speedup"],3.)
+            else:
+                self.assertNotIn("cpu_to_gpu_warm_speedup",summary)
+
+    def test_recovered_baseline_is_not_performance_evidence(self):
+        header = "requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s\n"
+        data = "opencl,fgmres,ilut,3,7,0,3,1e-14,2e-14,0.2\n"
+        recovered = "LIS OpenCL: adaptive baseline recovered policy=multi baseline=exact iterations=3 residual=2e-14 comparison=incomplete\n"
+        normal = "LIS OpenCL: resident FGMRES certified in 3 iterations\nLIS OpenCL: profile status=accepted\n"
+        self.assertTrue(bench.read_result(header+data,normal,"opencl","fgmres",1e-8,0)["valid"])
+        for log in (recovered,recovered+normal):
+            self.assertFalse(bench.read_result(header+data,log,"opencl","fgmres",1e-8,0)["valid"])
+            with self.assertRaises(ValueError):
+                reuse.samples(header+data,log,"fgmres","ilut",1e-8,1,0,require_gpu=False)
+        cpu = header+data.replace("opencl,","cpu,",1)
+        self.assertFalse(bench.read_result(cpu,recovered,"cpu","fgmres",1e-8,0)["valid"])
+        with self.assertRaises(ValueError):
+            reuse.cpu_samples(cpu,recovered,"fgmres","ilut",1e-8,1,0)
+
     def test_benchmark(self):
         header = "requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s\n"
         data = "opencl,cg,jacobi,3,7,0,3,1e-14,2e-14,0.2\n"

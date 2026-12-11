@@ -13,6 +13,46 @@ extern unsigned long lis_opencl_certified_count(void);
 #else
 static unsigned long lis_opencl_certified_count(void) { return 0; }
 #endif
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static double adaptive_test_clock(void)
+{
+    LARGE_INTEGER t,f;
+    if(!QueryPerformanceFrequency(&f) || !QueryPerformanceCounter(&t) ||
+       f.QuadPart<=0)return NAN;
+    return (double)t.QuadPart/(double)f.QuadPart;
+}
+static int adaptive_test_setenv(const char *n,const char *v,int overwrite)
+{
+    if(!overwrite && getenv(n))return 0;
+    return _putenv_s(n,v);
+}
+#define setenv adaptive_test_setenv
+#define unsetenv(n) _putenv_s((n),"")
+#else
+static double adaptive_test_clock(void) { return lis_wtime(); }
+#endif
+
+#ifdef LIS_OPENCL_TEST_ADAPTIVE_FAULTS
+/* Four identical solves: fault, full retry, two hits; or warm, fault on
+ * hit, full retry, hit. The ordinary fixture still checks the solution
+ * independently and requires exactly the expected resident counter. */
+static int adaptive_fault_step(int pass,int *expected)
+{
+    const char *c=getenv("LIS_OPENCL_TEST_ADAPTIVE_CASE");
+    int cache,inject;
+    if(!c || !*c)return 0;
+    cache=!strcmp(c,"cache-0");
+    inject=strcmp(c,"none") && pass==(cache?1:0);
+    *expected=!(inject && (cache || !strcmp(c,"setup-0") ||
+        !strcmp(c,"solve-0") || !strcmp(c,"result-0") || !strcmp(c,"corrupt-0")));
+    fprintf(stderr,"ADAPTIVE_FAULT_STEP pass=%d expected=%d case=%s\n",pass,*expected,c);
+    return !(inject?setenv("LIS_OPENCL_TEST_ADAPTIVE_FAULT",c,1):
+        unsetenv("LIS_OPENCL_TEST_ADAPTIVE_FAULT"));
+}
+#endif
+
 static int adaptive_execution_policy_step(int pass)
 {
     if(pass==0)return setenv("LIS_OPENCL_SPMV","scalar",1) ||
@@ -26,10 +66,10 @@ static int adaptive_quality_sequence(int cache_test,int require)
 {
     enum {N=768,SIDE=16};
     int alternative_cache=cache_test==7 || cache_test==8;
-    int execution_test=cache_test==9,multi_cache_test=cache_test==12,multi_cost_test=cache_test==13;
+    int execution_test=cache_test==9,multi_cache_test=cache_test==12,multi_cost_test=cache_test==13,fault_test=cache_test==14;
     const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
-    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || multi_cache_test || multi_cost_test;
-    int tiny=cache_test==6 || cache_test==8 || multi_cache_test || multi_cost_test || (execution_test && policy && !strcmp(policy,"parilut-cache"));
+    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || multi_cache_test || multi_cost_test || fault_test;
+    int tiny=cache_test==6 || cache_test==8 || multi_cache_test || multi_cost_test || fault_test || (execution_test && policy && !strcmp(policy,"parilut-cache"));
     char options[512];
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
@@ -55,9 +95,14 @@ static int adaptive_quality_sequence(int cache_test,int require)
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
-    for(pass=0;pass<(multi_cache_test?15:multi_cost_test?6:execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
-        int rhs_id=multi_cache_test?(pass<10?0:1):multi_cost_test?(pass<3?0:1):(alternative_cache || execution_test)?0:cache_test==1?(pass<2?0:1):pass;
+    for(pass=0;pass<(fault_test?4:multi_cache_test?15:multi_cost_test?6:execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
+        int rhs_id=fault_test?0:multi_cache_test?(pass<10?0:1):multi_cost_test?(pass<3?0:1):(alternative_cache || execution_test)?0:cache_test==1?(pass<2?0:1):pass;
         int expected=(grid && cache_test==4 && pass==2) || (multi_cache_test && pass==12)?0:require;
+#ifdef LIS_OPENCL_TEST_ADAPTIVE_FAULTS
+        if(fault_test && (!require || !adaptive_fault_step(pass,&expected)))goto done;
+#else
+        if(fault_test)goto done;
+#endif
         if(multi_cache_test && pass==12 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
         if(multi_cache_test && pass==13 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
         if(execution_test && adaptive_execution_policy_step(pass))goto done;
@@ -77,19 +122,19 @@ static int adaptive_quality_sequence(int cache_test,int require)
         if(lis_solver_create(&solver) || lis_vector_set_all(0.,x) ||
            lis_solver_set_option(options,solver))goto done;
         before=lis_opencl_certified_count();
-        started=lis_wtime();
+        started=adaptive_test_clock();
         if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
            lis_opencl_certified_count()-before!=(unsigned long)expected || !isfinite(solver->resid) ||
            solver->resid>1e-8)goto done;
-        solve_s=lis_wtime()-started;
-        started=lis_wtime();
+        solve_s=adaptive_test_clock()-started;
+        started=adaptive_test_clock();
         res=norm=err=wn=0.;
         for(i=0;i<n;++i){
             ax=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*x->value[A->index[j]];
             res=hypot(res,rhs[i]-ax);norm=hypot(norm,rhs[i]);
             err=hypot(err,x->value[i]-want[i]);wn=hypot(wn,want[i]);
         }
-        check_s=lis_wtime()-started;
+        check_s=adaptive_test_clock()-started;
         if(!(norm>0. && res/norm<=1e-8 && wn>0. && err/wn<=1e-7) ||
            !isfinite(solve_s) || solve_s<=0. || !isfinite(check_s) || check_s<0.)goto done;
         printf("ADAPTIVE_COST pass=%d solve_s=%.17g independent_check_s=%.17g forward_error=%.17g iterations=%d\n",
@@ -156,6 +201,17 @@ static int fsai_adaptive_cache_sequence(int require)
     rc|=fsai_trial(24,0,"fgmres",require,1);
     return rc;
 }
+#ifdef LIS_OPENCL_TEST_ADAPTIVE_FAULTS
+static int fsai_fault_sequence(int require)
+{
+    int i,expected;
+    if(!require)return 1;
+    for(i=0;i<4;++i){
+        if(!adaptive_fault_step(i,&expected) || fsai_trial(24,0,"fgmres",expected,0))return 1;
+    }
+    return 0;
+}
+#endif
 int main(int argc,char **argv)
 {
     int rc=2,require=0;
@@ -175,6 +231,10 @@ int main(int argc,char **argv)
         else if(!strcmp(m,"--execution-key"))rc=adaptive_quality_sequence(9,require);
         else if(!strcmp(m,"--multi-cache"))rc=adaptive_quality_sequence(12,require);
         else if(!strcmp(m,"--multi-cost"))rc=adaptive_quality_sequence(13,require);
+#ifdef LIS_OPENCL_TEST_ADAPTIVE_FAULTS
+        else if(!strcmp(m,"--multi-fault"))rc=adaptive_quality_sequence(14,require);
+        else if(!strcmp(m,"--fsai-fault"))rc=fsai_fault_sequence(require);
+#endif
         else if(!strcmp(m,"--fsai"))rc=fsai_trial(24,0,"fgmres",require,0);
         else if(!strcmp(m,"--fsai-cache"))rc=fsai_adaptive_cache_sequence(require);
     }

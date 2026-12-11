@@ -19,7 +19,7 @@ def samples(stdout, stderr, solver, precon, tol, count, returncode, precision="f
     lines = stdout.splitlines()
     headers = [i for i, line in enumerate(lines) if line.startswith("requested,solver,precon,rows,nnz,")]
     certs = re.findall(r"^LIS OpenCL: resident (CG|BiCGSTAB|GMRES|FGMRES) certified in (\d+) iterations(?: \((FP32|mixed)\))?$", stderr, re.M)
-    if len(headers) != count or len(certs) != count or returncode or (require_gpu and not gpu_only(stderr)):
+    if len(headers) != count or len(certs) != count or returncode or "LIS OpenCL: adaptive baseline recovered" in stderr or (require_gpu and not gpu_only(stderr)):
         raise ValueError("missing certified repeated solves or failed process")
     if precision == "fp64" and stderr.count("LIS OpenCL: profile status=accepted") != count:
         raise ValueError("missing accepted profiling records")
@@ -42,7 +42,7 @@ def samples(stdout, stderr, solver, precon, tol, count, returncode, precision="f
 def cpu_samples(stdout, stderr, solver, precon, tol, count, returncode):
     lines=stdout.splitlines()
     headers=[i for i,line in enumerate(lines) if line.startswith("requested,solver,precon,rows,nnz,")]
-    if len(headers)!=count or returncode or re.search(r"^LIS OpenCL: resident .* certified",stderr,re.M):
+    if len(headers)!=count or returncode or "LIS OpenCL: adaptive baseline recovered" in stderr or re.search(r"^LIS OpenCL: resident .* certified",stderr,re.M):
         raise ValueError("invalid CPU repeated solve sequence")
     rows=[read_result("\n".join(lines[i:i+2]),stderr,"cpu",solver,tol,returncode) for i in headers]
     if any(not row["valid"] or row["precon"]!=precon for row in rows) or len({(row["rows"],row["nnz"]) for row in rows})!=1:
@@ -131,6 +131,20 @@ def factor_evidence(log, count, kind, value, selected):
         raise ValueError("invalid ordered factor witnesses")
     return dict(device=devices[0],factor=kind,value=value,
                 applications=[a for a,_ in pairs],factor_launches=[k for _,k in pairs])
+
+
+def context_comparison(summary, compare_cpu):
+    """Publish ratios only for a valid same-device comparison."""
+    off,on=(summary["cases"][f"cache-{i}"] for i in (0,1))
+    if off["device"]!=on["device"]:
+        summary["errors"].append("different devices in context comparison")
+        return
+    summary["device_type"]=on["device"].split()[0]
+    summary["physical_gpu"]=summary["device_type"]=="GPU"
+    summary["warm_speedup"]=off["warm_median_s"]/on["warm_median_s"]
+    if compare_cpu:
+        summary["cpu_to_gpu_warm_speedup"]=summary["cases"]["cpu"]["warm_median_s"]/on["warm_median_s"]
+        summary["cpu_to_gpu_cold_speedup"]=summary["cases"]["cpu"]["cold_s"]/on["cold_s"]
 
 
 def adaptive_evidence(log, count, policy, selected):
@@ -594,16 +608,7 @@ def main():
             summary["physical_gpu"]=summary["device_type"]=="GPU"
             summary["sell_cache_warm_ratio"]=off["warm_median_s"]/on["warm_median_s"]
     elif not summary["errors"]:
-        off,on=(summary["cases"][f"cache-{i}"] for i in (0,1))
-        if off["device"]!=on["device"]:
-            summary["errors"].append("different devices in context comparison")
-        else:
-            summary["device_type"]=on["device"].split()[0]
-            summary["physical_gpu"]=summary["device_type"]=="GPU"
-        summary["warm_speedup"] = summary["cases"]["cache-0"]["warm_median_s"] / summary["cases"]["cache-1"]["warm_median_s"]
-        if a.compare_cpu:
-            summary["cpu_to_gpu_warm_speedup"]=summary["cases"]["cpu"]["warm_median_s"]/summary["cases"]["cache-1"]["warm_median_s"]
-            summary["cpu_to_gpu_cold_speedup"]=summary["cases"]["cpu"]["cold_s"]/summary["cases"]["cache-1"]["cold_s"]
+        context_comparison(summary,a.compare_cpu)
     if a.sequence_solves is not None and not summary["errors"]:
         try:
             summary["sequence_choice"]=sequence_choice(summary,a.sequence_solves)

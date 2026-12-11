@@ -672,7 +672,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             lis_opencl_fsai_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,fsai_cap);
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if(!accepted){
-            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI setup rejected; using CPU for this solve\n");
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native %s setup rejected; using CPU for this solve\n",
+                block_ilu0?"block ILU0":block_lu?"block LU":block_size?"block Jacobi":"FSAI");
             lis_opencl_state_destroy(state);state->disabled=1;return 0;
         }
         diagonal=NULL;
@@ -773,6 +774,19 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,&iter,&resid);
     lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_TRIAL,profile_started);
+    if(accepted==LIS_OPENCL_ADAPTIVE_RECOVERED){
+        /* A correct resident baseline is not a successful comparison.
+         * Do not publish profile/tuning/decision cache or the ordinary
+         * resident performance marker. Destroy the failed device state. */
+        state->profile.accepted=0;
+        lis_opencl_state_destroy(state);state->disabled=1;
+        solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0.;
+        ++lis_opencl_certifications;
+        if(lis_opencl_verbose())fprintf(stderr,
+            "LIS OpenCL: adaptive baseline recovered policy=%s baseline=%s iterations=%d residual=%.17g comparison=incomplete\n",
+            auto_multi?"multi":"FSAI",auto_multi?"exact":"jacobi",iter,resid);
+        return 1;
+    }
     state->profile.accepted=accepted;
     if (!accepted) {
         lis_opencl_state_destroy(state);
@@ -1057,7 +1071,9 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     const double *diagonal=NULL;
     double resid;
     int i,old,iter,budget,accepted,ilu,amg;
-    if(!lis_opencl_gcrodr_requested(solver)) return 0;
+    /* Both precision paths must use the caller's fixed residual scale. */
+    if(!lis_opencl_gcrodr_requested(solver) || !isfinite(bnrm) ||
+       bnrm<=0. || bnrm!=solver->bnrm) return 0;
     A=solver->A;
     if(!A || !r || !solver->x || !solver->b || !solver->precon ||
        solver->precon->precon_type!=solver->options[LIS_OPTIONS_PRECON] ||
@@ -1388,7 +1404,9 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
             seed[i]=z[i];seedw[i]=w[i];ok=w[i] && z[i] && c[i];}
     }
     snap.target=target;snap.old=old;snap.fixed=1;snap.seed=seed;snap.seedw=seedw;snap.w=w;snap.z=z;snap.c=c;
-    (void)bnrm;
+    /* Fold local scale mismatch into the existing collective eligibility vote.
+     * Never return early on just one rank. */
+    ok=ok && isfinite(bnrm) && bnrm>0. && bnrm==solver->bnrm;
     if(!lis_opencl_try_mpi_recycle(solver,r,&snap,ok))return 0;
     solver->recycle_dim=snap.count;solver->recycle_valid=snap.count>0?LIS_TRUE:LIS_FALSE;
     if(snap.updates) {
