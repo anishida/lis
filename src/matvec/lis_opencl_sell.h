@@ -1,4 +1,4 @@
-/* Experimental real-FP64, 32-bit-index SELL-C-sigma packing. LIS BSD license. */
+/* Shared real FP32/FP64, 32-bit-index SELL-C-sigma layout. LIS BSD license. */
 #ifndef LIS_OPENCL_SELL_H
 #define LIS_OPENCL_SELL_H
 #include <stdlib.h>
@@ -25,13 +25,13 @@ static inline int lis_sell_compare(const void *pa,const void *pb)
 }
 /* out must be zero initialized; failure leaves it empty. Input CSR remains
  * authoritative. Limit padding to 50% of nnz before allocating payload. */
-static inline int lis_sell_pack(lis_sell *out,int n,int nnz,const int *ptr,
-    const int *idx,const double *val,int c,int sigma)
+static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,int c,int sigma)
 {
     lis_sell m={0}; lis_sell_row *rows=NULL;
     int i,j,b,s,maxlen,old; size_t k,slots=0,limit;
     if(!out || out->offset || out->row || out->col || out->value || out->csr_to_sell ||
-       n<=0 || nnz<=0 || !ptr || !idx || !val ||
+       n<=0 || nnz<=0 || !ptr || !idx ||
        (c!=16 && c!=32 && c!=64) || sigma<c || sigma%c ||
        ptr[0]!=0 || ptr[n]!=nnz) return 0;
     if((size_t)n>SIZE_MAX/sizeof(*rows) ||
@@ -69,20 +69,32 @@ static inline int lis_sell_pack(lis_sell *out,int n,int nnz,const int *ptr,
        (uint64_t)nnz*sizeof(int)+(uint64_t)n*(sizeof(*rows)+2*sizeof(int))+
        2*((uint64_t)m.nslices+1)*sizeof(int)>UINT64_C(128)*1024*1024) goto fail;
     m.offset[m.nslices]=(int)slots; m.slots=(int)slots;
-    m.col=malloc(slots*sizeof(int)); m.value=calloc(slots,sizeof(double));
+    m.col=malloc(slots*sizeof(int));
     m.csr_to_sell=malloc((size_t)nnz*sizeof(int));
-    if(!m.col || !m.value || !m.csr_to_sell) goto fail;
+    if(!m.col || !m.csr_to_sell) goto fail;
     for(k=0;k<slots;++k) m.col[k]=-1;
     for(i=0;i<n;++i) {
         old=rows[i].row; m.row[i]=old;
         k=(size_t)m.offset[i/c]+(size_t)(i%c);
         for(j=ptr[old];j<ptr[old+1];++j,k+=(size_t)c) {
-            m.col[k]=idx[j]; m.value[k]=val[j]; m.csr_to_sell[j]=(int)k;
+            m.col[k]=idx[j]; m.csr_to_sell[j]=(int)k;
         }
     }
     free(rows); *out=m; return 1;
 fail:
     free(rows); lis_sell_free(&m); return 0;
+}
+/* The layout retains the conservative FP64 payload cap for both precisions.
+ * Typed values are allocated only after the common layout succeeds. */
+static inline int lis_sell_pack(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,const double *val,int c,int sigma)
+{
+    int j;
+    if(!val || !lis_sell_pack_layout(out,n,nnz,ptr,idx,c,sigma))return 0;
+    out->value=calloc((size_t)out->slots,sizeof(double));
+    if(!out->value){lis_sell_free(out);return 0;}
+    for(j=0;j<nnz;++j)out->value[out->csr_to_sell[j]]=val[j];
+    return 1;
 }
 /* Refresh only after exact CSR row-pointer and column-index equality.
  * The packer owns the immutable, injective map; padding is initialized
