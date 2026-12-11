@@ -774,3 +774,5 @@ EXTRA_DIST += configure-opencl.sh OPENCL.md tools/build_opencl_spirv.py tools/be
               tools/benchmark_spmv_policy.py tools/benchmark_spmv_tune.py
 
 EXTRA_DIST += doc/opencl-fp32.md doc/opencl-upstream-review.md tools/qualify_opencl_fp32.py
+
+EXTRA_DIST += doc/opencl-recycling-stage6.md tools/qualify_opencl_recycling.py

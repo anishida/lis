@@ -373,7 +373,7 @@ noinst_HEADERS = lis_matvec_opencl.h lis_opencl_loader.h \
                  lis_opencl_kernels.h lis_opencl_device.h \
                  lis_opencl_state.h lis_opencl_context.h \
                  lis_opencl_spmv.h lis_opencl_sell.h lis_opencl_vector.h \
-                 lis_opencl_krylov_ops.h lis_opencl_ilu.h \
+                 lis_opencl_krylov_ops.h lis_opencl_ilu.h lis_opencl_partition.h lis_opencl_adaptive.inc \
                  lis_opencl_cg_bicgstab.h lis_opencl_gmres.h \
                  lis_opencl_fp32_backend.h lis_opencl_fp32_bridge.h lis_opencl_fp32.h \
                  lis_opencl_fp32_krylov.h lis_opencl_fp32_precon.h lis_opencl_fp32_mpi.h lis_opencl_fp32_multigpu.h
