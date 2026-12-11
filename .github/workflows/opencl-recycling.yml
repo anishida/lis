@@ -186,13 +186,17 @@ jobs:
           export LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_LS=1
           for storage in fp64 fp32; do
             export LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=$storage
-            /tmp/partition
+            # This fixture compares with the exact native triangular action.
+            # With cap >= domain width, require a zero target defect here;
+            # keep the configured approximate target for composite solves.
+            LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=0 /tmp/partition
             LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_RECYCLE=0 LIS_OPENCL_TRIAL_MAXITER=200 /tmp/composite --ordinary --require-resident
             LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_RECYCLE_MFAMG_ISAI=1 LIS_OPENCL_TRIAL_MAXITER=200 /tmp/composite --recycle --require-resident
           done
           LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_RECYCLE_MFAMG_ISAI=1 LIS_OPENCL_TRIAL_MAXITER=1 /tmp/composite --recycle
   mpi:
-    runs-on: ubuntu-latest
+    # Match the qualified OpenMPI 4.1 / Ubuntu 24.04 sanitizer environment.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       OMP_NUM_THREADS: '1'
