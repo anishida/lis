@@ -11,10 +11,14 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
 #include "lislib.h"
+#include "lis_ilut_ras_export.h"
+#include <limits.h>
 
 #define __FUNC__ "lis_precon_ilut_ras"
 #if defined(_COMPLEX) || defined(USE_COMPLEX)
@@ -49,6 +53,7 @@ struct LIS_ILUT_RAS_PART {
 struct LIS_ILUT_RAS_STRUCT {
     LIS_MATRIX A;            /* borrowed outer serial CSR */
     LIS_INT n,ndomains,overlap;
+    LIS_UNSIGNED_INT structure_generation,value_generation;
     struct LIS_ILUT_RAS_PART *parts;
     LIS_INT *owner;
     LIS_INT *gamma,*gamma_of,*pivots;
@@ -411,6 +416,8 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
     precon->ilut_ras=s; /* generic preconditioner destruction owns cleanup */
     s->A=A; s->n=n; s->ndomains=solver->ilut_ras_domains;
     s->overlap=solver->ilut_ras_overlap;
+    err=lis_matrix_get_generation(A,&s->structure_generation,&s->value_generation);
+    if(err) return err;
     s->owner=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS owners");
     s->parts=(struct LIS_ILUT_RAS_PART *)lis_malloc(
         (size_t)s->ndomains*sizeof(*s->parts),"RAS subdomains");
@@ -477,6 +484,34 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
     {
         err=lis_ilut_ras_make_schur(s);
         if(err) return err;
+    }
+    /* Opt-in structural evidence after all factor workers have completed.
+     * No logging within parallel regions and no changes to factor policy. */
+    {
+        const char *diag=getenv("LIS_ILUT_RAS_DIAG");
+        if(diag && !strcmp(diag,"1"))
+        {
+            fprintf(stderr,"LIS_ILUT_RAS_SETUP rows=%lld domains=%lld overlap=%lld schur=%lld\n",
+                    (long long)n,(long long)s->ndomains,(long long)s->overlap,
+                    (long long)solver->ilut_schur);
+            for(d=0;d<s->ndomains;d++)
+            {
+                const struct LIS_ILUT_RAS_PART *p=&s->parts[d];
+                LIS_PRECON pc=p->pc;
+                unsigned long long ln=0,un=0;
+                if(pc && pc->L && pc->U)
+                {
+                    for(i=0;i<pc->L->n;i++) ln+=(unsigned long long)pc->L->nnz[i];
+                    for(i=0;i<pc->U->n;i++) un+=(unsigned long long)pc->U->nnz[i];
+                }
+                fprintf(stderr,"LIS_ILUT_RAS_PART id=%lld start=%lld end=%lld local=%lld matrix_nnz=%lld L=%llu U=%llu pivot=%d rcm=%d row_scale=%d col_scale=%d swaps=%lld\n",
+                        (long long)d,(long long)p->start,(long long)p->end,
+                        (long long)p->nlocal,(long long)p->A->nnz,ln,un,
+                        !!(pc && pc->ilutp_colperm),!!(pc && pc->ilut_perm),
+                        !!(pc && pc->ilut_row_scale),!!(pc && pc->ilut_col_scale),
+                        pc?(long long)pc->ilutp_swap_count:0LL);
+            }
+        }
     }
     return LIS_SUCCESS;
 }
@@ -568,5 +603,150 @@ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
     }
     return LIS_SUCCESS;
 }
+
+
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+void lis_ilut_ras_export_destroy(LIS_ILUT_RAS_EXPORT *p)
+{
+    int k;
+    if(!p) return;
+    for(k=0;k<2;k++) {
+        free(p->ptr[k]); free(p->index[k]); free(p->value[k]);
+    }
+    free(p->perm); free(p->colperm); free(p->diag);
+    free(p->row_scale); free(p->col_scale);
+    memset(p,0,sizeof(*p));
+}
+
+/* Validate all source maps, domain ownership and factor rows before
+ * publishing an independent block-diagonal snapshot. No device dispatch. */
+int lis_ilut_ras_export(LIS_SOLVER solver,LIS_ILUT_RAS_EXPORT *out)
+{
+    LIS_ILUT_RAS_EXPORT p={0};
+    struct LIS_ILUT_RAS_STRUCT *s;
+    LIS_UNSIGNED_INT sg,vg;
+    LIS_INT d,i,j,k,offset=0;
+    int *seen=NULL,ok=0;
+    size_t n;
+    if(!out || out->n || !solver || !solver->precon ||
+       solver->precon->precon_type!=LIS_PRECON_TYPE_ILUT ||
+       !solver->ilutp_enabled || solver->ilut_ras_overlap!=0 ||
+       solver->ilut_schur || solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+       sizeof(LIS_SCALAR)!=sizeof(double) || sizeof(LIS_INT)!=sizeof(int))
+        return 0;
+    s=solver->precon->ilut_ras;
+    if(!s || !s->A || s->A!=solver->A || s->n!=s->A->n ||
+       s->n<1 || s->n>=INT_MAX || s->overlap || s->ngamma ||
+       s->ndomains<2 || s->ndomains>16 || s->ndomains!=solver->ilut_ras_domains ||
+       !s->parts || !s->owner ||
+       lis_matrix_get_generation(s->A,&sg,&vg)!=LIS_SUCCESS ||
+       sg!=s->structure_generation || vg!=s->value_generation) return 0;
+    n=(size_t)s->n;
+    if(n>=SIZE_MAX/sizeof(int) || n>SIZE_MAX/sizeof(double)) return 0;
+    p.n=(int)n; p.domains=(int)s->ndomains;
+    p.perm=malloc(n*sizeof(int)); p.colperm=malloc(n*sizeof(int));
+    p.diag=malloc(n*sizeof(double)); p.row_scale=malloc(n*sizeof(double));
+    p.col_scale=malloc(n*sizeof(double)); seen=calloc(n,sizeof(int));
+    for(k=0;k<2;k++) p.ptr[k]=calloc(n+1,sizeof(int));
+    if(!p.perm || !p.colperm || !p.diag || !p.row_scale || !p.col_scale ||
+       !seen || !p.ptr[0] || !p.ptr[1]) goto done;
+    for(d=0;d<s->ndomains;d++) {
+        const struct LIS_ILUT_RAS_PART *q=&s->parts[d];
+        LIS_PRECON pc=q->pc;
+        LIS_INT m=q->nlocal;
+        if(q->start!=offset || m<1 || m>s->n-offset || q->end!=offset+m ||
+           !q->global || !q->A || q->A->n!=m || !q->solver ||
+           q->solver->A!=q->A || q->solver->precon!=pc || !pc ||
+           !q->solver->ilutp_enabled || q->solver->ilut_ras_overlap>=0 ||
+           pc->precon_type!=LIS_PRECON_TYPE_ILUT || pc->half || pc->ilut_ras ||
+           pc->ilutp_symbolic_factor || pc->ilutp_fp32_l || pc->ilutp_fp32_u ||
+           pc->ilut_apply_active || !pc->L || !pc->U || !pc->D ||
+           !pc->D->value || pc->D->n!=m || !pc->ilut_perm ||
+           !pc->ilutp_colperm || !pc->ilut_row_scale ||
+           pc->ilutp_swap_count<0 || pc->ilutp_swap_count>INT_MAX-p.swaps) goto done;
+        p.swaps+=(int)pc->ilutp_swap_count;
+        for(i=0;i<m;i++) {
+            LIS_INT a=pc->ilut_perm[i],b=pc->ilutp_colperm[i],g=offset+i;
+            double ds=pc->D->value[i],rs=pc->ilut_row_scale[i];
+            double cs=pc->ilut_col_scale?pc->ilut_col_scale[i]:1.;
+            if(q->global[i]!=g || s->owner[g]!=d ||
+               a<0 || a>=m || b<0 || b>=m ||
+               !isfinite(ds) || ds==0. || !isfinite(rs) || rs==0. ||
+               !isfinite(cs) || cs==0.) goto done;
+            if(seen[offset+a]&1 || seen[offset+b]&2) goto done;
+            seen[offset+a]|=1; seen[offset+b]|=2;
+            p.perm[g]=(int)(offset+a); p.colperm[g]=(int)(offset+b);
+            p.diag[g]=ds; p.row_scale[g]=rs; p.col_scale[g]=cs;
+        }
+        for(k=0;k<2;k++) {
+            LIS_MATRIX_ILU t=k?pc->U:pc->L;
+            if(t->n!=m || !t->nnz || !t->index || !t->value) goto done;
+            for(i=0;i<m;i++) {
+                LIS_INT count=t->nnz[i];
+                if(count<0 || count>m || count>INT_MAX-p.nnz[k] ||
+                   (count && (!t->index[i] || !t->value[i]))) goto done;
+                for(j=0;j<count;j++) {
+                    LIS_INT col=t->index[i][j];
+                    if(col<0 || col>=m || (k?col<=i:col>=i) ||
+                       !isfinite((double)t->value[i][j])) goto done;
+                }
+                p.nnz[k]+=(int)count;
+                p.ptr[k][offset+i+1]=p.nnz[k];
+            }
+        }
+        offset+=m;
+    }
+    if(offset!=s->n) goto done;
+    for(k=0;k<2;k++) {
+        size_t nz=(size_t)p.nnz[k];
+        if(nz>SIZE_MAX/sizeof(int) || nz>SIZE_MAX/sizeof(double)) goto done;
+        p.index[k]=malloc((nz?nz:1)*sizeof(int));
+        p.value[k]=malloc((nz?nz:1)*sizeof(double));
+        if(!p.index[k] || !p.value[k]) goto done;
+    }
+    for(d=0;d<s->ndomains;d++) {
+        const struct LIS_ILUT_RAS_PART *q=&s->parts[d];
+        for(k=0;k<2;k++) {
+            LIS_MATRIX_ILU t=k?q->pc->U:q->pc->L;
+            for(i=0;i<q->nlocal;i++)
+                for(j=0;j<t->nnz[i];j++) {
+                    int z=p.ptr[k][q->start+i]+(int)j;
+                    p.index[k][z]=(int)(q->start+t->index[i][j]);
+                    p.value[k][z]=(double)t->value[i][j];
+                }
+        }
+    }
+    *out=p; memset(&p,0,sizeof(p)); ok=1;
+done:
+    free(seen); lis_ilut_ras_export_destroy(&p); return ok;
+}
+
+int lis_ilut_ras_export_apply(const LIS_ILUT_RAS_EXPORT *p,
+                             const double *rhs,double *out)
+{
+    int i,j,k,n;
+    double *x,*z;
+    if(!p || !rhs || !out || p->n<1 ||
+       (size_t)p->n>SIZE_MAX/(2*sizeof(double))) return 0;
+    n=p->n; x=malloc((size_t)n*2*sizeof(double));
+    if(!x) return 0;
+    z=x+n;
+    for(i=0;i<n;i++) x[i]=rhs[p->perm[i]]*p->row_scale[i];
+    for(i=0;i<n;i++)
+        for(j=p->ptr[0][i];j<p->ptr[0][i+1];j++)
+            x[i]-=p->value[0][j]*x[p->index[0][j]];
+    for(i=n-1;i>=0;i--) {
+        for(j=p->ptr[1][i];j<p->ptr[1][i+1];j++)
+            x[i]-=p->value[1][j]*x[p->index[1][j]];
+        x[i]*=p->diag[i];
+        k=p->colperm[i]; z[p->perm[k]]=x[i]*p->col_scale[k];
+    }
+    for(i=0;i<n;i++) if(!isfinite(z[i])) { free(x); return 0; }
+    memcpy(out,z,(size_t)n*sizeof(double)); free(x); return 1;
+}
+#endif
 
 #endif /* real-valued ILUT RAS implementation */

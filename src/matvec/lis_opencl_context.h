@@ -2,8 +2,9 @@
  * Private implementation fragment; included only by lis_matvec_opencl.h.
  */
 /* One idle entry for the process. A solver exclusively owns the context
- * while using it; no queue, kernels, factors or mutable device buffers are
- * cached. A try-lock never waits behind a driver call. */
+ * while using it; no queue or kernels are cached. Optional certified
+ * inverse buffers carry exact content keys. A try-lock never waits behind
+ * a driver call. */
 #ifdef LIS_CL_CONTEXT_CACHE
 typedef struct {
     lis_cl_api cl;
@@ -12,6 +13,8 @@ typedef struct {
     cl_program program, optional_program;
     int api_version,c_version;
     lis_opencl_tune_snapshot tune;
+    lis_opencl_recycle_cache recycle;
+    lis_opencl_isai_cache isai,fsai;
 } lis_opencl_idle_context;
 static lis_opencl_idle_context lis_opencl_idle;
 static atomic_flag lis_opencl_idle_lock=ATOMIC_FLAG_INIT;
@@ -23,6 +26,9 @@ static inline void lis_opencl_cache_unlock(void)
 
 static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
 {
+    lis_opencl_recycle_cache_release(&c->cl,&c->recycle);
+    lis_opencl_isai_cache_release(&c->cl,&c->isai);
+    lis_opencl_isai_cache_release(&c->cl,&c->fsai);
     if(c->optional_program) c->cl.clReleaseProgram(c->optional_program);
     if(c->program) c->cl.clReleaseProgram(c->program);
     if(c->context) c->cl.clReleaseContext(c->context);
@@ -60,6 +66,7 @@ static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
     lis_cl_unload(&s->cl);s->cl=c.cl;
     s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
     s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
+    s->recycle=c.recycle;s->isai_cache=c.isai;s->fsai_cache=c.fsai;
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
     return 1;
 }
@@ -74,7 +81,7 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
     int i,slots=save_tune==2?2:3,save=save_tune && s->tune_cached &&
                s->tune_cached_uploads==s->matrix_uploads;
     if(!enabled || !s->profile.accepted || !s->context ||
-       !s->program || !lis_opencl_cache_lock()) return;
+       !s->program) return;
     c.cl=s->cl;c.device=s->device;c.context=s->context;c.program=s->program;
     c.optional_program=s->optional_program;c.api_version=s->api_version;c.c_version=s->c_version;
     /* Exact cache key; cap retained host memory at 128 MiB. No hash collision. */
@@ -82,6 +89,21 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         if(!s->valid[i] || !s->shadow[i] || s->sizes[i]>128u*1024u*1024u-bytes) save=0;
         else bytes+=s->sizes[i];
     }
+    /* One idle payload budget for inverse, basis and tuning keys.
+     * Drop lower-priority snapshots before taking the lock. */
+    {
+        const uint64_t cap=UINT64_C(128)*1024*1024;
+        uint64_t inverse=(uint64_t)s->isai_cache.bytes+s->isai_cache.payload[0]+s->isai_cache.payload[1]+
+            s->fsai_cache.bytes+s->fsai_cache.payload[0]+s->fsai_cache.payload[1];
+        uint64_t basis=(uint64_t)s->recycle.bytes+(uint64_t)s->recycle.n*s->recycle.count*
+            (s->recycle.companion?3u:2u)*sizeof(double);
+        if(inverse>cap)return; /* retain active ownership for destruction */
+        if(basis>cap-inverse) {
+            lis_opencl_recycle_cache_release(&s->cl,&s->recycle);basis=0;
+        }
+        if(save && bytes>cap-inverse-basis)save=0;
+    }
+    if(!lis_opencl_cache_lock())return;
     if(save) {
         c.tune.valid=1;c.tune.key_mode=save_tune;c.tune.fused=s->tune_cached_fused;
         c.tune.subgroup=s->subgroup_policy;c.tune.mode=s->tune_cached_mode;
@@ -90,6 +112,9 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
             c.tune.shadow[i]=s->shadow[i];s->shadow[i]=NULL;
         }
     }
+    c.recycle=s->recycle;memset(&s->recycle,0,sizeof(s->recycle));
+    c.isai=s->isai_cache;memset(&s->isai_cache,0,sizeof(s->isai_cache));
+    c.fsai=s->fsai_cache;memset(&s->fsai_cache,0,sizeof(s->fsai_cache));
     old=lis_opencl_idle;lis_opencl_idle=c;
     memset(&s->cl,0,sizeof(s->cl));s->context=NULL;s->program=s->optional_program=NULL;
     lis_opencl_cache_unlock();
@@ -103,6 +128,7 @@ static inline void lis_opencl_cache_put(lis_opencl_state *s)
     lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),lis_opencl_tune_key_mode(tune));
 }
 #else
+static inline int lis_opencl_cache_enabled(const lis_opencl_state *s) { (void)s;return 0; }
 static inline void lis_opencl_cache_clear(void) {}
 static inline int lis_opencl_cache_take(lis_opencl_state *s) { (void)s;return 0; }
 static inline void lis_opencl_cache_put(lis_opencl_state *s) { (void)s; }
@@ -121,9 +147,8 @@ static inline int lis_opencl_tune_snapshot_match(const lis_opencl_state *s,int f
     return 1;
 }
 
-static void lis_opencl_ilu_cmd_release(lis_opencl_state *s)
+static void lis_opencl_ilu_cmd_release_owned(lis_opencl_state *s,lis_opencl_ilu *p)
 {
-    lis_opencl_ilu *p=&s->ilu;
     if(p->cmd_event) s->cl.clReleaseEvent(p->cmd_event);
     if(p->cmd) p->cmd_api.release(p->cmd);
     if(p->cmd_in) s->cl.clReleaseMemObject(p->cmd_in);
@@ -132,11 +157,17 @@ static void lis_opencl_ilu_cmd_release(lis_opencl_state *s)
     p->cmd_recording=p->cmd_has_sync=0;
 }
 
-static void lis_opencl_ilu_destroy(lis_opencl_state *s)
+static void lis_opencl_ilu_cmd_release(lis_opencl_state *s)
 {
-    lis_opencl_ilu *p=&s->ilu;
+    lis_opencl_ilu_cmd_release_owned(s,&s->ilu);
+}
+
+/* The caller owns p exclusively and has completed its queued operations.
+ * p may be the active factor or an independently owned pilot candidate. */
+static void lis_opencl_ilu_destroy_owned(lis_opencl_state *s,lis_opencl_ilu *p)
+{
     int k;
-    lis_opencl_ilu_cmd_release(s);
+    lis_opencl_ilu_cmd_release_owned(s,p);
     for(k=0;k<2;++k) {
         lis_opencl_tri *t=&p->tri[k];
         if(t->ptr) s->cl.clReleaseMemObject(t->ptr);
@@ -166,9 +197,45 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     for(k=0;k<2;++k){
         for(int j=0;j<3;++j)if(p->isai_csr[k][j])s->cl.clReleaseMemObject(p->isai_csr[k][j]);
         if(p->isai_tmp[k])s->cl.clReleaseMemObject(p->isai_tmp[k]);
+        if(p->isai_scale[k])s->cl.clReleaseMemObject(p->isai_scale[k]);
     }
     if(p->isai_enabled && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI applications=%zu spmv_launches=%zu\n",p->isai_applies,p->isai_launches);
     memset(p,0,sizeof(*p));
+}
+
+static void lis_opencl_ilu_destroy(lis_opencl_state *s)
+{
+    lis_opencl_ilu_destroy_owned(s,&s->ilu);
+}
+
+static inline void lis_opencl_block_ilu0_device_free(lis_opencl_state *s,
+    lis_opencl_block_ilu0_device *d)
+{
+    int k;
+    for(k=0;k<2;++k){
+        free(d->offset[k]);
+        if(d->order[k])s->cl.clReleaseMemObject(d->order[k]);
+    }
+    if(d->p)s->cl.clReleaseMemObject(d->p);
+    if(d->j)s->cl.clReleaseMemObject(d->j);
+    if(d->diag)s->cl.clReleaseMemObject(d->diag);
+    if(d->v)s->cl.clReleaseMemObject(d->v);
+    if(d->inv)s->cl.clReleaseMemObject(d->inv);
+    if(d->kernel)s->cl.clReleaseKernel(d->kernel);
+    memset(d,0,sizeof(*d));
+}
+
+static void lis_opencl_fsai_destroy(lis_opencl_state *s)
+{
+    int i,j;
+    for(i=0;i<2;++i)for(j=0;j<3;++j)if(s->fsai.csr[i][j])
+        s->cl.clReleaseMemObject(s->fsai.csr[i][j]);
+    if(s->fsai.tmp)s->cl.clReleaseMemObject(s->fsai.tmp);
+    if(s->fsai.kernel)s->cl.clReleaseKernel(s->fsai.kernel);
+    if(s->fsai.ready && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native FSAI applications=%zu spmv_launches=%zu\n",
+            s->fsai.applies,s->fsai.launches);
+    memset(&s->fsai,0,sizeof(s->fsai));
 }
 
 /* The command buffer holds references to its recorded kernels and memory.
@@ -234,27 +301,85 @@ static void lis_opencl_sell_invalidate(lis_opencl_state *s)
     s->sell_slots=0;
 }
 
-static void lis_opencl_fsai_destroy(lis_opencl_state *s)
+static inline int lis_opencl_isai_cache_requested(const lis_opencl_state *s)
 {
-    int i,j;
-    for(i=0;i<2;++i)for(j=0;j<3;++j)if(s->fsai.csr[i][j])
-        s->cl.clReleaseMemObject(s->fsai.csr[i][j]);
-    if(s->fsai.tmp)s->cl.clReleaseMemObject(s->fsai.tmp);
-    if(s->fsai.kernel)s->cl.clReleaseKernel(s->fsai.kernel);
-    if(s->fsai.ready && lis_opencl_verbose())
-        fprintf(stderr,"LIS OpenCL: native FSAI applications=%zu spmv_launches=%zu\n",
-            s->fsai.applies,s->fsai.launches);
-    memset(&s->fsai,0,sizeof(s->fsai));
+#ifdef LIS_CL_CONTEXT_CACHE
+    const char *opt=getenv("LIS_OPENCL_ISAI_CACHE");
+    return opt && !strcmp(opt,"1") && lis_opencl_cache_enabled(s);
+#else
+    (void)s;return 0;
+#endif
 }
+
+/* Publish only accepted, synchronized and used inverse buffers. */
+static inline void lis_opencl_isai_cache_publish(lis_opencl_state *s,int finished)
+{
+    lis_opencl_isai_cache *c=&s->isai_cache;
+    lis_opencl_ilu *p=&s->ilu;
+    int k,j;
+    if(!finished || s->disabled || !s->profile.accepted || !p->ready ||
+       !p->isai_enabled || !p->isai_applies || !c->key ||
+       !lis_opencl_isai_cache_requested(s) ||
+       c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
+       p->isai_payload[0]>LIS_OPENCL_ISAI_CACHE_BYTES-c->bytes ||
+       p->isai_payload[1]>LIS_OPENCL_ISAI_CACHE_BYTES-c->bytes-p->isai_payload[0]) {
+        lis_opencl_isai_cache_release(&s->cl,c);return;
+    }
+    for(k=0;k<2;++k) {
+        for(j=0;j<3;++j) {
+            c->csr[k][j]=p->isai_csr[k][j];p->isai_csr[k][j]=NULL;
+        }
+        c->scale[k]=p->isai_scale[k];p->isai_scale[k]=NULL;
+        c->nnz[k]=p->isai_nnz[k];c->payload[k]=p->isai_payload[k];
+    }
+    lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI cache candidate key=%zu payload=%zu\n",
+        c->bytes,c->payload[0]+c->payload[1]);
+}
+
+/* Use the existing immutable inverse snapshot ownership and release
+ * convention. FSAI is mutually exclusive with retained ISAI. */
+static inline int lis_opencl_fsai_cache_requested(const lis_opencl_state *s)
+{
+#ifdef LIS_CL_CONTEXT_CACHE
+    const char *opt=getenv("LIS_OPENCL_FSAI_CACHE");
+    return opt && !strcmp(opt,"1") && lis_opencl_cache_enabled(s);
+#else
+    (void)s;return 0;
+#endif
+}
+static inline void lis_opencl_fsai_cache_publish(lis_opencl_state *s,int finished)
+{
+    lis_opencl_isai_cache *c=&s->fsai_cache;
+    int k,j;
+    if(!finished || s->disabled || !s->profile.accepted || !s->fsai.ready ||
+       s->fsai.single_stage || !s->fsai.applies || !c->key || !lis_opencl_fsai_cache_requested(s) ||
+       c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
+       c->payload[0]>LIS_OPENCL_ISAI_CACHE_BYTES-c->bytes ||
+       c->payload[1]>LIS_OPENCL_ISAI_CACHE_BYTES-c->bytes-c->payload[0]) {
+        lis_opencl_isai_cache_release(&s->cl,c);return;
+    }
+    for(k=0;k<2;++k)for(j=0;j<3;++j) {
+        c->csr[k][j]=s->fsai.csr[k][j];s->fsai.csr[k][j]=NULL;
+    }
+    lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
+
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FSAI cache candidate key=%zu payload=%zu\n",
+        c->bytes,c->payload[0]+c->payload[1]);
+}
+
 
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=1;
     double started=lis_opencl_profile_now(&s->profile);
     if (s->queue) finished=s->cl.clFinish(s->queue)==CL_SUCCESS;
+    lis_opencl_isai_cache_publish(s,finished);
+    lis_opencl_fsai_cache_publish(s,finished);
     lis_opencl_ilu_destroy(s);
-    lis_opencl_amg_destroy(s);
     lis_opencl_fsai_destroy(s);
+    lis_opencl_block_ilu0_device_free(s,&s->block_ilu0);
+    lis_opencl_amg_destroy(s);
     lis_opencl_sell_invalidate(s);
     if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 0; i < 5; ++i)
@@ -287,7 +412,10 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->queue && s->cl.clReleaseCommandQueue(s->queue)!=CL_SUCCESS) finished=0;
-    if(finished) lis_opencl_cache_put(s);
+    if(finished && !s->disabled) lis_opencl_cache_put(s);
+    lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
+    lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
+    lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);
     if (s->optional_program) s->cl.clReleaseProgram(s->optional_program);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->context) s->cl.clReleaseContext(s->context);

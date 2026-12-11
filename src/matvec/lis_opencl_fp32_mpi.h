@@ -250,18 +250,163 @@ done:
     for(i=0;i<NV;++i)if(v[i])s->cl.clReleaseMemObject(v[i]);
     return accepted;
 }
+/* Collective augmented FP32 inner solve. */
+extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
+static int lis_fp32_mpi_recycle_alloc(lis_opencl_state *s,lis_opencl_halo *h,int i,cl_mem *c,cl_mem *z,cl_mem *w)
+{
+    cl_int err;
+    int ok;
+    c[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)h->n*sizeof(float),NULL,&err);
+    ok=err==CL_SUCCESS && c[i];
+    if(ok){z[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)h->np*sizeof(float),NULL,&err);
+        ok=err==CL_SUCCESS && z[i];}
+    if(ok){w[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)h->n*sizeof(float),NULL,&err);
+        ok=err==CL_SUCCESS && w[i];}
+    return lis_opencl_mpi_vote(h->comm,ok);
+}
+
+static int lis_fp32_mpi_recycle_norm(lis_opencl_fp32_state *owner,lis_opencl_halo *h,cl_mem v,double *norm)
+{
+    double local=0;int ok=lis_opencl_fp32_nrm2(owner,h->n,v,&local);
+    return lis_opencl_mpi_norm(h->comm,ok,local,norm);
+}
+
+/* 1=usable, 0=numerical rejection on every rank, -1=runtime error. */
+static int lis_fp32_mpi_recycle_orth(lis_opencl_fp32_state *owner,lis_opencl_halo *h,int i,cl_mem *c,cl_mem *z,cl_mem *w)
+{
+    int n=h->n,j,pass;double initial,norm,a,inv;
+    if(!lis_opencl_mpi_spmv(&owner->inner,h,z[i],c[i]) || !lis_fp32_mpi_recycle_norm(owner,h,c[i],&initial))return -1;
+    if(initial<=0)return 0;
+    for(pass=0;pass<2;++pass)for(j=0;j<i;++j) {
+        if(!lis_opencl_mpi_dot(owner,h->comm,n,c[j],c[i],&a))return -1;
+        if(a!=0 && !lis_opencl_mpi_vote(h->comm,
+           lis_opencl_fp32_axpy(owner,n,-a,c[j],c[i]) &&
+           lis_opencl_fp32_axpy(owner,n,-a,z[j],z[i]) &&
+           lis_opencl_fp32_axpy(owner,n,-a,w[j],w[i])))return -1;
+    }
+    if(!lis_fp32_mpi_recycle_norm(owner,h,c[i],&norm))return -1;
+    if(norm<=0 || norm/initial<=64*FLT_EPSILON)return 0;
+    inv=1.0/norm;if(!isfinite(inv))return 0;
+    if(!lis_opencl_mpi_vote(h->comm,lis_opencl_fp32_scale(owner,n,inv,c[i]) &&
+       lis_opencl_fp32_scale(owner,n,inv,z[i]) && lis_opencl_fp32_scale(owner,n,inv,w[i])) ||
+       !lis_fp32_mpi_recycle_norm(owner,h,z[i],&a) || !lis_fp32_mpi_recycle_norm(owner,h,w[i],&a))return -1;
+    return 1;
+}
+
+static int lis_fp32_mpi_recycle_prepare(lis_opencl_fp32_state *owner,lis_opencl_halo *h,const lis_fp32_recycle *r,
+    cl_mem *c,cl_mem *z,cl_mem *w)
+{
+    lis_opencl_state *s=&owner->inner;
+    int i,j,ok;
+    size_t bytes=(size_t)h->n*sizeof(float);
+    for(i=0;i<r->count;++i) {
+        ok=r->z && r->w && r->z[i] && r->w[i];
+        for(j=0;ok && j<h->n;++j)ok=isfinite(r->z[i][j]) && isfinite(r->w[i][j]);
+        if(!lis_opencl_mpi_vote(h->comm,ok) || !lis_fp32_mpi_recycle_alloc(&owner->inner,h,i,c,z,w))return 0;
+        ok=s->cl.clEnqueueWriteBuffer(s->queue,z[i],CL_TRUE,0,bytes,r->z[i],0,NULL,NULL)==CL_SUCCESS &&
+           s->cl.clEnqueueWriteBuffer(s->queue,w[i],CL_TRUE,0,bytes,r->w[i],0,NULL,NULL)==CL_SUCCESS;
+        if(!lis_opencl_mpi_vote(h->comm,ok) || lis_fp32_mpi_recycle_orth(owner,h,i,c,z,w)!=1)return 0;
+    }
+    return 1;
+}
+
+static int lis_fp32_mpi_recycle_project(lis_opencl_fp32_state *owner,lis_opencl_halo *h,int count,
+    const cl_mem *c,const cl_mem *z,cl_mem x,cl_mem r)
+{
+    int i,pass,n=h->n;double a;
+    for(pass=0;pass<2;++pass)for(i=0;i<count;++i) {
+        if(!lis_opencl_mpi_dot(owner,h->comm,n,c[i],r,&a))return 0;
+        if(a!=0 && !lis_opencl_mpi_vote(h->comm,lis_opencl_fp32_axpy(owner,n,a,z[i],x) &&
+           lis_opencl_fp32_axpy(owner,n,-a,c[i],r)))return 0;
+    }
+    return 1;
+}
+
+static int lis_fp32_mpi_recycle_arnoldi(lis_opencl_fp32_state *owner,lis_opencl_halo *h,int count,
+    const cl_mem *c,cl_mem w,double *b)
+{
+    int i,pass,n=h->n;double a;
+    for(i=0;i<count;++i)b[i]=0;
+    for(pass=0;pass<2;++pass)for(i=0;i<count;++i) {
+        if(!lis_opencl_mpi_dot(owner,h->comm,n,c[i],w,&a))return 0;
+        b[i]+=a;
+        if(!isfinite(b[i]) || (a!=0 && !lis_opencl_mpi_vote(h->comm,
+           lis_opencl_fp32_axpy(owner,n,-a,c[i],w))))return 0;
+    }
+    return 1;
+}
+
+static int lis_fp32_mpi_recycle_pencil(lis_opencl_fp32_state *owner,lis_opencl_halo *h,int fixed,int old,int used,
+    const cl_mem *rc,const cl_mem *rz,const cl_mem *rw,const cl_mem *v,const cl_mem *z,
+    const double *raw,int ld,const double *bc,int bld,double *G,double *F)
+{
+    int p=old+used,q=p+1,i,j;cl_mem row,col;double a;
+    memset(G,0,(size_t)p*q*sizeof(*G));
+    for(i=0;i<old;++i)G[i+i*q]=1;
+    for(j=0;j<used;++j) {
+        for(i=0;i<old;++i)G[i+(old+j)*q]=bc[i+j*bld];
+        for(i=0;i<=j+1;++i)G[old+i+(old+j)*q]=raw[i+j*ld];
+    }
+    for(j=0;j<p;++j) {
+        col=j<old?(fixed?rw[j]:rz[j]):(fixed?v[j-old]:z[j-old]);
+        for(i=0;i<q;++i) {
+            row=i<old?rc[i]:v[i-old];
+            if(!lis_opencl_mpi_dot(owner,h->comm,h->n,row,col,&a))return 0;
+            F[i+j*q]=a;
+        }
+    }
+    return 1;
+}
+
+static int lis_fp32_mpi_recycle_build(lis_opencl_fp32_state *owner,lis_opencl_halo *h,int old,int used,int count,
+    const cl_mem *rz,const cl_mem *rw,const cl_mem *v,const cl_mem *z,const double *coef,
+    cl_mem *nc,cl_mem *nz,cl_mem *nw)
+{
+    int n=h->n,i,j,p=old+used,have,ok,status;double a;cl_mem zz,ww;
+    for(i=0;i<count;++i) {
+        if(!lis_fp32_mpi_recycle_alloc(&owner->inner,h,i,nc,nz,nw))return -1;
+        have=0;
+        for(j=0;j<p;++j) {
+            a=coef[j+i*p];if(!isfinite(a))return 0;if(a==0)continue;
+            zz=j<old?rz[j]:z[j-old];ww=j<old?rw[j]:v[j-old];
+            if(!have) {
+                ok=lis_opencl_fp32_copy(owner,n,zz,nz[i]) && lis_opencl_fp32_scale(owner,n,a,nz[i]) &&
+                   lis_opencl_fp32_copy(owner,n,ww,nw[i]) && lis_opencl_fp32_scale(owner,n,a,nw[i]);
+                have=1;
+            }else ok=lis_opencl_fp32_axpy(owner,n,a,zz,nz[i]) && lis_opencl_fp32_axpy(owner,n,a,ww,nw[i]);
+            if(!lis_opencl_mpi_vote(h->comm,ok))return -1;
+        }
+        if(!have)return 0;
+        status=lis_fp32_mpi_recycle_orth(owner,h,i,nc,nz,nw);
+        if(status!=1)return status;
+    }
+    return 1;
+}
+
 static int lis_fp32_mpi_inner_gmres(lis_opencl_fp32_state *owner,lis_opencl_halo *h,
-    const float *rhs,float *out,cl_mem d,double bnrm,double tol,int maxiter,int m,int *iterations)
+    const float *rhs,float *out,cl_mem d,double bnrm,double tol,int maxiter,int m,int *iterations,
+    int restart,int gn,lis_fp32_recycle *recycle)
 {
     enum { LIMIT=128 };
     lis_opencl_state *s=&owner->inner;
-    cl_mem v[LIMIT+1]={0},z[LIMIT]={0},dx=NULL,db=NULL;cl_int err;
+    cl_mem v[LIMIT+1]={0},z[LIMIT]={0},dx=NULL,db=NULL;
+    cl_mem rc[LIMIT]={0},rz[LIMIT]={0},rw[LIMIT]={0},nc[LIMIT]={0},nz[LIMIT]={0},nw[LIMIT]={0};
     double *hh=NULL,*g=NULL,*cs=NULL,*sn=NULL,norm=0,local=0,t,aa,ff,rot;
+    double *raw=NULL,*bc=NULL,*G=NULL,*F=NULL,*coef=NULL;
+    int old=recycle?recycle->count:0,target=recycle?recycle->target:0,capacity=m;
+    int p,wanted,selected,built,ready,pass,rank=0,updates=0,rejects=0;
     int n=h->n,np=h->np,i,j,k,iter=0,used,ok=1,accepted=0;
     size_t bytes=(size_t)n*sizeof(float),ld=(size_t)m+1;
-    if(m<1 || m>LIMIT)return 0;
+    if(!lis_opencl_mpi_vote(h->comm,m>=1 && m<=LIMIT &&
+       (!recycle || (target>0 && target<restart && target<gn && old>=0 && old<=target))))return 0;
+    if(MPI_Comm_rank(h->comm,&rank)!=MPI_SUCCESS)return 0;
     hh=malloc(ld*(size_t)m*sizeof(double));g=malloc(ld*sizeof(double));cs=malloc((size_t)m*sizeof(double));sn=malloc((size_t)m*sizeof(double));
-    ok=hh && g && cs && sn;
+    if(recycle) {
+        raw=calloc(ld*capacity,sizeof(*raw));bc=malloc((size_t)target*capacity*sizeof(*bc));
+        G=malloc((size_t)(LIMIT+1)*LIMIT*sizeof(*G));F=malloc((size_t)(LIMIT+1)*LIMIT*sizeof(*F));
+        coef=malloc((size_t)LIMIT*target*sizeof(*coef));
+    }
+    ok=hh && g && cs && sn && (!recycle || (raw && bc && G && F && coef));
     if(ok){dx=lis_fp32_buffer(s,(size_t)np*sizeof(float),NULL);db=lis_fp32_buffer(s,bytes,rhs);ok=dx && db;}
     for(i=0;ok && i<=m;++i){
         v[i]=lis_fp32_buffer(s,bytes,NULL);ok=v[i]!=NULL;
@@ -271,13 +416,16 @@ static int lis_fp32_mpi_inner_gmres(lis_opencl_fp32_state *owner,lis_opencl_halo
     if(ok)ok=s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,bytes,out,0,NULL,NULL)==CL_SUCCESS &&
              s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,rhs,0,NULL,NULL)==CL_SUCCESS;
     if(!lis_opencl_mpi_vote(h->comm,ok))goto done;
+    if(old && !lis_fp32_mpi_recycle_prepare(owner,h,recycle,rc,rz,rw))goto done;
     while(iter<maxiter) {
+        if(old && !lis_fp32_mpi_recycle_project(owner,h,old,rc,rz,dx,v[0]))goto done;
         ok=lis_opencl_fp32_nrm2(owner,n,v[0],&local);
         if(!lis_opencl_mpi_norm(h->comm,ok,local,&norm) || !isfinite(norm*bnrm)) goto done;
         if(norm*bnrm<=tol) goto certify;
         if(!lis_opencl_mpi_vote(h->comm,norm>0 && isfinite(1.0/norm) &&
             lis_opencl_fp32_scale(owner,n,1.0/norm,v[0]))) goto done;
-        memset(g,0,ld*sizeof(*g));g[0]=norm;used=0;
+        memset(g,0,ld*sizeof(*g));g[0]=norm;used=0;ready=0;
+        m=capacity;if(recycle){if(m>restart-old)m=restart-old;if(m>gn-old)m=gn-old;}
         for(j=0;j<m && iter<maxiter;++j) {
             double *col=hh+(size_t)j*ld;
             ok=lis_opencl_fp32_apply_diag(owner,n,d,v[j],z[j]);
@@ -289,14 +437,21 @@ static int lis_fp32_mpi_inner_gmres(lis_opencl_fp32_state *owner,lis_opencl_halo
 #endif
             if(!lis_opencl_mpi_vote(h->comm,ok) ||
                !lis_opencl_mpi_spmv(s,h,z[j],v[j+1])) goto done;
-            for(k=0;k<=j;++k) {
+            if(old && !lis_fp32_mpi_recycle_arnoldi(owner,h,old,rc,v[j+1],bc+(size_t)j*target))goto done;
+            for(k=0;k<=j;++k)col[k]=0;
+            for(pass=0;pass<(recycle?2:1);++pass)for(k=0;k<=j;++k) {
                 if(!lis_opencl_mpi_dot(owner,h->comm,n,v[k],v[j+1],&t) ||
-                   !lis_opencl_mpi_vote(h->comm,lis_opencl_fp32_axpy(owner,n,-t,v[k],v[j+1]))) goto done;
-                col[k]=t;
+                   !lis_opencl_mpi_vote(h->comm,lis_opencl_fp32_axpy(owner,n,-t,v[k],v[j+1])))goto done;
+                col[k]+=t;
             }
             ok=lis_opencl_fp32_nrm2(owner,n,v[j+1],&local);
             if(!lis_opencl_mpi_norm(h->comm,ok,local,&norm)) goto done;
             col[j+1]=norm;
+            if(recycle) {
+                double cn=0;for(k=0;k<=j+1;++k)cn=hypot(cn,col[k]);
+                memcpy(raw+(size_t)j*ld,col,(size_t)(j+2)*sizeof(*col));
+                ready=isfinite(cn) && cn>0 && norm/cn>64*FLT_EPSILON;
+            }
             if(norm>0 && !lis_opencl_mpi_vote(h->comm,isfinite(1.0/norm) &&
                 lis_opencl_fp32_scale(owner,n,1.0/norm,v[j+1]))) goto done;
             for(k=0;k<j;++k) {
@@ -324,8 +479,28 @@ static int lis_fp32_mpi_inner_gmres(lis_opencl_fp32_state *owner,lis_opencl_halo
             if(!isfinite(g[i])) { ok=0;break; }
         }
         for(i=0;ok && i<used;++i) ok=lis_opencl_fp32_axpy(owner,n,g[i],z[i],dx);
-        if(!lis_opencl_mpi_vote(h->comm,ok) ||
-           !lis_opencl_mpi_spmv(s,h,dx,v[0])) goto done;
+        for(i=0;ok && i<old;++i) {
+            double gamma=0;for(j=0;j<used;++j)gamma+=bc[i+(size_t)j*target]*g[j];
+            ok=isfinite(gamma) && lis_opencl_fp32_axpy(owner,n,-gamma,rz[i],dx);
+        }
+        if(!lis_opencl_mpi_vote(h->comm,ok))goto done;
+        p=old+used;
+        if(recycle && ready && p<gn) {
+            wanted=target<p?target:p;
+            if(!lis_fp32_mpi_recycle_pencil(owner,h,recycle->fixed,old,used,rc,rz,rw,v,z,raw,(int)ld,bc,target,G,F))goto done;
+            selected=rank==0?recycle->select(p,p+1,G,F,wanted,coef):0;
+            if(MPI_Bcast(&selected,1,MPI_INT,0,h->comm)!=MPI_SUCCESS || selected<0 || selected>wanted)goto done;
+            if(selected>0 && (recycle->fixed || !old || selected==wanted)) {
+                if(MPI_Bcast(coef,p*selected,MPI_DOUBLE,0,h->comm)!=MPI_SUCCESS)goto done;
+                built=lis_fp32_mpi_recycle_build(owner,h,old,used,selected,rz,rw,v,z,coef,nc,nz,nw);
+                if(built<0)goto done;
+                if(built) {
+                    lis_fp32_recycle_release(s,old,rc,rz,rw);old=selected;++updates;
+                    for(i=0;i<old;++i){rc[i]=nc[i];rz[i]=nz[i];rw[i]=nw[i];nc[i]=nz[i]=nw[i]=NULL;}
+                }else{++rejects;lis_fp32_recycle_release(s,selected,nc,nz,nw);}
+            }else ++rejects;
+        }
+        if(!lis_opencl_mpi_spmv(s,h,dx,v[0]))goto done;
         ok=lis_fp32_mpi_xpay(owner,n,-1,db,v[0]) &&
            lis_opencl_fp32_nrm2(owner,n,v[0],&local);
         if(!lis_opencl_mpi_norm(h->comm,ok,local,&norm) || !isfinite(norm*bnrm)) goto done;
@@ -336,6 +511,16 @@ certify:
     ok=s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,out,0,NULL,NULL)==CL_SUCCESS;
     for(i=0;ok && i<n;++i) ok=isfinite(out[i]);
     if(!lis_opencl_mpi_vote(h->comm,ok)) goto done;
+    if(recycle) {
+        for(i=0,ok=1;ok && i<old;++i) {
+            ok=recycle->z[i] && recycle->w[i] &&
+               s->cl.clEnqueueReadBuffer(s->queue,rz[i],CL_TRUE,0,bytes,recycle->z[i],0,NULL,NULL)==CL_SUCCESS &&
+               s->cl.clEnqueueReadBuffer(s->queue,rw[i],CL_TRUE,0,bytes,recycle->w[i],0,NULL,NULL)==CL_SUCCESS;
+            for(j=0;ok && j<n;++j)ok=isfinite(recycle->z[i][j]) && isfinite(recycle->w[i][j]);
+        }
+        if(!lis_opencl_mpi_vote(h->comm,ok))goto done;
+        recycle->count=old;recycle->updates+=updates;recycle->rejects+=rejects;
+    }
     *iterations=iter;accepted=1;
 
 done:
@@ -344,6 +529,8 @@ done:
     if(dx)s->cl.clReleaseMemObject(dx);if(db)s->cl.clReleaseMemObject(db);
     for(i=0;i<=LIMIT;++i)if(v[i])s->cl.clReleaseMemObject(v[i]);
     for(i=0;i<LIMIT;++i)if(z[i])s->cl.clReleaseMemObject(z[i]);
+    lis_fp32_recycle_release(s,LIMIT,rc,rz,rw);lis_fp32_recycle_release(s,LIMIT,nc,nz,nw);
+    free(raw);free(bc);free(G);free(F);free(coef);
     free(hh);free(g);free(cs);free(sn);return accepted;
 }
 
@@ -365,13 +552,78 @@ static int lis_fp32_mpi_residual(lis_opencl_halo *h,LIS_MATRIX A,const double *b
     local=lis_fp32_norm_value(&acc);
     return lis_opencl_mpi_norm(h->comm,ok,local,norm);
 }
-static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const double *diagonal,
-    int budget,int *iterations,double *residual)
+/* Detached host FP64 basis rebuild: global C=A*Z, two-pass global
+ * MGS and an independent second operator application. For fixed
+ * GCRO-DR remap U with original FP64 Jacobi before normalization. */
+static int lis_fp32_mpi_host_basis(lis_opencl_halo *h,LIS_MATRIX A,const double *diagonal,
+    const lis_fp32_recycle *r,double *w,double *z,double *c,
+    double *ghost,double *zeros,double *work,double *send,double *recv)
+{
+    int n=h->n,i,j,l,pass,ok;
+    double initial,norm,local,dot,a,inv,err;
+    size_t off,lo;
+    for(i=0;i<r->count;++i) {
+        off=(size_t)i*n;ok=1;
+        for(j=0;j<n;++j) {
+            w[off+j]=r->w[i][j];
+            z[off+j]=r->fixed?(diagonal?diagonal[j]*w[off+j]:w[off+j]):(double)r->z[i][j];
+            if(!isfinite(w[off+j]) || !isfinite(z[off+j]))ok=0;
+        }
+        if(!lis_opencl_mpi_vote(h->comm,ok))return 0;
+        memcpy(ghost,z+off,(size_t)n*sizeof(double));
+        if(!lis_fp32_mpi_residual(h,A,zeros,ghost,c+off,send,recv,&initial) || initial<=0)return 0;
+        for(j=0;j<n;++j)c[off+j]=-c[off+j];
+        for(pass=0;pass<2;++pass)for(l=0;l<i;++l) {
+            lo=(size_t)l*n;local=0;
+            for(j=0;j<n;++j)local+=c[off+j]*c[lo+j];
+            if(!lis_opencl_mpi_vote(h->comm,isfinite(local)) ||
+               MPI_Allreduce(&local,&dot,1,MPI_DOUBLE,MPI_SUM,h->comm)!=MPI_SUCCESS || !isfinite(dot))return 0;
+            for(j=0;j<n;++j){c[off+j]-=dot*c[lo+j];z[off+j]-=dot*z[lo+j];w[off+j]-=dot*w[lo+j];}
+        }
+        local=0;for(j=0;j<n;++j)local=hypot(local,c[off+j]);
+        if(!lis_opencl_mpi_norm(h->comm,1,local,&norm) || norm<=0 || norm/initial<=64*DBL_EPSILON)return 0;
+        inv=1.0/norm;if(!isfinite(inv))return 0;
+        for(j=0;j<n;++j){w[off+j]*=inv;z[off+j]*=inv;c[off+j]*=inv;}
+    }
+    for(i=0;i<r->count;++i) {
+        off=(size_t)i*n;ok=1;
+        for(j=0;j<n;++j) {
+            if(!isfinite(w[off+j]) || !isfinite(z[off+j]) || !isfinite(c[off+j]))ok=0;
+            if(r->fixed) {
+                a=diagonal?diagonal[j]*w[off+j]:w[off+j];
+                if(!isfinite(a) || fabs(a-z[off+j])>1e-8*fmax(1.0,fabs(z[off+j])))ok=0;
+            }
+        }
+        if(!lis_opencl_mpi_vote(h->comm,ok))return 0;
+        memcpy(ghost,z+off,(size_t)n*sizeof(double));
+        if(!lis_fp32_mpi_residual(h,A,zeros,ghost,work,send,recv,&norm))return 0;
+        local=0;for(j=0;j<n;++j)local=hypot(local,-work[j]-c[off+j]);
+        if(!lis_opencl_mpi_norm(h->comm,1,local,&err) || err>1e-8*fmax(1.0,norm))return 0;
+        for(l=0;l<=i;++l) {
+            local=0;for(j=0;j<n;++j)local+=c[off+j]*c[(size_t)l*n+j];
+            if(!lis_opencl_mpi_vote(h->comm,isfinite(local)) ||
+               MPI_Allreduce(&local,&dot,1,MPI_DOUBLE,MPI_SUM,h->comm)!=MPI_SUCCESS ||
+               !isfinite(dot) || fabs(dot-(l==i?1.0:0.0))>1e-8)return 0;
+        }
+    }
+    return 1;
+}
+
+typedef struct {
+    int target,old,fixed;
+    const double *const *seed,*const *seedw;
+    double **w,**z,**c;
+    int *count,*updates,*rejects;
+} lis_fp32_mpi_export;
+
+static int lis_opencl_fp32_mpi_trial_ex(LIS_SOLVER solver,int method,int mode,const double *diagonal,
+    int budget,int *iterations,double *residual,lis_fp32_mpi_export *snapshot)
 {
     LIS_MATRIX A=solver->A;lis_opencl_fp32_state owner={0};lis_opencl_state *s=&owner.inner;
     lis_opencl_halo h={0};cl_mem d=NULL;
-    float *af=NULL,*rhs=NULL,*dx=NULL;
-    double *candidate=NULL,*r=NULL,*send=NULL,*recv=NULL;
+    float *af=NULL,*rhs=NULL,*dx=NULL,*basis=NULL;
+    double *candidate=NULL,*r=NULL,*send=NULL,*recv=NULL,*hostbasis=NULL,*ghost=NULL,*zeros=NULL,*work=NULL;
+    lis_fp32_recycle recycle={0};size_t slots=0;
     double norm,old,scale,local,inner_norm,relative,bnrm=solver->bnrm,tol=solver->tol,root[2]={bnrm,tol};
     int n=A->n,np=A->np,nnz=A->nnz,i,j,step,used=0,iter,ok=1,accepted=0;
     int restart=solver->options[LIS_OPTIONS_RESTART],rootrestart=restart;
@@ -385,6 +637,15 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
        lis_opencl_size_mul(n,sizeof(float),&fb) && lis_opencl_size_mul(n,sizeof(double),&nb) &&
        lis_opencl_size_mul(np,sizeof(double),&db) && lis_opencl_size_mul(nnz,sizeof(float),&ab) &&
        lis_opencl_size_mul((uintmax_t)n+1,sizeof(int),&pi) && lis_opencl_size_mul(nnz,sizeof(int),&ai);
+    if(ok && snapshot) {
+        ok=snapshot->target>0 && snapshot->target<restart && snapshot->target<A->gn &&
+           snapshot->old>=0 && snapshot->old<=snapshot->target && snapshot->w && snapshot->z && snapshot->c &&
+           snapshot->count && snapshot->updates && snapshot->rejects &&
+           (!snapshot->old || (snapshot->seed && snapshot->seedw)) &&
+           lis_opencl_size_mul((uintmax_t)n,snapshot->target,&slots) && slots<=SIZE_MAX/(3*sizeof(double));
+        for(i=0;ok && i<snapshot->target;++i)ok=snapshot->w[i] && snapshot->z[i] && snapshot->c[i] &&
+            (i>=snapshot->old || (snapshot->seed[i] && snapshot->seedw[i]));
+    }
     if(ok)ok=A->ptr[0]==0 && A->ptr[n]==nnz;
     for(i=0;ok && i<n;++i)ok=A->ptr[i]>=0 && A->ptr[i]<=A->ptr[i+1] && A->ptr[i+1]<=nnz &&
         isfinite(solver->x->value[i]) && isfinite(solver->b->value[i]) &&
@@ -392,7 +653,20 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
     for(j=0;ok && j<nnz;++j)ok=A->index[j]>=0 && A->index[j]<np && isfinite(A->value[j]);
     if(!lis_opencl_mpi_vote(h.comm,ok))goto done;
     af=malloc(ab);rhs=malloc(fb);dx=malloc(fb);candidate=malloc(db);r=malloc(nb);
-    ok=af && rhs && dx && candidate && r && lis_opencl_fp32_convert(A->value,af,nnz) && lis_opencl_fp32_init(&owner);
+    ok=af && rhs && dx && candidate && r;
+    if(ok && snapshot) {
+        basis=malloc(2*slots*sizeof(float));hostbasis=malloc(3*slots*sizeof(double));
+        ghost=malloc(db);zeros=calloc((size_t)n,sizeof(double));work=malloc(nb);
+        ok=basis && hostbasis && ghost && zeros && work;
+        recycle.target=snapshot->target;recycle.count=snapshot->old;recycle.fixed=snapshot->fixed;
+        recycle.select=lis_opencl_harmonic_select;
+        for(i=0;ok && i<recycle.target;++i) {
+            recycle.z[i]=basis+(size_t)i*n;recycle.w[i]=basis+slots+(size_t)i*n;
+            if(i<recycle.count)ok=lis_opencl_fp32_convert(snapshot->seed[i],recycle.z[i],n) &&
+                lis_opencl_fp32_convert(snapshot->seedw[i],recycle.w[i],n);
+        }
+    }
+    if(ok)ok=lis_opencl_fp32_convert(A->value,af,nnz) && lis_opencl_fp32_init(&owner);
     if(ok)ok=lis_opencl_reserve(s,0,pi) && lis_opencl_reserve(s,1,ai) && lis_opencl_reserve(s,2,ab) &&
         lis_opencl_upload_matrix(s,0,A->ptr) && lis_opencl_upload_matrix(s,1,A->index) && lis_opencl_upload_matrix(s,2,af) &&
         lis_opencl_halo_setup(s,&h,A);
@@ -422,9 +696,9 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
         if(!lis_opencl_mpi_norm(h.comm,ok,local,&inner_norm) || inner_norm<=0)goto done;
         if(method>=2) {
             int m=restart;if(m>A->gn)m=A->gn;if(m>budget-used)m=budget-used;
-            ok=lis_fp32_mpi_inner_gmres(&owner,&h,rhs,dx,d,1/inner_norm,lis_fp32_inner_target(mode,tol,relative),budget-used,m,&iter);
+            ok=lis_fp32_mpi_inner_gmres(&owner,&h,rhs,dx,d,1/inner_norm,lis_fp32_inner_target(mode,tol,relative),budget-used,m,&iter,restart,A->gn,snapshot?&recycle:NULL);
         } else ok=lis_fp32_mpi_inner_cg(&owner,&h,method,rhs,dx,d,1/inner_norm,lis_fp32_inner_target(mode,tol,relative),budget-used,&iter);
-        if(!lis_opencl_mpi_vote(h.comm,ok && iter>0 && iter<=budget-used))goto done;
+        if(!lis_opencl_mpi_vote(h.comm,ok && iter>=(snapshot?0:1) && iter<=budget-used))goto done;
         used+=iter;ok=1;
         for(i=0;i<n;++i){candidate[i]+=scale*(double)dx[i];if(!isfinite(candidate[i]))ok=0;}
         if(!lis_opencl_mpi_vote(h.comm,ok) || !lis_fp32_mpi_residual(&h,A,solver->b->value,candidate,r,send,recv,&norm))goto done;
@@ -435,9 +709,19 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
             {const char *fail=getenv("LIS_OPENCL_TEST_MPI_FAIL_FINISH");if(fail && !strcmp(fail,"1"))ok=0;}
 #endif
             if(!lis_opencl_mpi_vote(h.comm,ok))goto done;
+            if(snapshot) {
+                double *hw=hostbasis,*hz=hw+slots,*hc=hz+slots;
+                if(!recycle.fixed && !recycle.count)goto done;
+                if(!lis_fp32_mpi_host_basis(&h,A,diagonal,&recycle,hw,hz,hc,ghost,zeros,work,send,recv))goto done;
+                for(i=0;i<recycle.count;++i) {
+                    memcpy(snapshot->w[i],hw+(size_t)i*n,nb);memcpy(snapshot->z[i],hz+(size_t)i*n,nb);
+                    memcpy(snapshot->c[i],hc+(size_t)i*n,nb);
+                }
+                *snapshot->count=recycle.count;*snapshot->updates=recycle.updates;*snapshot->rejects=recycle.rejects;
+            }
             memcpy(solver->x->value,candidate,nb);*iterations=used;*residual=relative;accepted=1;
             if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d (%s) halo=%zu local_devices=%d\n",
-                method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES",(int)A->my_rank,used,mode==1?"FP32":"mixed",h.exchanges,h.devices?h.multi.count:1);
+                snapshot?(snapshot->fixed?"GCRO-DR":"FGCRO-DR"):(method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES"),(int)A->my_rank,used,mode==1?"FP32":"mixed",h.exchanges,h.devices?h.multi.count:1);
             break;
         }
         if(norm>=0.9*old)goto done;
@@ -446,6 +730,12 @@ done:
     if(s->queue)s->cl.clFinish(s->queue);
     lis_fp32_command_clear(s);
     lis_opencl_halo_destroy(s,&h);if(d)s->cl.clReleaseMemObject(d);lis_opencl_fp32_destroy(&owner);
-    free(af);free(rhs);free(dx);free(candidate);free(r);free(send);free(recv);return accepted;
+    free(af);free(rhs);free(dx);free(candidate);free(r);free(send);free(recv);
+    free(basis);free(hostbasis);free(ghost);free(zeros);free(work);return accepted;
+}
+static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const double *diagonal,
+    int budget,int *iterations,double *residual)
+{
+    return lis_opencl_fp32_mpi_trial_ex(solver,method,mode,diagonal,budget,iterations,residual,NULL);
 }
 #endif

@@ -4,7 +4,7 @@ AM_FFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_LDFLAGS = $(AMDEFS)
 
 EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
-             testmatrixgeneration.c testsplitviewreal64.c testsequence.c
+             testmatrixgeneration.c testsplitviewreal64.c testsequence.c test_opencl_isai_ls.c test_opencl_native_precon.c test_opencl_partition.c test_opencl_recycle_precon.c test_opencl_recycle_composite.c
 
 testdir = ${prefix}/share/examples/lis
 
