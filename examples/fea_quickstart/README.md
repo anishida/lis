@@ -19,6 +19,93 @@ cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o 
 
 See the adjacent reference driver for configuration and sanitizer flags.
 
+## Experimental native FEA selection for nonlinear applications
+
+The opt-in C API `lis_fea_select_profile()` in `lis_solver_options.h`
+centralizes two CPU candidate profiles for applications with validated
+finite-element metadata. It is not a new command-line option and does not
+change any existing solver, preconditioner, quickstart profile, or default.
+It returns a decision and immutable option text, without allocating,
+modifying a solver, changing environment variables, or solving a system.
+
+| Confirmed application problem | Candidate | Fine aggregate factor | V-cycle smoothing |
+| --- | --- | ---: | ---: |
+| Nonlinear structure, no possible contact | FGCRO-DR + MFAMG | 4 | 1 |
+| Nonlinear structure, frictionless potential contact | FGCRO-DR + CA-MFAMG | 3 | 1 |
+
+Both candidates use restart 48, recycle dimension 8, intra-cycle
+recycling, projected-relative residuals, scalar block size 1, and no
+outer scaling. These are experimental starting points, not universally
+optimal parameters. The selection requires a caller-confirmed real FP64
+owned serial CSR operator on CPU (OpenMP is allowed), a symmetric
+positive-semidefinite tangent, at least 48 equations, and a validated
+AMG interpolation basis. CA-MFAMG additionally requires one validated
+partition label per local equation. MPI, complex, long-double and
+64-bit-index builds keep their previous policy. Unknown or unsupported
+analysis/contact/operator classes and explicit application options also
+keep their previous policy.
+
+A host must distinguish **potential contact** from currently active
+constraints. Zero active contact springs in a model with a gap does
+not make it a no-contact analysis. Symmetric storage is not a proof of
+positive semidefiniteness; frictional, large-sliding, indefinite, mixed
+and unclassified systems are not automatically eligible.
+
+Example of selection in a host which has independently established all
+of the following facts (not a recipe for inferring them from a matrix):
+
+```c
+#include "lis_solver_options.h"
+
+LIS_FEA_PROFILE_INPUT input = {0};
+LIS_FEA_PROFILE_DECISION decision;
+LIS_INT err;
+
+/* Populate from verified application metadata. */
+input.requested = LIS_FEA_PROFILE_AUTO_V2;
+input.analysis = LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+input.contact = LIS_FEA_CONTACT_FRICTIONLESS;
+input.n = 30720;
+input.basis_count = 12;
+input.partition_count = input.n;
+input.symmetric_psd = 1;
+input.cpu_serial_fp64_csr = 1;
+/* Set explicit_options=1 if the user supplied its own option profile. */
+err = lis_fea_select_profile(&input, &decision);
+/* Handle err before reading decision. On success, decision.options
+ * is NULL for KEEP; otherwise decision.options is the candidate text. */
+```
+
+The example counts are illustrative, not an operator certificate. At a
+configuration transition, the host may install the candidate using the
+existing transactional option-profile API and bind its actual
+`lis_solver_set_amg_coarse_basis()` vectors,
+`lis_solver_set_mfamg_contact_partition()` labels and applicable
+exact/left/near nullspaces. The returned string is an algorithm
+candidate, **not a complete application option profile**: preserve
+host-owned tolerance, iteration budget, output, initial-guess and
+thread controls. In particular, a full
+`lis_solver_set_option_replace()` resets omitted text options to LIS
+defaults. Do not repeatedly replace the profile at each Newton step
+after restoring typed controls; reuse the current configuration when
+unchanged. Check `lis_solver_check_nullspace_configuration()` and
+the real matrix/basis compatibility before solving.
+
+For an incompatible RHS, the existing explicit projection and
+nullspace-lift APIs retain their original contract. This selector
+neither changes the RHS policy nor computes or applies a lift. A
+projected linear residual is not a certificate of physical equilibrium.
+The host owns the geometry-dependent predictor, acceptance of each
+Newton step, active-set and structural invalidation, resource limits,
+and any fallback policy. No new GPU eligibility or hierarchy refresh
+is implied.
+
+The regression in `testsolveroptionreplace` checks the opt-in policy,
+rejection reasons, invalid input handling, real option parsing and
+preservation of configured exact/left/near/AMG basis and CA partition
+metadata through a profile transition. These tests are not a production
+contact benchmark or qualification of FEA defaults.
+
 ## Profiles
 
 | Name | Algorithm | Assumptions |
