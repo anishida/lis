@@ -138,7 +138,12 @@ map. Rejected trials do not publish reusable SELL mirrors or output.
 `LIS_OPENCL_FP32_SPMV=sell-tune` optionally measures qualified scalar,
 group and SELL candidates in serial single-device solves, and
 `LIS_OPENCL_SELL_TUNE_CACHE=1` retains the qualified selection when the
-context and FP32 CSR caches are enabled. Tuning is not a guarantee of
+context and FP32 CSR caches are enabled. An uninformative scalar baseline
+(e.g. zero output) is retried up to three times per uploaded matrix. The
+16 MiB host scratch limit covers both comparison vectors; above it all
+tuning candidates are skipped and scalar CSR is retained. The MPI build
+and multi-device paths do not use this tuner. Verbose mode reports these
+restrictions. Tuning is not a guarantee of
 end-to-end acceleration. Set environment options before starting a solve;
 do not mutate the process environment concurrently with LIS solves.
 
@@ -149,7 +154,10 @@ reduction when supported; NRM2 stays portable. Unsupported subgroup
 compilers use the ordinary reduction. `tools/build_opencl_spirv.py
 --precision fp32 OUTPUT` produces a trusted offline module; use
 `LIS_OPENCL_FP32_SPIRV=PATH`. Fingerprint, IL support and kernel signatures
-are checked before use. Incompatible modules use the embedded source.
+are checked before use. Incompatible modules use the embedded source. Modules produced before
+FP32 SELL was added must be regenerated to use offline IL, even for CSR:
+the source fingerprint and required kernel signatures have changed.
+Rebuild with the command above; source fallback remains available.
 Optional offline tools are not build dependencies.
 
 ## Optional FP32 command-buffer reductions

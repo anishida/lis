@@ -63,6 +63,8 @@ typedef struct {
     size_t sell_builds,sell_refreshes,sell_calls,sell_fallbacks,sell_cache_hits;
     int sell_cache_pending;
     int sell_tune_done,sell_tune_choice,sell_tune_c,sell_tune_sigma;
+    unsigned int sell_tune_attempts; /* bounded per uploaded matrix */
+    int sell_tune_unavailable_reported;
     size_t sell_tune_runs,sell_tune_candidates,sell_tune_hits;
     int sell_tune_valid,sell_tune_pending,sell_tune_request_c,sell_tune_request_sigma;
     size_t group_width, group_calls, fused_calls, tuning_runs;
@@ -530,6 +532,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
         s->shadow[slot] = host;
         s->valid[slot] = 0;
         s->spmv_choice=0;s->sell_tune_done=s->sell_tune_valid=s->sell_tune_pending=0;
+        s->sell_tune_attempts=0;
     } else if (slot == 4) {
         free(s->result);
         s->result = host;
@@ -552,6 +555,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     s->valid[slot] = 1;
     ++s->matrix_uploads;
     s->spmv_choice=0;s->sell_tune_done=s->sell_tune_valid=s->sell_tune_pending=0;
+    s->sell_tune_attempts=0;
     return 1;
 }
 
@@ -783,6 +787,16 @@ static inline int lis_fp32_sell_probe(lis_opencl_state *s,int n,cl_mem x,cl_mem 
     *score=lis_fp32_sell_median(t[0],t[1],t[2])+prep/64.;
     return isfinite(*score) && *score>0.;
 }
+/* An uninformative scalar baseline (e.g. zero output) may become useful
+ * on a later vector. Retry at most three times for one uploaded matrix. */
+#define LIS_FP32_SELL_TUNE_MAX_ATTEMPTS 3u
+static inline void lis_fp32_sell_tune_no_evidence(lis_opencl_state *s)
+{
+    s->sell_tune_choice=s->sell_tune_valid=s->sell_tune_pending=0;
+    s->sell_tune_done=s->sell_tune_attempts>=LIS_FP32_SELL_TUNE_MAX_ATTEMPTS;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 SELL tune baseline unavailable attempt=%u/%u retry=%d\n",
+        s->sell_tune_attempts,LIS_FP32_SELL_TUNE_MAX_ATTEMPTS,!s->sell_tune_done);
+}
 static inline int lis_fp32_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
 {
     static const int cs[]={16,32,64,32},sigmas[]={64,256,256,1024};
@@ -792,20 +806,25 @@ static inline int lis_fp32_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y
     s->sell_tune_request_c=s->sell_tune_request_sigma=0;
     /* Bound extra host storage to 16 MiB and limit probes to five
      * candidates plus scalar. Invalid explicit settings keep CSR. */
-    if((uint64_t)n*2*sizeof(float)>UINT64_C(16)*1024*1024)return 1;
+    if((uint64_t)n*2*sizeof(float)>UINT64_C(16)*1024*1024){
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 SELL tune skipped: 16 MiB host scratch limit (rows=%d); scalar CSR retained\n",n);
+        return 1;
+    }
     if(explicit_layout){
         if(!lis_fp32_sell_layout(&c,&sigma))return 1;
         s->sell_tune_request_c=c;s->sell_tune_request_sigma=sigma;
     }
     ref=malloc((size_t)n*sizeof(float));got=malloc((size_t)n*sizeof(float));
     if(!ref || !got)goto done;
-    ++s->sell_tune_runs;
+    ++s->sell_tune_runs;++s->sell_tune_attempts;
     r=lis_fp32_sell_probe(s,n,x,y,0,0,0,&baseline,ref,got);
     if(r<0)goto fail;
-    if(!r)goto done;
+    if(!r){lis_fp32_sell_tune_no_evidence(s);goto done;}
     best=baseline;
     r=lis_fp32_sell_probe(s,n,x,y,1,0,0,&score,ref,got);
     if(r<0)goto fail;
+    /* Intentional hysteresis: each new leader must beat the current
+     * leader by 10%; stable candidate order is part of this policy. */
     if(r){++s->sell_tune_candidates;
         if(score<.9*best){best=score;s->sell_tune_choice=1;}}
     for(i=0;i<(explicit_layout?1:4);++i){
@@ -830,6 +849,11 @@ done:
                 s->sell_tune_choice==2?s->sell_tune_sigma:0,s->sell_tune_candidates);
     free(ref);free(got);return 1;
 fail:
+    /* An execution failure is not tuning evidence. Reject this trial and
+     * leave no partially selected layout or reusable decision. */
+    s->sell_tune_choice=s->sell_tune_valid=s->sell_tune_pending=0;
+    s->sell_tune_c=s->sell_tune_sigma=0;
+    lis_fp32_sell_reset(s);
     free(ref);free(got);return 0;
 }
 #endif
@@ -869,6 +893,10 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_m
         return r;
     }
 #endif
+    if(s->fp32 && policy && !strcmp(policy,"sell-tune") && !s->sell_tune_unavailable_reported){
+        s->sell_tune_unavailable_reported=1;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 SELL tune requires serial single-device execution; scalar CSR retained\n");
+    }
     if(s->fp32 && policy && !strcmp(policy,"sell")){
         int result=lis_fp32_sell_spmv(s,n,x,y);
         if(result)return result>0;

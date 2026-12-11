@@ -28,6 +28,9 @@ jobs:
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32
           if readelf -d /tmp/fp32 | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
           LIS_OPENCL_DEVICE=999999 /tmp/fp32 --require-unavailable
+          # The standalone fixture must compile even when serial tuning is excluded.
+          cc -std=c11 -O2 -DUSE_MPI -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-mpi-guard
+          LIS_OPENCL_DEVICE=invalid /tmp/fp32-mpi-guard --require-unavailable
       - name: Native binary32 SpMV and vector kernels on software runtime (CI only)
         run: |
           sudo apt-get update
@@ -46,6 +49,7 @@ jobs:
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell-tune LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device >/tmp/fp32-sell-tune.log 2>&1 || { cat /tmp/fp32-sell-tune.log; exit 1; }
           cat /tmp/fp32-sell-tune.log
           grep -q '^PASS: measured FP32 CSR/SELL tuning' /tmp/fp32-sell-tune.log
+          grep -q '^PASS: FP32 SELL tune retries zero baseline and bounds repeated misses' /tmp/fp32-sell-tune.log
           grep -Eq 'FP32 SELL tune .*choice=[012] .*candidates=[1-9][0-9]*$' /tmp/fp32-sell-tune.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/fp32 --require-device >/tmp/fp32-tune-cache.log 2>&1 || { cat /tmp/fp32-tune-cache.log; exit 1; }
           cat /tmp/fp32-tune-cache.log
@@ -79,6 +83,8 @@ jobs:
           # keep address/UB checks, isolate leak checks from driver code.
           ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=999999 /tmp/fp32-asan --require-unavailable
           ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_FP32_WORK_CACHE=1 LIS_OPENCL_FP32_ILU=coop /tmp/fp32-asan --require-device
+          ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32-asan --require-device
+          ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/fp32-asan --require-device
   fp64-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -154,7 +160,7 @@ jobs:
           cat /tmp/multi-probe.log
           POCL_DEVICES='pthread pthread' LIS_OPENCL_FP32_SPMV=sell LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64 LIS_OPENCL_TEST_DISTRIBUTED_SELL=1 LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1 /tmp/fp32-multi --require-device >/tmp/multi-sell32.log 2>&1 || { cat /tmp/multi-sell32.log; exit 1; }
           cat /tmp/multi-sell32.log
-          grep -E '^PASS: actual two-device FP32 SELL weighted slices|^SKIP: second compatible FP32 device absent for SELL' /tmp/multi-sell32.log
+          grep -q '^PASS: actual two-device FP32 SELL weighted slices' /tmp/multi-sell32.log
           if grep -q 'PASS: actual two-device FP32 CSR partition' /tmp/multi-probe.log; then
             POCL_DEVICES='pthread pthread' LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1 /tmp/fp32-multi --require-device >/tmp/weighted.log 2>&1 || { cat /tmp/weighted.log; exit 1; }
             cat /tmp/weighted.log

@@ -570,6 +570,22 @@ done:
 }
 #endif
 
+#if !defined(USE_MPI)
+static int test_fp32_sell_tune_retry_policy(void)
+{
+    lis_opencl_state s={0};unsigned int i;
+    for(i=1;i<=LIS_FP32_SELL_TUNE_MAX_ATTEMPTS;++i){
+        s.sell_tune_attempts=i;s.sell_tune_choice=2;s.sell_tune_valid=s.sell_tune_pending=1;
+        lis_fp32_sell_tune_no_evidence(&s);
+        if(s.sell_tune_choice || s.sell_tune_valid || s.sell_tune_pending ||
+           s.sell_tune_done!=(i==LIS_FP32_SELL_TUNE_MAX_ATTEMPTS))return 0;
+    }
+    /* The scratch-budget guard must not touch the runtime or allocate. */
+    memset(&s,0,sizeof(s));
+    if(!lis_fp32_sell_tune(&s,2097153,NULL,NULL) || !s.sell_tune_done ||
+       s.sell_tune_valid || s.sell_tune_choice || s.sell_tune_attempts)return 0;
+    return 1;
+}
 static int test_fp32_sell_tune_evidence(void)
 {
     const float scales[]={FLT_TRUE_MIN,1e-30f,1e-12f,1.f,1e11f,1e30f,FLT_MAX};
@@ -633,9 +649,35 @@ static int test_fp32_sell_tune(void)
             ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
             CHECK(isfinite(y[i]) && y[i]==ref);
         }
-        CHECK(f.inner.sell_tune_done && f.inner.sell_tune_runs==1);
-        if(pass==0)CHECK(!f.inner.sell_tune_valid && !f.inner.sell_tune_candidates && !f.inner.sell_tune_choice);
-        else CHECK(f.inner.sell_tune_valid && f.inner.sell_tune_candidates>0);
+        CHECK(f.inner.sell_tune_runs==1);
+        if(pass==0){
+            CHECK(!f.inner.sell_tune_done && !f.inner.sell_tune_valid && !f.inner.sell_tune_candidates && !f.inner.sell_tune_choice);
+            for(i=0;i<N;++i)x[i]=(float)(i%11-5);
+            CHECK(lis_opencl_fp32_spmv_cached(&f,N,nnz,p,j,a,x,y));
+            CHECK(f.inner.sell_tune_done && f.inner.sell_tune_valid && f.inner.sell_tune_runs==2);
+            for(i=0;i<N;++i){
+                ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
+                CHECK(y[i]==ref);
+            }
+            lis_opencl_fp32_destroy(&f);memset(&f,0,sizeof(f));lis_fp32_cache_clear();
+            memset(x,0,sizeof(x));
+            for(k=0;k<5;++k){
+                CHECK(lis_opencl_fp32_spmv_cached(&f,N,nnz,p,j,a,x,y));
+                CHECK(f.inner.sell_tune_runs==(size_t)(k<3?k+1:3));
+                CHECK(!f.inner.sell_tune_valid && !f.inner.sell_tune_choice);
+            }
+            CHECK(f.inner.sell_tune_done);
+            a[0]+=1.f;
+            for(i=0;i<N;++i)x[i]=(float)(i%11-5);
+            CHECK(lis_opencl_fp32_spmv_cached(&f,N,nnz,p,j,a,x,y));
+            CHECK(f.inner.sell_tune_done && f.inner.sell_tune_valid &&
+                  f.inner.sell_tune_attempts==1 && f.inner.sell_tune_runs==4);
+            for(i=0;i<N;++i){
+                ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
+                CHECK(y[i]==ref);
+            }
+            puts("PASS: FP32 SELL tune retries zero baseline and bounds repeated misses");
+        }else CHECK(f.inner.sell_tune_done && f.inner.sell_tune_valid && f.inner.sell_tune_candidates>0);
     }
     puts("PASS: actual FP32 SELL tuning at zero, tiny and large scales");
     puts("PASS: measured FP32 CSR/SELL tuning, exact output, reuse and mutation invalidation");
@@ -650,7 +692,7 @@ static int test_persistent_sell_tuning(void)
     lis_opencl_fp32_state f={0};
     int p[N+1],j[NNZ],i,k,pass,rc=0,choice=-1;
     float a[NNZ],x[N],y[N],ref;
-    const int hits[]={0,1,0,1,0,0,0,1,0,1};
+    const int hits[]={0,1,0,1,0,0,0,1,0,0};
     lis_fp32_cache_clear();
     for(i=0;i<N;++i){
         p[i]=2*i;j[2*i]=i;j[2*i+1]=(i+1)%N;
@@ -671,10 +713,10 @@ static int test_persistent_sell_tuning(void)
             CHECK(y[i]==ref);
         }
         /* pass 8 disables publication, so pass 9 must measure again. */
-        CHECK(f.inner.sell_tune_hits==(size_t)(pass==9?0:hits[pass]));
-        CHECK(f.inner.sell_tune_runs==(size_t)(pass==9?1:!hits[pass]));
+        CHECK(f.inner.sell_tune_hits==(size_t)hits[pass]);
+        CHECK(f.inner.sell_tune_runs==(size_t)!hits[pass]);
         CHECK(f.inner.sell_tune_valid && !f.inner.sell_fallbacks);
-        if(hits[pass] && pass!=9)CHECK(f.inner.sell_tune_choice==choice);
+        if(hits[pass])CHECK(f.inner.sell_tune_choice==choice);
         choice=f.inner.sell_tune_choice;
         f.inner.cache_accepted=pass!=4;
         lis_opencl_fp32_destroy(&f);
@@ -689,6 +731,8 @@ done:
     return !rc;
 }
 #endif
+
+#endif /* !USE_MPI */
 
 /* Shared layout is independently checked even without an OpenCL ICD. */
 static int test_shared_sell_layout_host(void)
@@ -747,8 +791,12 @@ int main(int argc,char **argv)
     CHECK(argc==1 || required || unavailable);
     CHECK(test_shared_sell_layout_host());
     CHECK(test_fp32_read_dependency());
+#if !defined(USE_MPI)
+    CHECK(test_fp32_sell_tune_retry_policy());
+    puts("PASS: FP32 SELL bounded retry policy");
     CHECK(test_fp32_sell_tune_evidence());
     puts("PASS: FP32 SELL tuning scale, cancellation, zero and nonfinite evidence");
+#endif
     CHECK(lis_opencl_fp32_convert(good,out,2) && out[0]==1.25f && out[1]==-2.5f);
     CHECK(!lis_opencl_fp32_convert(bad,out,2) && out[0]==1.25f && out[1]==-2.5f);
     CHECK(!lis_opencl_fp32_convert(tiny,out,2) && out[0]==1.25f && out[1]==-2.5f);
@@ -801,10 +849,12 @@ int main(int argc,char **argv)
         CHECK(test_fp32_sell_faults());
     }
 #endif
+#if !defined(USE_MPI)
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"sell-tune"))CHECK(test_fp32_sell_tune());
 #ifdef LIS_FP32_CONTEXT_CACHE
     if(lis_fp32_tune_cache_requested() && lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE"))CHECK(test_persistent_sell_tuning());
 #endif
+#endif /* !USE_MPI */
     CHECK(test_fp32_idle_cache());
     CHECK(test_fp32_certified());
     CHECK(test_fp32_preconditioners());
