@@ -1,5 +1,6 @@
 #include "lis.h"
 #include "lis_solver_options.h"
+#include "lis_solver_capabilities.h"
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -524,6 +525,193 @@ done:
     return failed;
 }
 
+/* The selector is opt-in and does not infer a physical contact model. */
+static int check_fea_profile_selection(void)
+{
+    LIS_FEA_PROFILE_INPUT in={0};
+    LIS_FEA_PROFILE_DECISION out;
+    LIS_SOLVER solver=NULL;
+    LIS_VECTOR q[2]={NULL,NULL};
+    int failed=1;
+
+#define FEA_CHECK(expr) do { if(!(expr)) { \
+    fprintf(stderr,"FEA profile selection failure at line %d: %s\n", \
+            __LINE__,#expr); goto done; } } while(0)
+    in.struct_size=sizeof(in);
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS);
+    FEA_CHECK(out.profile==LIS_FEA_PROFILE_KEEP && out.options==NULL &&
+              strcmp(out.reason,LIS_FEA_REASON_OFF)==0);
+    in.requested=LIS_FEA_PROFILE_AUTO_V2;
+    in.explicit_options=1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_EXPLICIT_OPTIONS)==0);
+    in.explicit_options=0;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_ANALYSIS)==0);
+    in.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_CONTACT_CLASS)==0);
+    in.contact=LIS_FEA_CONTACT_OTHER;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_CONTACT_CLASS)==0);
+    in.contact=LIS_FEA_CONTACT_NONE;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_OPERATOR_CLASS)==0);
+    in.symmetric_psd=1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+              out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_BACKEND_OR_LAYOUT)==0);
+    in.cpu_serial_fp64_csr=1;
+    in.n=128;
+    in.basis_count=2;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS);
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || \
+    defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+    FEA_CHECK(out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_BUILD)==0);
+#else
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)
+    {
+        FEA_CHECK(out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_BUILD)==0);
+    }
+    else
+    {
+        LIS_INT method,precon,changed,issues,equal,policy,j,k,labels[128];
+        LIS_INT recycle_k,update;
+        LIS_REAL keep,reject;
+        FEA_CHECK(out.profile==LIS_FEA_PROFILE_MFAMG && out.options!=NULL);
+        FEA_CHECK(lis_solver_create(&solver)==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_option_replace(out.options,solver)==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_get_solver(solver,&method)==LIS_SUCCESS &&
+                  method==LIS_SOLVER_FGCRODR);
+        FEA_CHECK(lis_solver_get_precon(solver,&precon)==LIS_SUCCESS &&
+                  precon==LIS_PRECON_TYPE_MFAMG);
+        FEA_CHECK(solver->options[LIS_OPTIONS_RESTART]==48 &&
+                  solver->mfamg_fine_agg_factor==4 &&
+                  solver->mfamg_block_size==1 &&
+                  solver->mfamg_vcycle_smooth_steps==1 &&
+                  solver->mfamg_contact_aware==0);
+        FEA_CHECK(lis_solver_set_option_replace_if_changed(
+                  out.options,solver,&changed)==LIS_SUCCESS &&
+                  changed==LIS_FALSE);
+        FEA_CHECK(lis_solver_get_fgcrodr_recycle_config(
+                  solver,&recycle_k,&keep,&reject,&update)==LIS_SUCCESS &&
+                  recycle_k==8);
+        /* Configuration markers with two disjoint supports. These are not
+         * a numerical solve or a certificate for any physical tangent. */
+        for(k=0;k<2;k++)
+        {
+            FEA_CHECK(lis_vector_create(LIS_COMM_WORLD,&q[k])==LIS_SUCCESS);
+            FEA_CHECK(lis_vector_set_size(q[k],0,128)==LIS_SUCCESS);
+            for(j=0;j<128;j++)
+                q[k]->value[j]=(LIS_SCALAR)(j/64==k ? 1.0 : 0.0);
+        }
+        FEA_CHECK(lis_solver_set_nullspace(solver,1,&q[1])==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_left_nullspace(solver,1,&q[1])==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_near_nullspace(solver,1,q)==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_amg_coarse_basis(solver,2,q)==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_rhs_compatibility_policy(
+                  solver,LIS_RHS_POLICY_PROJECT)==LIS_SUCCESS);
+        in.contact=LIS_FEA_CONTACT_FRICTIONLESS;
+        /* Potential contact without active springs still needs partitions. */
+        FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_CONTACT_PARTITION)==0);
+        in.partition_count=in.n-1;
+        FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_CONTACT_PARTITION)==0);
+        in.partition_count=in.n;
+        for(j=0;j<128;j++) labels[j]=j/64;
+        FEA_CHECK(lis_solver_set_mfamg_contact_partition(
+                  solver,in.partition_count,labels)==LIS_SUCCESS);
+        FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                  out.profile==LIS_FEA_PROFILE_CA_MFAMG && out.options!=NULL);
+        FEA_CHECK(lis_solver_set_option_replace_if_changed(
+                  out.options,solver,&changed)==LIS_SUCCESS &&
+                  changed==LIS_TRUE &&
+                  solver->mfamg_fine_agg_factor==3 &&
+                  solver->mfamg_contact_aware==1);
+        FEA_CHECK(solver->nullspace_dim==1 &&
+                  solver->left_nullspace_dim==1 &&
+                  solver->near_nullspace_dim==1 &&
+                  solver->amg_coarse_basis_dim==2);
+        FEA_CHECK(lis_solver_compare_mfamg_contact_partition(
+                  solver,in.n,labels,&equal)==LIS_SUCCESS && equal==LIS_TRUE);
+        FEA_CHECK(lis_solver_get_rhs_compatibility_policy(solver,&policy)==
+                  LIS_SUCCESS && policy==LIS_RHS_POLICY_PROJECT);
+        FEA_CHECK(lis_solver_check_nullspace_configuration(solver,&issues)==
+                  LIS_SUCCESS && issues==0);
+        in.contact=LIS_FEA_CONTACT_NONE;
+        in.partition_count=0;
+        in.basis_count=0;
+        FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_AMG_BASIS)==0);
+        in.n=47;
+        FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_DIMENSION)==0);
+    }
+#endif
+    /* Error output is unchanged, and KEEP never supplies solver options. */
+    out.profile=-77;
+    out.reason="sentinel";
+    out.options="sentinel";
+    in.requested=-1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 &&
+              strcmp(out.options,"sentinel")==0);
+    FEA_CHECK(lis_fea_select_profile(NULL,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77);
+    FEA_CHECK(lis_fea_select_profile(&in,NULL)==LIS_ERR_ILL_ARG);
+    in.requested=LIS_FEA_PROFILE_AUTO_V2;
+    in.n=-1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77);
+    in.n=128;
+    in.partition_count=129;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77);
+    /* All fields are validated even when the policy is OFF. */
+    memset(&in,0,sizeof(in));
+    in.struct_size=sizeof(in);
+#define FEA_INVALID(field,value) do { \
+    in.field=(value); \
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG && \
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 && \
+              strcmp(out.options,"sentinel")==0); \
+    in.field=0; } while(0)
+    FEA_INVALID(analysis,-1);
+    FEA_INVALID(analysis,LIS_FEA_ANALYSIS_OTHER+1);
+    FEA_INVALID(contact,-1);
+    FEA_INVALID(contact,LIS_FEA_CONTACT_OTHER+1);
+    FEA_INVALID(explicit_options,2);
+    FEA_INVALID(symmetric_psd,2);
+    FEA_INVALID(cpu_serial_fp64_csr,2);
+    FEA_INVALID(basis_count,-1);
+    FEA_INVALID(partition_count,-1);
+    FEA_INVALID(basis_count,1);
+#undef FEA_INVALID
+    in.struct_size=0;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 &&
+              strcmp(out.options,"sentinel")==0);
+    in.struct_size=sizeof(in)-1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 &&
+              strcmp(out.options,"sentinel")==0);
+    in.struct_size=sizeof(in)+1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77 && strcmp(out.reason,"sentinel")==0 &&
+              strcmp(out.options,"sentinel")==0);
+    in.struct_size=sizeof(in);
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+              out.profile==LIS_FEA_PROFILE_KEEP && out.options==NULL &&
+              strcmp(out.reason,LIS_FEA_REASON_OFF)==0);
+    failed=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(q[0]) lis_vector_destroy(q[0]);
+    if(q[1]) lis_vector_destroy(q[1]);
+#undef FEA_CHECK
+    return failed;
+}
+
 int main(int argc, char **argv)
 {
     if(argc>1 && strcmp(argv[1],"--typed-only")==0)
@@ -931,6 +1119,7 @@ int main(int argc, char **argv)
 
     failed |= check_fgcrodr_profile_settings();
     failed |= check_ilut_ras_profile();
+    failed |= check_fea_profile_selection();
 
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);
