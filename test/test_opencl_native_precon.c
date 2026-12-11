@@ -275,6 +275,12 @@ static int block_jacobi_trial(int bs,int coupled,int extra,int asymmetric,const 
     if(asymmetric==5){ /* nonsymmetric pivoting blocks */
         for(i=0;i<size-1;i+=bs){a[i][i]=.125;a[i+1][i]=2.;a[i][i+1]=1.;}
     }
+    if(asymmetric==7){ /* SPD without strict diagonal dominance. */
+        for(i=0;i<3;++i)for(j=0;j<size;++j)a[i][j]=a[j][i]=0.;
+        a[0][0]=1.;a[1][1]=a[2][2]=2.;
+        a[0][1]=a[1][0]=a[0][2]=a[2][0]=.9;
+        /* Positive Schur complement: 1 - 2*0.9^2/2 = 0.19. */
+    }
     if(asymmetric==6){ /* singular first local block, coupled original system */
         for(j=0;j<bs;++j)a[1][j]=a[0][j];
     }
@@ -321,6 +327,7 @@ static int block_jacobi_sequence(int require)
     rc|=block_jacobi_trial(bs,1,0,0,"fgmres",require);
     rc|=block_jacobi_trial(bs,1,1,0,"fgmres",0);
     rc|=block_jacobi_trial(bs,1,0,1,"fgmres",0);
+    rc|=block_jacobi_trial(bs,0,0,7,"fgmres",0);
     rc|=block_jacobi_trial(bs,1,0,0,"gmres",0);
     if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
     rc|=block_jacobi_trial(bs,1,0,0,"fgmres",0);

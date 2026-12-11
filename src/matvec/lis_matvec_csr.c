@@ -366,25 +366,26 @@ done:
     return ok;
 }
 
-static int lis_opencl_block_spd_eligible(LIS_MATRIX A,const double *d)
+/* Conservative sufficient SPD screen, not a general SPD test. */
+static const char *lis_opencl_block_spd_rejection(LIS_MATRIX A,const double *d)
 {
     int i,j,n=A->n;
-    if(n<=0 || n>8192 || A->nnz<n || A->nnz>262144 || !d ||
-       !A->ptr || !A->index || !A->value || A->ptr[0]!=0 || A->ptr[n]!=A->nnz)return 0;
+    if(n<=0 || n>8192 || A->nnz<n || A->nnz>262144)return "size limit (8192 rows, 262144 nnz)";
+    if(!d || !A->ptr || !A->index || !A->value || A->ptr[0]!=0 || A->ptr[n]!=A->nnz)return "invalid CSR or diagonal";
     for(i=0;i<n;++i){
         double diag=0.,off=0.;
         if(A->ptr[i]<0 || A->ptr[i+1]<=A->ptr[i] || A->ptr[i+1]>A->nnz ||
-           !isfinite(d[i]) || d[i]<=0.)return 0;
+           !isfinite(d[i]) || d[i]<=0.)return "invalid row or inverse diagonal";
         for(j=A->ptr[i];j<A->ptr[i+1];++j){
             int k=A->index[j];double v=A->value[j];
-            if(k<0 || k>=n || (j>A->ptr[i] && k<=A->index[j-1]) || !isfinite(v))return 0;
+            if(k<0 || k>=n || (j>A->ptr[i] && k<=A->index[j-1]) || !isfinite(v))return "noncanonical or nonfinite CSR";
             if(k==i)diag=v;else off+=fabs(v);
         }
-        if(!isfinite(off) || !(diag>off))return 0;
+        if(!isfinite(off) || !(diag>off))return "strict diagonal dominance required";
     }
     for(i=0;i<n;++i)for(j=A->ptr[i];j<A->ptr[i+1];++j)
-        if(A->value[j]!=lis_opencl_fsai_entry(A->ptr,A->index,A->value,A->index[j],i))return 0;
-    return 1;
+        if(A->value[j]!=lis_opencl_fsai_entry(A->ptr,A->index,A->value,A->index[j],i))return "exact symmetry required";
+    return NULL;
 }
 
 /* Called only after the native initial-residual helper succeeded. */
@@ -401,6 +402,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     double resid,profile_started;
+    if(auto_precon && !strcmp(auto_precon,"0"))auto_precon=NULL;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
         !solver->precon ||
@@ -507,22 +509,44 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
         const char *names[]={"LIS_OPENCL_FSAI_CACHE","LIS_OPENCL_FSAI_REFRESH",
             "LIS_OPENCL_FSAI_REFRESH_DRIFT_PCT","LIS_OPENCL_FSAI_REFRESH_MAX_AGE",
-            "LIS_OPENCL_FSAI_BUILD_THREADS","LIS_OPENCL_COMMAND_BUFFER",
-            "LIS_OPENCL_ILU_BATCH_LEVELS","LIS_OPENCL_RECYCLE","LIS_OPENCL_DEVICES"};
+            "LIS_OPENCL_FSAI_BUILD_THREADS","LIS_OPENCL_DEVICES"};
+        const char *switches[]={"LIS_OPENCL_COMMAND_BUFFER","LIS_OPENCL_ILU_BATCH_LEVELS","LIS_OPENCL_RECYCLE"};
         size_t q;
         if(method!=3 || precon!=LIS_PRECON_TYPE_JACOBI || parilut || fsai || tns ||
            A->is_scaled || lis_opencl_current_scope->precision!=0 ||
-           lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) || (isai && strcmp(isai,"0")))return 0;
-        for(q=0;q<sizeof(names)/sizeof(names[0]);++q)if(getenv(names[q]))return 0;
+           lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) || (isai && strcmp(isai,"0"))){
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block preconditioner incompatible solver or policy; using CPU\n");
+            return 0;
+        }
+        for(q=0;q<sizeof(names)/sizeof(names[0]);++q)if(getenv(names[q])){
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block preconditioner incompatible option %s; using CPU\n",names[q]);
+            return 0;
+        }
+        for(q=0;q<sizeof(switches)/sizeof(switches[0]);++q){
+            const char *v=getenv(switches[q]);
+            if(v && strcmp(v,"0")){
+                if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block preconditioner incompatible option %s; using CPU\n",switches[q]);
+                return 0;
+            }
+        }
     }
     if(block_size){
+        const char *reason=NULL;
 #ifdef _OPENMP
-        if(omp_get_max_threads()!=1)return 0;
+        if(omp_get_max_threads()!=1)reason="requires one OpenMP thread";
 #endif
-        if(A->n%block_size || (!block_local && !lis_opencl_block_spd_eligible(A,diagonal)))return 0;
+        if(!reason && A->n%block_size)reason="row count not divisible by block width";
+        if(!reason && !block_local)reason=lis_opencl_block_spd_rejection(A,diagonal);
+        if(reason){
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block preconditioner rejected: %s; using CPU\n",reason);
+            return 0;
+        }
     }
     /* Adaptive selection is outside this explicit-policy change. */
-    if(auto_precon && !block_size)return 0;
+    if(auto_precon && !block_size){
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: unsupported PRECON_AUTO policy; using CPU\n");
+        return 0;
+    }
     if(parilut){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");

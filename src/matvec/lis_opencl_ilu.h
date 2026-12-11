@@ -527,18 +527,18 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
                     }
                 }
             }
-            if(ls && ok)fprintf(stderr,"LIS OpenCL: ISAI LS policy upper=%d mode=%d budget_pct=%d limit=%llu\n",
+            if(ls && ok && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI LS policy upper=%d mode=%d budget_pct=%d limit=%llu\n",
                 upper,ls,ls_pct,(unsigned long long)ls_limit);
-            if(ls && ok)fprintf(stderr,"LIS OpenCL: ISAI fixed-pattern LS upper=%d rows=%d attempts=%d improved=%d budget_skips=%d work=%llu\n",
+            if(ls && ok && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI fixed-pattern LS upper=%d rows=%d attempts=%d improved=%d budget_skips=%d work=%llu\n",
                 upper,n,ls_attempts,ls_improved,ls_budget_skips,(unsigned long long)ls_work);
-            if(quality && ok)fprintf(stderr,"LIS OpenCL: ISAI row quality upper=%d rows=%d cap=%d target=%.17g met=%d above=%d at_cap=%d cap_above=%d rms=%.17g max=%.17g worst_row=%d\n",
+            if(quality && ok && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI row quality upper=%d rows=%d cap=%d target=%.17g met=%d above=%d at_cap=%d cap_above=%d rms=%.17g max=%.17g worst_row=%d\n",
                 upper,n,cap,target,n-above,above,at_cap,cap_above,defect_norm/sqrt((double)n),max_defect,worst);
         }
         free(seen);free(touched);free(res);free(ranked);
     }
 #ifdef _OPENMP
     else {
-        if(quality)fprintf(stderr,"LIS OpenCL: ISAI row quality unavailable for parallel builder; use one build thread\n");
+        if(quality && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI row quality unavailable for parallel builder; use one build thread\n");
         ok=1;
 #pragma omp parallel num_threads(threads) reduction(&:ok)
         {
@@ -1292,6 +1292,8 @@ done:
     return ok;
 }
 
+static inline int lis_opencl_adaptive_isai_drop(lis_opencl_state *s);
+
 /* Standalone setup must never overwrite a ready factor. Only the bounded
  * adaptive pilot and private multi-candidate trial may add a disjoint ISAI
  * candidate to a complete, ordinary FP64 exact triangular schedule. */
@@ -1313,11 +1315,11 @@ static inline int lis_native_isai_prepare_impl(lis_opencl_state *s,int n,
     int drift_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_DRIFT_PCT"),10,0,200);
     int age_limit=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_MAX_AGE"),4,0,1000);
     uint64_t bytes,spent[2]={0,0};cl_int err;
-    int policy[6],refresh_enabled,refreshed=0,automatic=0,age=0;
+    int storage_mode,policy[6],refresh_enabled,refreshed=0,automatic=0,age=0;
     int ls=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS"),0,0,2);
     const char *cache=getenv("LIS_OPENCL_ISAI_CACHE");
     int ls_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS_BUDGET_PCT"),100,1,100);
-    if(ls<0 || ls_pct<0 || (!ls && ls_pct!=100))return 0;
+    if(s->disabled || ls<0 || ls_pct<0 || (!ls && ls_pct!=100))return 0;
     if(auto_refresh && strcmp(auto_refresh,"0") && strcmp(auto_refresh,"1"))return 0;
     automatic=auto_refresh && !strcmp(auto_refresh,"1");
     if(automatic && (drift_pct<0 || age_limit<0))return 0;
@@ -1337,17 +1339,16 @@ static inline int lis_native_isai_prepare_impl(lis_opencl_state *s,int n,
        p->tns_enabled || p->tns_kernel || p->parilut_enabled ||
        storage || lanes!=1 || threads!=1 || ls || refresh_enabled || automatic ||
        (cache && strcmp(cache,"0")) || (device_refresh && strcmp(device_refresh,"0"))))return 0;
-    if(!storage || !strcmp(storage,"fp64"))p->isai_storage=0;
-    else if(!strcmp(storage,"fp32"))p->isai_storage=1;
-    else if(!strcmp(storage,"fp16"))p->isai_storage=2;
-    else if(!strcmp(storage,"bf16"))p->isai_storage=3;
+    if(!storage || !strcmp(storage,"fp64"))storage_mode=0;
+    else if(!strcmp(storage,"fp32"))storage_mode=1;
+    else if(!strcmp(storage,"fp16"))storage_mode=2;
+    else if(!strcmp(storage,"bf16"))storage_mode=3;
     else return 0;
-    if(p->isai_storage==1 && (sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128))return 0;
-    p->isai_lanes=lanes;
+    if(storage_mode==1 && (sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128))return 0;
     if(l<1 || u<1 || pct<0 || n<=0 || n>=INT_MAX/(l>u?l:u))return 0;
     /* LS is still constructed and checked in FP64. Permit only the
      * existing row-scaled FP32 representation as its optional storage. */
-    if(ls && (p->isai_storage>1 || threads!=1 || l>LIS_NATIVE_ISAI_LS_CAP ||
+    if(ls && (storage_mode>1 || threads!=1 || l>LIS_NATIVE_ISAI_LS_CAP ||
        u>LIS_NATIVE_ISAI_LS_CAP || (cache && strcmp(cache,"0")) ||
        refresh_enabled || automatic || (device_refresh && strcmp(device_refresh,"0")))) {
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: fixed-pattern ISAI LS unsupported configuration\n");
@@ -1360,9 +1361,10 @@ static inline int lis_native_isai_prepare_impl(lis_opencl_state *s,int n,
           (uint64_t)n*(6*sizeof(int)+8*sizeof(double)+8*sizeof(int16_t))+
           (uint64_t)n*(threads-1)*(2*sizeof(int)+sizeof(double))+
           (ls==2?(uint64_t)n*sizeof(lis_native_isai_ls_candidate):0)+
-          (ls && p->isai_storage==1?
+          (ls && storage_mode==1?
            (uint64_t)n*((l>u?l:u)*sizeof(float)+sizeof(int16_t)):0);
     if(bytes>LIS_NATIVE_ISAI_BYTES || bytes>SIZE_MAX)return 0;
+    p->isai_storage=storage_mode;p->isai_lanes=lanes;
     if(p->isai_storage || lanes>1){
         p->isai_kernel=lis_opencl_optional_kernel(s,"lis_isai_vector",&err);
         if(err!=CL_SUCCESS || !p->isai_kernel)goto fail;
@@ -1374,7 +1376,11 @@ static inline int lis_native_isai_prepare_impl(lis_opencl_state *s,int n,
     }
     policy[0]=n;policy[1]=l;policy[2]=u;policy[3]=pct;
     policy[4]=p->isai_storage;policy[5]=lanes;
-    if(ls) {
+    if(adaptive) {
+        /* The candidate must not consume or mutate idle cache entries. */
+        if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di,0) ||
+           !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di,0))goto fail;
+    }else if(ls) {
         /* LS coefficients are not equivalent to the cached greedy values.
          * Do not read, populate or retain an old-format cache entry. */
         lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
@@ -1427,8 +1433,11 @@ static inline int lis_native_isai_prepare_impl(lis_opencl_state *s,int n,
     }
     return 1;
 fail:
-    /* Preserve transactional prepare and valid retry. */
-    lis_opencl_ilu_destroy(s);
+    /* Preserve the exact factor on candidate rejection. A failed release
+     * is a runtime failure, not a successful rollback. */
+    if(adaptive){
+        if(!lis_opencl_adaptive_isai_drop(s))s->disabled=1;
+    }else lis_opencl_ilu_destroy(s);
     return 0;
 }
 
@@ -1941,6 +1950,7 @@ static inline int lis_opencl_adaptive_isai_drop(lis_opencl_state *s)
     }
     if(p->isai_kernel && s->cl.clReleaseKernel(p->isai_kernel)!=CL_SUCCESS)ok=0;
     p->isai_kernel=NULL;p->isai_enabled=0;
+    p->isai_storage=p->isai_lanes=0;p->isai_local=0;
     p->isai_applies=p->isai_launches=0;
     return ok;
 }

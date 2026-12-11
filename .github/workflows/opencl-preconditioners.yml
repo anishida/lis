@@ -31,14 +31,16 @@ jobs:
     env:
       OMP_NUM_THREADS: '1'
       OMP_DYNAMIC: 'FALSE'
-      ASAN_OPTIONS: 'detect_leaks=1'
+      ASAN_OPTIONS: "${{ matrix.mode == 'software-opencl' && 'detect_leaks=0' || 'detect_leaks=1' }}"
       UBSAN_OPTIONS: 'halt_on_error=1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Configure and build
         run: |
           set -euo pipefail
-          flags=(-O2)
+          export CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all'
+          export LDFLAGS='-fsanitize=address,undefined'
+          flags=(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -no-pie)
           if [ '${{ matrix.mode }}' = software-opencl ]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
@@ -46,9 +48,6 @@ jobs:
             mode=--enable-opencl
           else
             mode=--disable-opencl
-            export CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all'
-            export LDFLAGS='-fsanitize=address,undefined'
-            flags=(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -no-pie)
           fi
           ./configure "$mode" --enable-option-checking=fatal --enable-omp --disable-shared --enable-static --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
           make -C src -j2
@@ -73,6 +72,8 @@ jobs:
           LIS_OPENCL_FSAI_CAP=3 /tmp/native-precon --fsai --cpu
           LIS_OPENCL_PRECON_AUTO=block3-ilu0 /tmp/native-precon --block-ilu0 --cpu
       - name: Host policy, numerical construction and allocation rollback sanitizers
+        env:
+          ASAN_OPTIONS: 'detect_leaks=1'
         run: |
           set -euo pipefail
           for spec in 'test/test_opencl_csr.c csr' 'test/test_opencl_isai_ls.c ls'; do
@@ -80,9 +81,15 @@ jobs:
             cc -std=c11 -O0 -g -fopenmp -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -no-pie -Isrc/matvec/opencl_headers "$1" -ldl -lm -o "/tmp/$2-san"
           done
           /tmp/csr-san --policy-only
-          /tmp/ls-san > /tmp/ls.log 2>&1 || { cat /tmp/ls.log; exit 1; }
+          LIS_OPENCL_VERBOSE=0 LIS_OPENCL_ISAI_DIAG=1 /tmp/ls-san >/tmp/ls.log 2>/tmp/ls.err || { cat /tmp/ls.log /tmp/ls.err; exit 1; }
+          test ! -s /tmp/ls.err
+          LIS_OPENCL_VERBOSE=1 LIS_OPENCL_ISAI_DIAG=1 /tmp/ls-san >/tmp/ls-verbose.log 2>&1
+          grep -q 'ISAI LS policy' /tmp/ls-verbose.log
+          grep -q 'ISAI fixed-pattern LS' /tmp/ls-verbose.log
+          grep -q 'ISAI row quality' /tmp/ls-verbose.log
           cat /tmp/ls.log
           test "$(grep -c '^ISAI_LS_RETRY mode=.* allocation_failures=9 PASS$' /tmp/ls.log)" = 3
+          grep -q '^PASS: ISAI candidate nine allocation failures preserve exact ILU and permit retry$' /tmp/ls.log
       - name: Require actual device factor construction, application and rollback
         if: matrix.mode == 'software-opencl'
         env:
@@ -91,7 +98,7 @@ jobs:
           LIS_OPENCL_VERBOSE: '1'
         run: |
           set -euo pipefail
-          cc -std=c11 -O2 -fopenmp -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/precon-device
+          cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -no-pie -fopenmp -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/precon-device
           for mode in tns-only fsai-only block-jacobi-only block-lu-only block-ilu0-device parilut-sparse parilu0-only isai-refresh-only isai-retry-only; do
             /tmp/precon-device --"$mode" > "/tmp/$mode.log" 2>&1 || { cat "/tmp/$mode.log"; exit 1; }
             cat "/tmp/$mode.log"
@@ -105,6 +112,7 @@ jobs:
           grep -q '^PARILU0 device partial sweep rejection preserves output PASS$' /tmp/parilu0-only.log
           grep -q '^PASS: device ISAI refresh coefficients and defect rejection$' /tmp/isai-refresh-only.log
           grep -q '^PASS: ISAI allocation rollback and retry$' /tmp/isai-retry-only.log
+          grep -q '^PASS: rejected ISAI candidate preserves actual exact ILU application$' /tmp/isai-retry-only.log
       - name: Require certified explicit resident solves
         if: matrix.mode == 'software-opencl'
         env:
@@ -124,6 +132,8 @@ jobs:
               test "$(grep -c "native ISAI storage=$storage lanes=$lanes " /tmp/precon.log)" = 12
             done
           done
+          LIS_OPENCL_PRECON_AUTO=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 run --isai
+          test "$(grep -c 'native ISAI storage=fp64 lanes=1 ' /tmp/precon.log)" = 12
           for ls in 1 2; do
             LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_LS="$ls" LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=8 run --isai
             grep -q 'ISAI fixed-pattern LS' /tmp/precon.log
@@ -154,13 +164,17 @@ jobs:
           done
           for bs in 3 6; do
             for spec in 'block-jacobi:' 'block-jacobi-local:-local' 'block-lu:-lu' 'block-ilu0:-ilu0'; do
-              LIS_OPENCL_PRECON_AUTO="block$bs${spec#*:}" LIS_OPENCL_CONTEXT_CACHE=1 run --"${spec%:*}"
+              LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_RECYCLE=0 LIS_OPENCL_ILU_BATCH_LEVELS=0 LIS_OPENCL_PRECON_AUTO="block$bs${spec#*:}" LIS_OPENCL_CONTEXT_CACHE=1 run --"${spec%:*}"
               case "${spec%:*}" in
                 block-lu) label='LU';;
                 block-ilu0) label='ILU0';;
                 *) label='Jacobi';;
               esac
               grep -Eq "native block $label certified dof=$bs .*applications=[1-9][0-9]*" /tmp/precon.log
+              if [ "$spec" = 'block-jacobi:' ]; then
+                grep -q 'block preconditioner rejected: strict diagonal dominance required; using CPU' /tmp/precon.log
+                grep -Eq '^BLOCK_JACOBI_SOLVE .*asymmetric=7 .*certification=0 PASS$' /tmp/precon.log
+              fi
             done
           done
       - name: Require exact cache and frozen-pattern refresh witnesses

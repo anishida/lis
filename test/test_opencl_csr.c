@@ -2962,9 +2962,10 @@ static int test_isai_setup_retry(lis_opencl_state *s)
     enum { N=5 };
     int lc[N],uc[N],li0[N][N],ui0[N][N],*li[N],*ui[N],i,j,ok=0,rejected;
     double lv0[N][N],uv0[N][N],*lv[N],*uv[N],d[N];
+    double rhs[N],ref[N],got[N];cl_mem db=NULL,dx=NULL;cl_int err;
     for(i=0;i<N;++i){
         lc[i]=i;uc[i]=N-i-1;li[i]=li0[i];ui[i]=ui0[i];lv[i]=lv0[i];uv[i]=uv0[i];
-        d[i]=.25+.04*i;
+        d[i]=.25+.04*i;rhs[i]=ref[i]=1.+i;
         for(j=0;j<i;++j){li[i][j]=j;lv[i][j]=.05*(j+1);}
         for(j=0;j<uc[i];++j){ui[i][j]=i+j+1;uv[i][j]=.08*(j+1);}
     }
@@ -3001,6 +3002,24 @@ static int test_isai_setup_retry(lis_opencl_state *s)
             puts("PASS: adaptive ISAI excluded by command-buffer policy without changing exact schedule");
             ok=1;goto done;
         }
+        /* Reject a partially allocated candidate, then use the exact
+         * device factor and compare with independent triangular solves. */
+        test_isai_real_create_buffer=s->cl.clCreateBuffer;
+        test_isai_buffer_calls=0;s->cl.clCreateBuffer=test_isai_fail_create_buffer;
+        rejected=!lis_native_isai_prepare_candidate(s,N,lc,li,lv,uc,ui,uv,d);
+        s->cl.clCreateBuffer=test_isai_real_create_buffer;
+        if(!rejected || test_isai_buffer_calls<2 || !s->ilu.ready || s->ilu.isai_enabled ||
+           s->ilu.isai_kernel || s->ilu.tri[0].ptr!=exact_l || s->ilu.tri[1].ptr!=exact_u ||
+           s->ilu.diag!=diag)goto done;
+        for(i=0;i<N;++i)for(j=0;j<lc[i];++j)ref[i]-=lv[i][j]*ref[li[i][j]];
+        for(i=N-1;i>=0;--i){for(j=0;j<uc[i];++j)ref[i]-=uv[i][j]*ref[ui[i][j]];ref[i]*=d[i];}
+        db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(rhs),rhs,&err);
+        if(err!=CL_SUCCESS || !db)goto done;
+        dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(got),NULL,&err);
+        if(err!=CL_SUCCESS || !dx || !lis_opencl_ilu_apply(s,N,db,dx) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,N))goto done;
+        puts("PASS: rejected ISAI candidate preserves actual exact ILU application");
         if(lis_native_isai_prepare(s,N,lc,li,lv,uc,ui,uv,d) ||
            !lis_native_isai_prepare_candidate(s,N,lc,li,lv,uc,ui,uv,d) ||
            lis_native_isai_prepare_candidate(s,N,lc,li,lv,uc,ui,uv,d) ||
@@ -3012,7 +3031,10 @@ static int test_isai_setup_retry(lis_opencl_state *s)
     puts("PASS: explicit adaptive ISAI candidate preserves exact schedule and rejects repeated preparation");
     ok=1;
 done:
-    lis_opencl_ilu_destroy(s);return ok;
+    lis_opencl_ilu_destroy(s);
+    if(db)s->cl.clReleaseMemObject(db);
+    if(dx)s->cl.clReleaseMemObject(dx);
+    return ok;
 }
 
 /* Host-only check of the actual bounded row builder, including full
