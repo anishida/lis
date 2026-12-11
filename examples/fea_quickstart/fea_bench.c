@@ -11,6 +11,7 @@
 #include <string.h>
 #include <inttypes.h>
 #include <errno.h>
+#include <ctype.h>
 #include <limits.h>
 #include <stdlib.h>
 
@@ -101,21 +102,32 @@ done:
 static int read_partition(const char *path,LIS_INT n,LIS_INT **out)
 {
     FILE *f;
-    LIS_INT *labels=NULL,i;
-    int64_t value;
-    char extra[128];
-    int rc=1;
+    LIS_INT *labels=NULL,i,value,digit;
+    int c,rc=1;
     *out=NULL;
     if(!path || n<=0 || (uintmax_t)n>SIZE_MAX/sizeof(*labels))return 1;
     f=fopen(path,"r");
     if(!f)return 1;
     labels=malloc((size_t)n*sizeof(*labels));
     if(!labels)goto done;
+    c=fgetc(f);
     for(i=0;i<n;i++){
-        if(!integer(f,&value)||value<0||value>=n)goto done;
-        labels[i]=(LIS_INT)value;
+        while(c!=EOF && isspace((unsigned char)c))c=fgetc(f);
+        if(c<'0' || c>'9')goto done;
+        value=0;
+        do {
+            digit=(LIS_INT)(c-'0');
+            /* Check before multiplying, including on int64 builds. */
+            if(value>(n-1)/10 ||
+               (value==(n-1)/10 && digit>(n-1)%10))goto done;
+            value=10*value+digit;
+            c=fgetc(f);
+        } while(c>='0' && c<='9');
+        if(c!=EOF && !isspace((unsigned char)c))goto done;
+        labels[i]=value;
     }
-    if(token(f,extra)||ferror(f))goto done;
+    while(c!=EOF && isspace((unsigned char)c))c=fgetc(f);
+    if(c!=EOF || ferror(f))goto done;
     *out=labels;labels=NULL;rc=0;
 done:
     free(labels);fclose(f);return rc;
