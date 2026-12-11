@@ -531,7 +531,7 @@ static int check_fea_profile_selection(void)
     LIS_FEA_PROFILE_INPUT in={0};
     LIS_FEA_PROFILE_DECISION out;
     LIS_SOLVER solver=NULL;
-    LIS_INT method,precon,changed,issues;
+    LIS_VECTOR q[2]={NULL,NULL};
     int failed=1;
 
 #define FEA_CHECK(expr) do { if(!(expr)) { \
@@ -573,6 +573,9 @@ static int check_fea_profile_selection(void)
     }
     else
     {
+        LIS_INT method,precon,changed,issues,equal,policy,j,k,labels[128];
+        LIS_INT recycle_k,update;
+        LIS_REAL keep,reject;
         FEA_CHECK(out.profile==LIS_FEA_PROFILE_MFAMG && out.options!=NULL);
         FEA_CHECK(lis_solver_create(&solver)==LIS_SUCCESS);
         FEA_CHECK(lis_solver_set_option_replace(out.options,solver)==LIS_SUCCESS);
@@ -588,6 +591,24 @@ static int check_fea_profile_selection(void)
         FEA_CHECK(lis_solver_set_option_replace_if_changed(
                   out.options,solver,&changed)==LIS_SUCCESS &&
                   changed==LIS_FALSE);
+        FEA_CHECK(lis_solver_get_fgcrodr_recycle_config(
+                  solver,&recycle_k,&keep,&reject,&update)==LIS_SUCCESS &&
+                  recycle_k==8);
+        /* Configuration markers with two disjoint supports. These are not
+         * a numerical solve or a certificate for any physical tangent. */
+        for(k=0;k<2;k++)
+        {
+            FEA_CHECK(lis_vector_create(LIS_COMM_WORLD,&q[k])==LIS_SUCCESS);
+            FEA_CHECK(lis_vector_set_size(q[k],0,128)==LIS_SUCCESS);
+            for(j=0;j<128;j++)
+                q[k]->value[j]=(LIS_SCALAR)(j/64==k ? 1.0 : 0.0);
+        }
+        FEA_CHECK(lis_solver_set_nullspace(solver,1,&q[1])==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_left_nullspace(solver,1,&q[1])==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_near_nullspace(solver,1,q)==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_amg_coarse_basis(solver,2,q)==LIS_SUCCESS);
+        FEA_CHECK(lis_solver_set_rhs_compatibility_policy(
+                  solver,LIS_RHS_POLICY_PROJECT)==LIS_SUCCESS);
         in.contact=LIS_FEA_CONTACT_FRICTIONLESS;
         /* Potential contact without active springs still needs partitions. */
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
@@ -596,6 +617,9 @@ static int check_fea_profile_selection(void)
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
                   out.options==NULL && strcmp(out.reason,"contact-partition")==0);
         in.partition_count=in.n;
+        for(j=0;j<128;j++) labels[j]=j/64;
+        FEA_CHECK(lis_solver_set_mfamg_contact_partition(
+                  solver,in.partition_count,labels)==LIS_SUCCESS);
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
                   out.profile==LIS_FEA_PROFILE_CA_MFAMG && out.options!=NULL);
         FEA_CHECK(lis_solver_set_option_replace_if_changed(
@@ -603,6 +627,14 @@ static int check_fea_profile_selection(void)
                   changed==LIS_TRUE &&
                   solver->mfamg_fine_agg_factor==3 &&
                   solver->mfamg_contact_aware==1);
+        FEA_CHECK(solver->nullspace_dim==1 &&
+                  solver->left_nullspace_dim==1 &&
+                  solver->near_nullspace_dim==1 &&
+                  solver->amg_coarse_basis_dim==2);
+        FEA_CHECK(lis_solver_compare_mfamg_contact_partition(
+                  solver,in.n,labels,&equal)==LIS_SUCCESS && equal==LIS_TRUE);
+        FEA_CHECK(lis_solver_get_rhs_compatibility_policy(solver,&policy)==
+                  LIS_SUCCESS && policy==LIS_RHS_POLICY_PROJECT);
         FEA_CHECK(lis_solver_check_nullspace_configuration(solver,&issues)==
                   LIS_SUCCESS && issues==0);
         in.contact=LIS_FEA_CONTACT_NONE;
@@ -637,6 +669,8 @@ static int check_fea_profile_selection(void)
     failed=0;
 done:
     if(solver) lis_solver_destroy(solver);
+    if(q[0]) lis_vector_destroy(q[0]);
+    if(q[1]) lis_vector_destroy(q[1]);
 #undef FEA_CHECK
     return failed;
 }
