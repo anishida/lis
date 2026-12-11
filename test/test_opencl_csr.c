@@ -2450,7 +2450,9 @@ static int test_profile_accounting(void)
 }
 
 #ifdef LIS_CL_CONTEXT_CACHE
-static int mock_cache_context_releases,mock_cache_program_releases;
+static int mock_cache_context_releases,mock_cache_program_releases,mock_cache_mem_releases;
+static cl_int CL_API_CALL mock_cache_release_mem(cl_mem m)
+{ if(m) ++mock_cache_mem_releases;return CL_SUCCESS; }
 static cl_int CL_API_CALL mock_cache_release_context(cl_context c)
 { if(c) ++mock_cache_context_releases;return CL_SUCCESS; }
 static cl_int CL_API_CALL mock_cache_release_program(cl_program p)
@@ -2460,11 +2462,12 @@ static int test_context_cache(void)
     lis_opencl_state a={0},b={0},c={0};
     int i,ok=0;
     lis_opencl_cache_clear();
-    mock_cache_context_releases=mock_cache_program_releases=0;
+    mock_cache_context_releases=mock_cache_program_releases=mock_cache_mem_releases=0;
     a.context=(cl_context)(uintptr_t)1;a.program=(cl_program)(uintptr_t)2;
     a.optional_program=(cl_program)(uintptr_t)3;a.device=(cl_device_id)(uintptr_t)4;
     a.api_version=200;a.c_version=200;
     a.cl.clReleaseContext=mock_cache_release_context;a.cl.clReleaseProgram=mock_cache_release_program;
+    a.cl.clReleaseMemObject=mock_cache_release_mem;
     a.tune_cached=1;a.tune_cached_mode=3;a.tune_cached_fused=1;
     for(i=0;i<3;++i) {
         a.shadow[i]=malloc(4);if(!a.shadow[i]) goto done;
@@ -2472,13 +2475,36 @@ static int test_context_cache(void)
     }
     lis_opencl_cache_put_impl(&a,1,1);
     if(!a.context || lis_opencl_idle.context) goto done; /* rejected never stored */
+    /* A rejected trial cannot publish even a pre-existing SELL cache. */
+    a.sell_cache.bytes=64;
+    for(i=0;i<4;++i)a.sell_cache.buffers[i]=(cl_mem)(uintptr_t)(10+i);
+    a.sell_cache.key[0]=malloc(4);
+    if(!a.sell_cache.key[0])goto done;
+    lis_opencl_cache_put_impl(&a,1,1);
+    if(!a.sell_cache.key[0] || lis_opencl_idle.context)goto done;
     a.profile.accepted=1;
+    if(!lis_opencl_cache_lock())goto done;
+    lis_opencl_cache_put_impl(&a,1,1);
+    lis_opencl_cache_unlock();
+    if(!a.context || !a.sell_cache.key[0] || lis_opencl_idle.context || mock_cache_mem_releases)goto done;
     lis_opencl_cache_put_impl(&a,1,1);
     if(a.context || a.program || a.shadow[0] || !lis_opencl_idle.context) goto done;
+    b.device=(cl_device_id)(uintptr_t)5;b.api_version=200;b.c_version=200;
+    if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context ||
+       !lis_opencl_idle.sell.key[0]) goto done; /* foreign device cannot take SELL */
     b.device=a.device;b.api_version=300;b.c_version=200;
     if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context) goto done;
     b.api_version=200;
+    if(!lis_opencl_cache_lock())goto done;
+    i=lis_opencl_cache_take_impl(&b,1);
+    lis_opencl_cache_unlock();
+    if(i || b.context || !lis_opencl_idle.context || mock_cache_mem_releases)goto done;
     if(!lis_opencl_cache_take_impl(&b,1) || !b.context || !b.optional_program || lis_opencl_idle.context) goto done;
+    if(a.sell_cache.key[0] || a.sell_cache.buffers[0] || !b.sell_cache.key[0] ||
+       b.sell_cache.bytes!=64 || mock_cache_mem_releases)goto done;
+    /* Synthetic accounting only: SELL must be dropped, not the existing
+     * exact tuning snapshot, when the combined idle budget is exceeded. */
+    b.sell_cache.bytes=128u*1024u*1024u;
     for(i=0;i<3;++i) {
         b.shadow[i]=malloc(4);if(!b.shadow[i]) goto done;
         memset(b.shadow[i],i,4);b.sizes[i]=4;b.valid[i]=1;
@@ -2496,7 +2522,8 @@ static int test_context_cache(void)
     lis_opencl_cache_put_impl(&b,1,2);
     if(b.shadow[0] || b.shadow[1] || !b.shadow[2] || lis_opencl_idle.tune.shadow[2]) goto done;
     c.device=b.device;c.api_version=b.api_version;c.c_version=b.c_version;
-    if(!lis_opencl_cache_take_impl(&c,1)) goto done;
+    if(!lis_opencl_cache_take_impl(&c,1) || c.sell_cache.bytes || c.sell_cache.key[0] ||
+       mock_cache_mem_releases!=4) goto done;
     for(i=0;i<3;++i) {
         c.shadow[i]=malloc(4);if(!c.shadow[i]) goto done;
         memset(c.shadow[i],i,4);c.sizes[i]=4;c.valid[i]=1;
@@ -2510,10 +2537,25 @@ static int test_context_cache(void)
     if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
     c.sizes[2]=4;c.subgroup_policy=1;
     if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
+    /* Exact SELL choice key is disjoint from legacy tuning modes;
+     * wrong device/runtime or unaccepted attempt cannot publish it. */
+    c.subgroup_policy=0;c.spmv_policy=5;c.sell_tune_done=c.sell_tune_valid=1;
+    c.sell_tune_mode=4;c.sell_tune_c=16;c.sell_tune_sigma=64;
+    c.sell_tune_explicit=1;c.sell_tune_requested_c=16;c.sell_tune_requested_sigma=64;
+    c.sell_tune_uploads=c.matrix_uploads;c.profile.accepted=0;
+    lis_opencl_cache_put_impl(&c,1,3);
+    if(!c.context || lis_opencl_idle.context)goto done;
     c.profile.accepted=1;
-    lis_opencl_cache_put_impl(&c,1,0);
+    lis_opencl_cache_put_impl(&c,1,3);
+    if(c.context || !lis_opencl_idle.tune.valid || lis_opencl_idle.tune.key_mode!=3 ||
+       lis_opencl_idle.tune.mode!=4 || lis_opencl_idle.tune.sell_c!=16 ||
+       lis_opencl_idle.tune.sell_sigma!=64 || !lis_opencl_idle.tune.shadow[2])goto done;
+    b.device=(cl_device_id)(uintptr_t)5;b.api_version=c.api_version;b.c_version=c.c_version;
+    if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context)goto done;
+    b.device=c.device;b.api_version=c.api_version+1;
+    if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context)goto done;
     lis_opencl_cache_clear();
-    if(mock_cache_context_releases!=1 || mock_cache_program_releases!=2) goto done;
+    if(mock_cache_context_releases!=1 || mock_cache_program_releases!=2 || mock_cache_mem_releases!=4) goto done;
     ok=1;
 done:
     /* The mock never manufactures a dynamic-library handle. */
@@ -3083,6 +3125,237 @@ done:
     if(dx)s->cl.clReleaseMemObject(dx);
     return ok;
 }
+/* No runtime required: zero, tiny and large reference results, cancellation,
+ * nonfinite values, and an overflowing difference must fail closed. */
+static int test_sell_tune_evidence(void)
+{
+    const double scales[]={DBL_TRUE_MIN,1e-300,1e-12,1.,1e11,1e300,DBL_MAX};
+    double ref[3],got[3];size_t j;
+    for(j=0;j<sizeof(scales)/sizeof(scales[0]);++j){
+        ref[0]=scales[j];ref[1]=-scales[j];ref[2]=0.;
+        memcpy(got,ref,sizeof(ref));
+        if(lis_opencl_sell_tune_evidence(3,ref,NULL)!=1 ||
+           lis_opencl_sell_tune_evidence(3,ref,got)!=1)return 0;
+        got[0]=0.;
+        if(lis_opencl_sell_tune_evidence(3,ref,got)!=0)return 0;
+        got[0]=-ref[0];
+        if(lis_opencl_sell_tune_evidence(3,ref,got)!=0)return 0;
+    }
+    ref[0]=1e11;ref[1]=-1e11;ref[2]=0.;memcpy(got,ref,sizeof(ref));
+    got[2]=1e-5;
+    if(lis_opencl_sell_tune_evidence(3,ref,got)!=1)return 0;
+    got[2]=1.;
+    if(lis_opencl_sell_tune_evidence(3,ref,got)!=0)return 0;
+    got[2]=NAN;
+    if(lis_opencl_sell_tune_evidence(3,ref,got)!=0)return 0;
+    ref[2]=INFINITY;
+    if(lis_opencl_sell_tune_evidence(3,ref,got)!=-1)return 0;
+    memset(ref,0,sizeof(ref));memset(got,0,sizeof(got));
+    return lis_opencl_sell_tune_evidence(3,ref,NULL)==0 &&
+           lis_opencl_sell_tune_evidence(3,ref,got)==0;
+}
+static int test_sell_tune_retry_policy(void)
+{
+    lis_opencl_state s={0};unsigned int i;
+    for(i=1;i<=LIS_FP64_SELL_TUNE_MAX_ATTEMPTS;++i){
+        s.sell_tune_attempts=i;s.sell_tune_mode=4;
+        s.sell_tune_c=16;s.sell_tune_sigma=64;s.sell_tune_valid=1;
+        lis_opencl_sell_tune_no_evidence(&s);
+        if(s.sell_tune_mode || s.sell_tune_c || s.sell_tune_sigma || s.sell_tune_valid ||
+           s.sell_tune_done!=(i==LIS_FP64_SELL_TUNE_MAX_ATTEMPTS))return 0;
+    }
+    memset(&s,0,sizeof(s));
+    /* Both double comparison vectors must fit within 16 MiB. No device
+     * callbacks or allocations are required for rejecting oversized work. */
+    return lis_opencl_sell_tune(&s,1048577,NULL,NULL) && s.sell_tune_done &&
+        !s.sell_tune_valid && !s.sell_tune_mode && !s.sell_tune_attempts && !s.sell_tune_runs;
+}
+static int test_spmv_sell_tune(void)
+{
+    enum {N=256,MAXNNZ=N*3};
+    lis_opencl_state s={0};
+    int ptr[N+1],idx[MAXNNZ],i,j,nnz=0,pass,ok=0;
+    double a[MAXNNZ],x[N],y[N],ref[N];
+    for(i=0;i<N;++i){
+        ptr[i]=nnz;x[i]=(double)(i%11-5);
+        idx[nnz]=i;a[nnz++]=4.;
+        idx[nnz]=(i+1)%N;a[nnz++]=-1.;
+        if(i%2){idx[nnz]=(i+N-1)%N;a[nnz++]=-2.;}
+    }
+    ptr[N]=nnz;
+    for(pass=0;pass<5;++pass){
+        if(pass==1)x[0]+=2.;
+        if(pass==2)a[0]+=1.;
+        if(pass==3)idx[1]=2;
+        if(pass==4)x[1]-=1.;
+        if(!lis_opencl_csr_spmv_cached(&s,N,nnz,ptr,idx,a,x,y))goto done;
+        for(i=0;i<N;++i){
+            ref[i]=0.;for(j=ptr[i];j<ptr[i+1];++j)ref[i]+=a[j]*x[idx[j]];
+        }
+        if(!matches(y,ref,N) || s.spmv_policy!=5 || !s.sell_tune_done ||
+           s.sell_tune_runs!=(size_t)(pass>=3?3:pass>=2?2:1) ||
+           s.sell_tune_uploads!=s.matrix_uploads || s.sell_cache_hits ||
+           s.spmv_scalar_calls+s.spmv_group_calls+s.spmv_vector_calls+s.sell_calls!=(size_t)pass+1)goto done;
+    }
+    if(!s.sell_tune_candidates)goto done;
+    /* Exact powers of two keep the independent reference reproducible. */
+    for(pass=0;pass<3;++pass){
+        const double scale=pass==0?0.:pass==1?0x1p-40:0x1p40;
+        lis_opencl_state_destroy(&s);memset(&s,0,sizeof(s));
+        for(i=0;i<N;++i)x[i]=scale*(i%11-5);
+        if(!lis_opencl_csr_spmv_cached(&s,N,nnz,ptr,idx,a,x,y))goto done;
+        for(i=0;i<N;++i){
+            ref[i]=0.;for(j=ptr[i];j<ptr[i+1];++j)ref[i]+=a[j]*x[idx[j]];
+            if(!isfinite(y[i]) || y[i]!=ref[i])goto done;
+        }
+        if(s.sell_tune_runs!=1)goto done;
+        if(pass==0){
+            if(s.sell_tune_done || s.sell_tune_valid || s.sell_tune_candidates || s.sell_tune_mode)goto done;
+            for(i=0;i<N;++i)x[i]=(double)(i%11-5);
+            if(!lis_opencl_csr_spmv_cached(&s,N,nnz,ptr,idx,a,x,y) ||
+               !s.sell_tune_done || !s.sell_tune_valid || s.sell_tune_runs!=2)goto done;
+            for(i=0;i<N;++i){
+                ref[i]=0.;for(j=ptr[i];j<ptr[i+1];++j)ref[i]+=a[j]*x[idx[j]];
+            }
+            if(!matches(y,ref,N))goto done;
+            lis_opencl_state_destroy(&s);memset(&s,0,sizeof(s));
+            memset(x,0,sizeof(x));
+            for(j=0;j<5;++j){
+                if(!lis_opencl_csr_spmv_cached(&s,N,nnz,ptr,idx,a,x,y) ||
+                   s.sell_tune_runs!=(size_t)(j<3?j+1:3) || s.sell_tune_valid || s.sell_tune_mode)goto done;
+                for(i=0;i<N;++i)if(y[i]!=0.)goto done;
+            }
+            if(!s.sell_tune_done)goto done;
+            a[0]+=1.;
+            for(i=0;i<N;++i)x[i]=(double)(i%11-5);
+            if(!lis_opencl_csr_spmv_cached(&s,N,nnz,ptr,idx,a,x,y) ||
+               !s.sell_tune_done || !s.sell_tune_valid || s.sell_tune_attempts!=1 || s.sell_tune_runs!=4)goto done;
+            for(i=0;i<N;++i){
+                ref[i]=0.;for(j=ptr[i];j<ptr[i+1];++j)ref[i]+=a[j]*x[idx[j]];
+            }
+            if(!matches(y,ref,N))goto done;
+            puts("PASS: FP64 SELL tune retries zero baseline and bounds repeated misses");
+        }else if(!s.sell_tune_done || !s.sell_tune_valid || !s.sell_tune_candidates)goto done;
+    }
+    puts("PASS: actual FP64 SELL tuning at zero, tiny and large scales");
+    puts("PASS: measured FP64 CSR/SELL tuning, exact output, reuse and mutation invalidation");ok=1;
+done:
+    lis_opencl_state_destroy(&s);return ok;
+}
+
+
+/* Inject failures only at the SELL preparation boundary, after valid CSR
+ * buffers have been uploaded. Real CSR kernels must still produce the
+ * reference result, and partial mirrors must not survive the failure. */
+static clCreateBuffer_t *sell_real_create;
+static int sell_create_count,sell_fail_at;
+static cl_mem CL_API_CALL sell_fail_create(cl_context ctx,cl_mem_flags flags,
+                                           size_t bytes,void *host,cl_int *err)
+{
+    if(++sell_create_count==sell_fail_at) {
+        if(err)*err=CL_MEM_OBJECT_ALLOCATION_FAILURE;
+        return NULL;
+    }
+    return sell_real_create(ctx,flags,bytes,host,err);
+}
+static int sell_write_count;
+static cl_int CL_API_CALL sell_fail_write(cl_command_queue q,cl_mem b,cl_bool blocking,
+    size_t off,size_t bytes,const void *p,cl_uint n,const cl_event *wait,cl_event *event)
+{
+    (void)q;(void)b;(void)blocking;(void)off;(void)bytes;
+    (void)p;(void)n;(void)wait;(void)event;
+    ++sell_write_count;
+    return CL_OUT_OF_RESOURCES;
+}
+static int sell_mirror_empty(const lis_opencl_state *s)
+{
+    return !s->sell_buffers[0] && !s->sell_buffers[1] &&
+           !s->sell_buffers[2] && !s->sell_buffers[3] &&
+           !s->sell_csr_to_slot && !s->sell_host_values &&
+           !s->sell_slots && !s->sell_values_dirty && !s->sell_cache.bytes;
+}
+static int test_sell_faults(lis_opencl_state *s)
+{
+    enum { N=32 };
+    int ptr[N+1],idx[N],i,fail,ok=0;
+    int previous=s->spmv_policy,old_c=s->sell_c,old_sigma=s->sell_sigma;
+    int accepted=s->profile.accepted,allowed=s->cache_allowed;
+    double val[N],x[N],ref[N],y[N];
+    size_t builds,refreshes,calls,falls,scalar,hits;
+    clCreateBuffer_t *create=s->cl.clCreateBuffer;
+    clEnqueueWriteBuffer_t *write=s->cl.clEnqueueWriteBuffer;
+    for(i=0;i<N;++i) {
+        ptr[i]=idx[i]=i;val[i]=2.;x[i]=(double)(i+1);ref[i]=val[i]*x[i];
+    }
+    ptr[N]=N;
+    s->spmv_policy=0;
+    if(!lis_opencl_csr_spmv_local(s,N,N,N,ptr,idx,val,x,y) ||
+       !matches(y,ref,N))goto done;
+    s->spmv_policy=4;s->sell_c=32;s->sell_sigma=256;
+    s->cache_allowed=1;
+    if(!lis_opencl_sell_cache_requested(s))goto done;
+    for(fail=1;fail<=4;++fail) {
+        lis_opencl_sell_invalidate(s);
+        builds=s->sell_builds;calls=s->sell_calls;falls=s->sell_fallbacks;
+        scalar=s->spmv_scalar_calls;
+        sell_real_create=create;sell_create_count=0;sell_fail_at=fail;
+        s->cl.clCreateBuffer=sell_fail_create;
+        i=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+        s->cl.clCreateBuffer=create;
+        if(!i || sell_create_count!=fail || !sell_mirror_empty(s) ||
+           s->sell_builds!=builds || s->sell_calls!=calls ||
+           s->sell_fallbacks!=falls+1 || s->spmv_scalar_calls!=scalar+1 ||
+           s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                     y,0,NULL,NULL)!=CL_SUCCESS || !matches(y,ref,N))goto done;
+        /* A second call must not repeat the rejected allocation. */
+        s->cl.clCreateBuffer=sell_fail_create;
+        i=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+        s->cl.clCreateBuffer=create;
+        if(!i || sell_create_count!=fail || s->sell_fallbacks!=falls+2 ||
+           s->spmv_scalar_calls!=scalar+2)goto done;
+    }
+    lis_opencl_sell_invalidate(s);
+    if(!lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]) ||
+       s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
+    /* Simulate an accepted, synchronized solve at the real publication
+     * boundary. Retain the mirror separately from solve-local resources. */
+    s->profile.accepted=1;
+    lis_opencl_sell_cache_publish(s,1);
+    if(!s->sell_cache.bytes)goto done;
+    lis_opencl_sell_invalidate(s);
+    for(i=0;i<N;++i){val[i]=3.;ref[i]=val[i]*x[i];}
+    if(!lis_opencl_upload_matrix(s,2,val))goto done;
+    calls=s->sell_calls;builds=s->sell_builds;refreshes=s->sell_refreshes;
+    falls=s->sell_fallbacks;scalar=s->spmv_scalar_calls;hits=s->sell_cache_hits;
+    sell_write_count=0;s->cl.clEnqueueWriteBuffer=sell_fail_write;
+    i=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+    s->cl.clEnqueueWriteBuffer=write;
+    if(!i || sell_write_count!=1 || !sell_mirror_empty(s) ||
+       s->sell_cache_hits!=hits+1 || s->sell_calls!=calls ||
+       s->sell_builds!=builds || s->sell_refreshes!=refreshes ||
+       s->sell_fallbacks!=falls+1 || s->spmv_scalar_calls!=scalar+1 ||
+       s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                  y,0,NULL,NULL)!=CL_SUCCESS || !matches(y,ref,N))goto done;
+    lis_opencl_sell_cache_publish(s,1);
+    if(!sell_mirror_empty(s))goto done;
+    /* New attempt can rebuild and return correct changed values. */
+    lis_opencl_sell_invalidate(s);
+    if(!lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]) ||
+       s->sell_builds!=builds+1 || s->sell_calls!=calls+1 ||
+       s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                  y,0,NULL,NULL)!=CL_SUCCESS || !matches(y,ref,N))goto done;
+    puts("PASS: SELL four allocation failures and cached refresh-write rollback");
+    ok=1;
+done:
+    s->cl.clCreateBuffer=create;s->cl.clEnqueueWriteBuffer=write;
+    lis_opencl_sell_invalidate(s);
+    lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
+    s->profile.accepted=accepted;s->cache_allowed=allowed;
+    s->spmv_policy=previous;s->sell_c=old_c;s->sell_sigma=old_sigma;
+    return ok;
+}
+
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -3222,6 +3495,10 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(1000,"1x"));
     CHECK(!lis_opencl_trial_budget(0,NULL));
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
+    CHECK(test_sell_tune_retry_policy());
+    puts("PASS: FP64 SELL bounded retry policy and scratch limit");
+    CHECK(test_sell_tune_evidence());
+    puts("PASS: FP64 SELL tuning scale, cancellation, zero and nonfinite evidence");
     CHECK(test_sell_host_refresh());
     puts("PASS: host SELL numeric refresh equals fresh packing (54 updates)");
     CHECK(test_isai_rows());
@@ -3296,6 +3573,12 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--fsai-only")) {
         CHECK(test_fsai_factor(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--sell-tune-only")) {
+        CHECK(test_spmv_sell_tune());rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--sell-faults")) {
+        CHECK(test_sell_faults(&s));rc=0;goto done;
     }
     if(argc==2 && (!strcmp(argv[1],"--sell-only") || !strcmp(argv[1],"--sell"))) {
         CHECK(test_spmv_sell(&s));rc=0;goto done;
