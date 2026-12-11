@@ -13,6 +13,81 @@
 #include "lislib.h"
 #include "lis_solver_options.h"
 
+/* Conservative experimental policy; selection alone never mutates a solver. */
+LIS_INT
+lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
+                       LIS_FEA_PROFILE_DECISION *decision)
+{
+    LIS_FEA_PROFILE_DECISION result;
+    if(input==NULL || decision==NULL ||
+       input->requested<LIS_FEA_PROFILE_OFF ||
+       input->requested>LIS_FEA_PROFILE_AUTO_V2 ||
+       input->analysis<LIS_FEA_ANALYSIS_UNKNOWN ||
+       input->analysis>LIS_FEA_ANALYSIS_OTHER ||
+       input->contact<LIS_FEA_CONTACT_UNKNOWN ||
+       input->contact>LIS_FEA_CONTACT_OTHER ||
+       input->n<0 || input->basis_count<0 || input->partition_count<0 ||
+       input->basis_count>input->n || input->partition_count>input->n ||
+       (input->explicit_options!=0 && input->explicit_options!=1) ||
+       (input->symmetric_psd!=0 && input->symmetric_psd!=1) ||
+       (input->cpu_serial_fp64_csr!=0 && input->cpu_serial_fp64_csr!=1))
+        return LIS_ERR_ILL_ARG;
+
+    result.profile=LIS_FEA_PROFILE_KEEP;
+    result.options=NULL;
+    if(input->requested==LIS_FEA_PROFILE_OFF)
+        result.reason="off";
+    else if(input->explicit_options)
+        result.reason="explicit-options";
+    else if(input->analysis!=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE)
+        result.reason="analysis";
+    else if(input->contact!=LIS_FEA_CONTACT_NONE &&
+            input->contact!=LIS_FEA_CONTACT_FRICTIONLESS)
+        result.reason="contact-class";
+    else if(!input->symmetric_psd)
+        result.reason="operator-class";
+    else if(!input->cpu_serial_fp64_csr)
+        result.reason="backend-or-layout";
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || \
+    defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+    else
+        result.reason="build";
+#else
+    else if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)
+        result.reason="build";
+    else if(input->n<48)
+        result.reason="dimension";
+    else if(input->basis_count==0 || input->basis_count>=input->n)
+        result.reason="amg-basis";
+    else if(input->contact==LIS_FEA_CONTACT_FRICTIONLESS &&
+            input->partition_count!=input->n)
+        result.reason="contact-partition";
+    else if(input->contact==LIS_FEA_CONTACT_FRICTIONLESS)
+    {
+        result.profile=LIS_FEA_PROFILE_CA_MFAMG;
+        result.reason="frictionless-contact";
+        result.options=
+            "-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 "
+            "-fgcrodr_projected_relative 1 -p ca-mfamg "
+            "-mfamg_contact_aware 1 -mfamg_block_size 1 "
+            "-mfamg_fine_agg_factor 3 -mfamg_vcycle_smooth_steps 1 -scale none";
+    }
+    else
+    {
+        result.profile=LIS_FEA_PROFILE_MFAMG;
+        result.reason="nonlinear-no-contact";
+        result.options=
+            "-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 "
+            "-fgcrodr_projected_relative 1 -p mfamg "
+            "-mfamg_contact_aware 0 -mfamg_block_size 1 "
+            "-mfamg_fine_agg_factor 4 -mfamg_vcycle_smooth_steps 1 -scale none";
+    }
+#endif
+    *decision=result;
+    return LIS_SUCCESS;
+}
+
+
 #undef __FUNC__
 #define __FUNC__ "lis_solver_set_option_replace"
 LIS_INT
