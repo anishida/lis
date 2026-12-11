@@ -11,6 +11,66 @@ extern "C"
 #endif
 
 /*
+ * Opt-in FEA profile selection. The application supplies the analysis and
+ * potential-contact class; neither is inferred from CSR sparsity or the
+ * number of currently active contact constraints.
+ *
+ * KEEP means that the application retains its existing solver policy.
+ * Selection is read-only: it neither configures a solver nor certifies
+ * the tangent matrix, basis, convergence, or physical equilibrium.
+ */
+#define LIS_FEA_PROFILE_OFF                  0
+#define LIS_FEA_PROFILE_AUTO_V2              1
+
+#define LIS_FEA_ANALYSIS_UNKNOWN             0
+#define LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE 1
+#define LIS_FEA_ANALYSIS_OTHER               2
+
+#define LIS_FEA_CONTACT_UNKNOWN              0
+#define LIS_FEA_CONTACT_NONE                 1
+#define LIS_FEA_CONTACT_FRICTIONLESS         2
+#define LIS_FEA_CONTACT_OTHER                3
+
+#define LIS_FEA_PROFILE_KEEP                 0
+#define LIS_FEA_PROFILE_MFAMG                1
+#define LIS_FEA_PROFILE_CA_MFAMG             2
+
+typedef struct
+{
+    LIS_INT requested;
+    LIS_INT analysis;
+    LIS_INT contact;
+    LIS_INT n;                       /* equation count; zero if unknown */
+    LIS_INT basis_count;             /* validated AMG interpolation vectors */
+    LIS_INT partition_count;         /* validated local DOF labels, not parts */
+    LIS_INT explicit_options;        /* application/user overrides: 0 or 1 */
+    LIS_INT symmetric_psd;            /* caller-confirmed PSD tangent: 0 or 1 */
+    LIS_INT cpu_serial_fp64_csr;       /* confirmed CPU/owned CSR/FP64: 0 or 1 */
+} LIS_FEA_PROFILE_INPUT;
+
+typedef struct
+{
+    LIS_INT profile;
+    const char *reason;               /* immutable diagnostic string */
+    const char *options;              /* immutable option text, NULL for KEEP */
+} LIS_FEA_PROFILE_DECISION;
+
+/*
+ * A zero-initialized input is safely OFF. Invalid enums, flags or counts
+ * return LIS_ERR_ILL_ARG without changing *decision. Valid requests return
+ * LIS_SUCCESS, including KEEP. Returned strings have static lifetime.
+ * Counts describe caller-validated metadata, not a certificate issued by LIS.
+ *
+ * The experimental CPU candidates use FGCRO-DR + MFAMG or CA-MFAMG.
+ * The caller must bind the actual basis, partition and exact/left/near
+ * nullspaces, preserve its own runtime controls, and check compatibility
+ * before solving. No predictor, RHS policy, fallback or refresh is applied.
+ */
+extern LIS_INT lis_fea_select_profile(
+    const LIS_FEA_PROFILE_INPUT *input,
+    LIS_FEA_PROFILE_DECISION *decision);
+
+/*
  * Replace the complete text-configurable solver option profile.
  *
  * Unlike lis_solver_set_option(), which updates only options present in the
