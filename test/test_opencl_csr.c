@@ -3083,6 +3083,148 @@ done:
     if(dx)s->cl.clReleaseMemObject(dx);
     return ok;
 }
+static int test_block_cg_checkpoint(void)
+{
+    double h[4]={.75*.75,0.,0.,.75*.75},bn[2]={1.,1.};
+    /* A first candidate can certify at tol; a miss waits for half tol
+     * unless this is the last step. Never treat a Gram test as a certificate. */
+    if(lis_opencl_block_cg_checkpoint(2,h,bn,1.,0,0)!=1 ||
+       lis_opencl_block_cg_checkpoint(2,h,bn,1.,1,0)!=0 ||
+       lis_opencl_block_cg_checkpoint(2,h,bn,1.,1,1)!=1)return 0;
+    h[0]=h[3]=.25;
+    if(lis_opencl_block_cg_checkpoint(2,h,bn,1.,1,0)!=1)return 0;
+    h[0]=4.;
+    if(lis_opencl_block_cg_checkpoint(2,h,bn,1.,0,0)!=0 ||
+       lis_opencl_block_cg_checkpoint(2,h,bn,1.,0,1)!=1)return 0;
+    h[0]=-1.;
+    if(lis_opencl_block_cg_checkpoint(2,h,bn,1.,0,1)!=-1)return 0;
+    h[0]=NAN;
+    if(lis_opencl_block_cg_checkpoint(2,h,bn,1.,0,1)!=-1)return 0;
+    h[0]=0.;bn[0]=INFINITY;
+    if(lis_opencl_block_cg_checkpoint(2,h,bn,1.,0,1)!=-1)return 0;
+    bn[0]=0.;
+    return lis_opencl_block_cg_checkpoint(2,h,bn,1.,0,0)==1 &&
+        lis_opencl_block_cg_checkpoint(2,h,bn,NAN,0,1)==-1;
+}
+static int test_resident_block_primitives(lis_opencl_state *s)
+{
+    enum { N=259, KMAX=8 };
+    double u[N*KMAX],v[N*KMAX],coeff[KMAX*KMAX],actual[N*KMAX],want[N*KMAX];
+    double gram[KMAX*KMAX],ref[KMAX*KMAX];
+    const int widths[]={2,3,8};
+    cl_mem du=NULL,dv=NULL,dc=NULL,dout=NULL;
+    cl_event event=NULL;
+    cl_int err,status;
+    size_t bytes,cbytes;
+    int i,j,a,b,k,wi,ok=0;
+    for(wi=0;wi<3;++wi) {
+        k=widths[wi];bytes=(size_t)N*k*sizeof(double);cbytes=(size_t)k*k*sizeof(double);
+        for(i=0;i<N*k;++i){u[i]=(i%13-6)*.125;v[i]=(i%11-5)*.25;}
+        for(i=0;i<k*k;++i)coeff[i]=(i%7-3)*.125;
+        du=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,u,&err);
+        if(!du || err!=CL_SUCCESS)goto done;
+        dv=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,v,&err);
+        if(!dv || err!=CL_SUCCESS)goto done;
+        dc=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,cbytes,coeff,&err);
+        if(!dc || err!=CL_SUCCESS)goto done;
+        dout=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(!dout || err!=CL_SUCCESS)goto done;
+        for(a=0;a<k;++a)for(b=0;b<k;++b) {
+            double sum=0.;
+            for(i=0;i<N;++i)sum+=u[i*k+a]*v[i*k+b];
+            ref[a*k+b]=sum;
+        }
+        if(!lis_opencl_block_gram(s,N,k,du,dv,gram) || !matches(gram,ref,k*k))goto done;
+        if(lis_opencl_block_gram(s,N,0,du,dv,gram) ||
+           lis_opencl_block_axpy(s,N,k,1.,dv,du,dc,du,&event) || event)goto done;
+        /* Separate output then in-place update using immutable U. */
+        if(!lis_opencl_block_axpy(s,N,k,1.,dv,du,dc,dout,&event))goto done;
+        if(s->cl.clReleaseEvent(event)!=CL_SUCCESS)goto done;
+        event=NULL;
+        if(!lis_opencl_block_axpy(s,N,k,-.5,dout,du,dc,dout,&event))goto done;
+        for(i=0;i<N;++i)for(j=0;j<k;++j) {
+            double sum=0.;
+            for(a=0;a<k;++a)sum+=u[i*k+a]*coeff[a*k+j];
+            want[i*k+j]=v[i*k+j]+.5*sum;
+        }
+        for(a=0;a<k;++a)for(b=0;b<k;++b) {
+            double sum=0.;
+            for(i=0;i<N;++i)sum+=u[i*k+a]*want[i*k+b];
+            ref[a*k+b]=sum;
+        }
+        if(!lis_opencl_block_gram(s,N,k,du,dout,gram) || !matches(gram,ref,k*k) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dout,CL_TRUE,0,bytes,actual,1,&event,NULL)!=CL_SUCCESS ||
+           s->cl.clGetEventInfo(event,CL_EVENT_COMMAND_EXECUTION_STATUS,sizeof(status),&status,NULL)!=CL_SUCCESS ||
+           status!=CL_COMPLETE || !matches(actual,want,N*k))goto done;
+        if(s->cl.clReleaseEvent(event)!=CL_SUCCESS)goto done;
+        event=NULL;
+        /* Nonfinite reduction must leave the caller's Gram untouched. */
+        actual[0]=NAN;
+        if(s->cl.clEnqueueWriteBuffer(s->queue,dout,CL_TRUE,0,bytes,actual,0,NULL,NULL)!=CL_SUCCESS)goto done;
+        for(i=0;i<k*k;++i)gram[i]=99.;
+        if(lis_opencl_block_gram(s,N,k,du,dout,gram))goto done;
+        for(i=0;i<k*k;++i)if(gram[i]!=99.)goto done;
+        s->cl.clReleaseMemObject(du);du=NULL;
+        s->cl.clReleaseMemObject(dv);dv=NULL;
+        s->cl.clReleaseMemObject(dc);dc=NULL;
+        s->cl.clReleaseMemObject(dout);dout=NULL;
+        printf("PASS: resident block primitives rows=%d rhs=%d\n",N,k);
+    }
+    ok=1;
+done:
+    if(event)s->cl.clReleaseEvent(event);
+    if(du)s->cl.clReleaseMemObject(du);
+    if(dv)s->cl.clReleaseMemObject(dv);
+    if(dc)s->cl.clReleaseMemObject(dc);
+    if(dout)s->cl.clReleaseMemObject(dout);
+    return ok;
+}
+
+static int test_block_sell(void)
+{
+    enum {N=131,MAXNNZ=N*3,KMAX=32};
+    lis_opencl_state s={0};
+    int ptr[N+1],idx[MAXNNZ],i,j,q,k,pass,nnz=0,ok=0;
+    const int widths[]={3,6,8,2,32,6,6};
+    double a[MAXNNZ],x[N*KMAX],y[N*KMAX],ref[N*KMAX];
+    cl_mem mirror[4]={0};
+    for(i=0;i<N;++i){
+        ptr[i]=nnz;
+        idx[nnz]=i;a[nnz++]=4.;
+        idx[nnz]=(i+1)%N;a[nnz++]=-1.;
+        if(i%2){idx[nnz]=(i+N-1)%N;a[nnz++]=-.5;}
+    }
+    ptr[N]=nnz;
+    for(pass=0;pass<7;++pass){
+        k=widths[pass];
+        if(pass==2)a[0]+=1.;
+        if(pass==3)idx[1]=2;
+        if(pass==5){nnz=64;for(i=0;i<N;++i)ptr[i]=0;ptr[N]=nnz;}
+        for(i=0;i<N*k;++i)x[i]=(i%13-6)*.125+pass*.25;
+        for(i=0;i<N;++i)for(q=0;q<k;++q){
+            double v=0.;
+            for(j=ptr[i];j<ptr[i+1];++j)v+=a[j]*x[(size_t)idx[j]*k+q];
+            ref[(size_t)i*k+q]=v;
+        }
+        if(!lis_opencl_csr_spmm_staged(&s,N,nnz,k,ptr,idx,a,x,y) ||
+           !matches(y,ref,N*k) || !s.block_sell_allowed || s.spmv_policy!=4 ||
+           s.block_sell_calls!=(size_t)(pass<5?pass+1:5) ||
+           s.sell_builds!=(size_t)(pass<3?1:2) ||
+           s.sell_refreshes!=(size_t)(pass>=2) ||
+           s.block_sell_fallbacks!=(size_t)(pass>=5?pass-4:0) ||
+           s.sell_calls || s.sell_values_dirty)goto done;
+        if(pass==0 || pass==3)memcpy(mirror,s.sell_buffers,sizeof(mirror));
+        else if(pass<5)for(j=0;j<4;++j)if(mirror[j]!=s.sell_buffers[j])goto done;
+        if(pass>=5 && s.sell_buffers[3])goto done;
+    }
+    lis_opencl_block_sell_budget(&s,UINT64_C(128)*1024*1024+1);
+    if(s.block_sell_allowed)goto done;
+    puts("PASS: actual Block SELL SpMM rhs=2,3,6,8,32 tail, refresh, rebuild and padding fallback");
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -3268,6 +3410,8 @@ int main(int argc, char **argv)
     puts("PASS: ILU batch dispatch and command-buffer priority (mock)");
     puts("PASS: OpenCL language selection policy and binary16 decoding");
     puts("PASS: command-buffer sync chain and event policy (mock)");
+    CHECK(test_block_cg_checkpoint());
+    puts("PASS: block CG physical checkpoint policy");
     if (argc == 2 && !strcmp(argv[1], "--policy-only")) { rc = 0; goto done; }
 
     if (!lis_cl_load(&s.cl)) {
@@ -3288,6 +3432,12 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
     CHECK(s.api_version == selected.api_version);
     CHECK(s.c_version == selected.c_version);
+    if(argc==2 && !strcmp(argv[1],"--resident-block-primitives")) {
+        CHECK(test_resident_block_primitives(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--block-sell-only")) {
+        CHECK(test_block_sell());rc=0;goto done;
+    }
     if(argc==2 && !strcmp(argv[1],"--spmm-only")) {
         CHECK(test_spmm_staged());rc=0;goto done;
     }

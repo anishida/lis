@@ -1,0 +1,164 @@
+name: OpenCL block Krylov and inverse pencil
+on:
+  push:
+    branches: [develop, main, master]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/test_opencl*'
+      - 'test/testmatvecblock.c'
+      - 'examples/fea_quickstart/test_block_pcg.c'
+      - 'configure*'
+      - '**/Makefile.*'
+      - '.github/workflows/opencl-block-krylov.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/test_opencl*'
+      - 'test/testmatvecblock.c'
+      - 'examples/fea_quickstart/test_block_pcg.c'
+      - 'configure*'
+      - '**/Makefile.*'
+      - '.github/workflows/opencl-block-krylov.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  block:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [cpu-only, software-opencl]
+    env:
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure and build native library
+        run: |
+          set -euo pipefail
+          if [ '${{ matrix.mode }}' = software-opencl ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+            export CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE
+            mode=--enable-opencl
+          else
+            mode=--disable-opencl
+          fi
+          ./configure "$mode" --enable-option-checking=fatal --enable-omp --disable-shared --enable-static --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
+          make -C src -j2
+          for spec in 'examples/fea_quickstart/test_block_pcg.c pcg' 'test/test_opencl_block_pencil.c pencil' 'test/testmatvecblock.c matvecblock'; do
+            set -- $spec
+            cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H "$1" src/.libs/liblis.a -ldl -lm -o "/tmp/$2"
+          done
+          if readelf -d /tmp/pcg /tmp/pencil /tmp/matvecblock | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+      - name: CPU reference, public pencil contract and rollback
+        env:
+          LIS_OPENCL: '0'
+          LIS_OPENCL_BLOCK_SPMM: '0'
+        run: |
+          set -euo pipefail
+          /tmp/pcg
+          /tmp/matvecblock
+          /tmp/pencil --block-spmm
+          /tmp/pencil --pencil
+          /tmp/pencil --pencil-iterative > /tmp/pencil-cpu.log 2>&1 || { cat /tmp/pencil-cpu.log; exit 1; }
+          cat /tmp/pencil-cpu.log
+          test "$(grep -c '^ITERATIVE_PENCIL kind=.* PASS$' /tmp/pencil-cpu.log)" = 2
+          test "$(grep -c '^CONNECTED_PENCIL kind=.* PASS$' /tmp/pencil-cpu.log)" = 2
+          grep -q '^ITERATIVE_PENCIL insufficient budget preserves outputs PASS' /tmp/pencil-cpu.log
+          grep -q '^CONNECTED_PENCIL public API alias and nonfinite guards PASS' /tmp/pencil-cpu.log
+          grep -q '^PRECONDITIONED_PENCIL .* PASS$' /tmp/pencil-cpu.log
+          printf '%s\n' '#include "lis.h"' 'int main(void){return lis_eigen_block_inverse_pencil(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)==LIS_ERR_ILL_ARG?0:1;}' > /tmp/public-pencil.c
+          cc -std=c11 -O2 -fopenmp -Werror=implicit-function-declaration -Iinclude -DHAVE_CONFIG_H /tmp/public-pencil.c src/.libs/liblis.a -ldl -lm -o /tmp/public-pencil
+          /tmp/public-pencil
+      - name: Host policy sanitizers
+        if: matrix.mode == 'software-opencl'
+        run: |
+          cc -std=c11 -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-host
+          ASAN_OPTIONS=detect_leaks=1 /tmp/block-host --policy-only
+      - name: Require actual device block primitives and SELL SpMM
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-device
+          /tmp/block-device --spmm-only > /tmp/spmm.log 2>&1 || { cat /tmp/spmm.log; exit 1; }
+          cat /tmp/spmm.log
+          grep -q '^PASS: staged CSR SpMM widths 2/3/5/8/32, empty rows and event rollback' /tmp/spmm.log
+          /tmp/block-device --resident-block-primitives > /tmp/primitives.log 2>&1 || { cat /tmp/primitives.log; exit 1; }
+          cat /tmp/primitives.log
+          test "$(grep -c '^PASS: resident block primitives rows=259 rhs=' /tmp/primitives.log)" = 3
+          LIS_OPENCL_SPMV=sell LIS_OPENCL_BLOCK_SELL=1 /tmp/block-device --block-sell-only > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }
+          cat /tmp/sell.log
+          grep -q '^PASS: actual Block SELL SpMM' /tmp/sell.log
+      - name: Require resident block CG and FGMRES plus CPU recovery
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_BLOCK_SPMM: '1'
+        run: |
+          set -euo pipefail
+          LIS_OPENCL_BLOCK_CG=1 /tmp/pcg > /tmp/resident-cg.log 2>&1 || { cat /tmp/resident-cg.log; exit 1; }
+          cat /tmp/resident-cg.log
+          grep -q 'resident block PCG certified rows=8 rhs=2 steps=1' /tmp/resident-cg.log
+          grep -q 'resident block CG certified rows=8 rhs=2' /tmp/resident-cg.log
+          grep -q 'resident block trial rejected; unchanged CPU recovery' /tmp/resident-cg.log
+          for mode in scalar sell; do
+            LIS_OPENCL_SPMV="$mode" LIS_OPENCL_BLOCK_SELL=1 LIS_OPENCL_BLOCK_FGMRES=1 /tmp/pcg > "/tmp/resident-bfg-$mode.log" 2>&1 || { cat "/tmp/resident-bfg-$mode.log"; exit 1; }
+            cat "/tmp/resident-bfg-$mode.log"
+            for label in Resident Restarted Diagonal; do
+              grep -q "^$label Block FGMRES certifications: 1$" "/tmp/resident-bfg-$mode.log"
+            done
+            grep -Eq 'resident block FGMRES diagonal applications=[1-9][0-9]* batches=[1-9][0-9]*$' "/tmp/resident-bfg-$mode.log"
+            grep -Eq 'resident block FGMRES certified rows=96 rhs=2 .*cycles=([2-9]|[1-9][0-9]+)$' "/tmp/resident-bfg-$mode.log"
+            grep -q 'resident block FGMRES rejected; unchanged CPU recovery' "/tmp/resident-bfg-$mode.log"
+            if [ "$mode" = sell ]; then
+              grep -Eq 'block SELL launches=[1-9][0-9]* fallback=0 builds=1 refreshes=0' "/tmp/resident-bfg-$mode.log"
+            fi
+          done
+          LIS_OPENCL_DEVICE=invalid LIS_OPENCL_BLOCK_FGMRES=1 /tmp/pcg > /tmp/reject.log 2>&1 || { cat /tmp/reject.log; exit 1; }
+          for label in Resident Restarted Diagonal; do
+            grep -q "^$label Block FGMRES certifications: 0$" /tmp/reject.log
+          done
+      - name: Require staged block products and frequency and buckling pencil
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_BLOCK_SPMM: '1'
+          LIS_OPENCL_BLOCK_FGMRES: '1'
+        run: |
+          set -euo pipefail
+          /tmp/pencil --block-spmm > /tmp/block.log 2>&1 || { cat /tmp/block.log; exit 1; }
+          cat /tmp/block.log
+          test "$(grep -c 'block SpMM completed rows=7' /tmp/block.log)" = 7
+          test "$(grep -c '^BLOCK_SPMM .* PASS$' /tmp/block.log)" = 8
+          LIS_OPENCL_BLOCK_FGMRES=0 /tmp/matvecblock > /tmp/workspace.log 2>&1 || { cat /tmp/workspace.log; exit 1; }
+          cat /tmp/workspace.log
+          python3 - <<'PY'
+          import re
+          s=open('/tmp/workspace.log').read()
+          work=[(int(a),int(b)) for a,b in re.findall(r'block workspace launches=(\d+) CSR uploads=(\d+)',s)]
+          assert sum(a>1 and b==3 for a,b in work)>=2,work
+          assert all(b==3 for a,b in work if a>0),work
+          PY
+          /tmp/pencil --pencil > /tmp/projected.log 2>&1 || { cat /tmp/projected.log; exit 1; }
+          cat /tmp/projected.log
+          test "$(grep -c 'block SpMM completed rows=6 rhs=6' /tmp/projected.log)" = 4
+          grep -q '^BLOCK_PENCIL kind=frequency positive=6 .* PASS$' /tmp/projected.log
+          grep -q '^BLOCK_PENCIL kind=buckling positive=4 .* PASS$' /tmp/projected.log
+          /tmp/pencil --pencil-iterative > /tmp/iterative.log 2>&1 || { cat /tmp/iterative.log; exit 1; }
+          cat /tmp/iterative.log
+          test "$(grep -c '^ITERATIVE_PENCIL kind=.* PASS$' /tmp/iterative.log)" = 2
+          test "$(grep -c '^CONNECTED_PENCIL kind=.* PASS$' /tmp/iterative.log)" = 2
+          grep -q '^PRECONDITIONED_PENCIL .* PASS$' /tmp/iterative.log
+          grep -q 'block SpMM completed rows=32 rhs=4' /tmp/iterative.log

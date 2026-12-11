@@ -1831,7 +1831,9 @@ extern LIS_INT lis_vector_export_real64_tolerant(
     extern LIS_INT lis_solver_set_matrix(LIS_MATRIX A, LIS_SOLVER solver);
 	extern LIS_INT lis_solve(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
         /* Unpreconditioned block CG for real SPD systems. All diagnostics
-         * are caller-owned; scalar_steps and relative_residual have nrhs entries. */
+         * are caller-owned; scalar_steps and relative_residual have nrhs entries.
+         * A rejected opt-in OpenCL trial leaves the original iterate and full
+         * CPU maxiter budget intact; total work may exceed maxiter. */
         #define LIS_BLOCK_CG_MAX_RHS 16
         extern LIS_INT lis_solve_block_cg(
             LIS_MATRIX A, LIS_INT nrhs, LIS_VECTOR b[], LIS_VECTOR x[],
@@ -1845,7 +1847,10 @@ extern LIS_INT lis_vector_export_real64_tolerant(
             LIS_VECTOR invdiag, LIS_INT maxiter, LIS_REAL tol, LIS_INT *block_steps,
             LIS_INT scalar_steps[], LIS_REAL relative_residual[]);
         /* Restarted flexible block GMRES. Optional callback writes z=M_j^-1 v;
-         * the global zero-based direction index is passed to the callback. */
+         * the global zero-based direction index is passed to the callback.
+         * A rejected speculative OpenCL trial leaves the original iterate
+         * and the full CPU direction budget intact; total work may exceed
+         * max_directions. A successful CPU/device result is certified. */
         #define LIS_BLOCK_FGMRES_MAX_RHS 8
         #define LIS_BLOCK_FGMRES_MAX_RESTART 64
         typedef LIS_INT (*LIS_BLOCK_FGMRES_PRECON)(LIS_INT direction,
@@ -1945,6 +1950,48 @@ extern LIS_INT lis_vector_export_real64_tolerant(
             LIS_INT maxiter,LIS_REAL tol,LIS_REAL physical_tol,
             LIS_LOBPCG_PRECON precon,void *user_data,LIS_SCALAR eigenvalues[],
             LIS_REAL residuals[],LIS_REAL physical_residuals[],LIS_INT *iterations);
+/* Bounded real FP64 serial block inverse iteration for K x=lambda B x.
+ * K must be SPD and B symmetric (mass or signed geometric stiffness).
+ * Assembled canonical unsplit/unscaled CSR; 2<=width<=8, width<n,
+ * 1<=wanted<=width. Caller supplies a full-rank initial subspace.
+ * Iterates K^-1 B+shift I; for positive leading reciprocal modes,
+ * caller must choose a nonnegative shift making this operator PSD.
+ * Returns positive reciprocal Ritz eigenvalues in ascending order,
+ * K-orthonormal vectors, action-relative original-pencil residuals,
+ * and outer_steps. No global spectral-ordering or SPD certificate.
+ * Output vectors/arrays are caller-owned, disjoint from inputs and one
+ * another; no outputs change unless every requested pair certifies.
+ * Both matrices must have matching transposed CSR entries with exactly
+ * equal finite numerical values; no implicit symmetrization is performed.
+ * For assembly roundoff, callers must explicitly symmetrize a private
+ * copy if mathematically appropriate; certification uses the supplied
+ * matrices, not the pre-symmetrization originals.
+ * Six width-by-n FP64 vector blocks are limited to 128 MiB (not the total
+ * inner-solver workspace). 1<=outer_max<=256, width<=inner_budget<=4096,
+ * width<=inner_restart<=64 and 0<inner_tol<tol. Bad arguments, including
+ * a memory-budget violation, return LIS_ERR_ILL_ARG. Unpreconditioned
+ * inner solves may return LIS_MAXITER for ill-conditioned K.
+ * Unsupported builds return LIS_ERR_NOT_IMPLEMENTED.
+ * Does not change lis_esolve/lis_gesolve selection or options. */
+#define LIS_BLOCK_INVERSE_MAX_WIDTH 8
+extern LIS_INT lis_eigen_block_inverse_pencil(LIS_MATRIX K,LIS_MATRIX B,
+    LIS_INT width,LIS_INT wanted,LIS_VECTOR initial[],LIS_VECTOR ritz[],
+    LIS_REAL lambda[],LIS_REAL residual[],LIS_REAL shift,LIS_REAL tol,
+    LIS_INT outer_max,LIS_INT inner_budget,LIS_INT inner_restart,
+    LIS_REAL inner_tol,LIS_INT *outer_steps);
+/* Explicit opt-in inner Block FGMRES preconditioner. Same input checks,
+ * original-pencil certificate and transactional outputs as above.
+ * NULL retains the legacy identity policy. Callback and user_data are
+ * borrowed; each inner solve restarts direction numbering at zero.
+ * The callback may only write its z argument, not matrices, inputs or
+ * caller outputs. Errors are propagated without publishing Ritz pairs.
+ * As with Block FGMRES, arbitrary callbacks are executed on CPU. */
+extern LIS_INT lis_eigen_block_inverse_pencil_ex(LIS_MATRIX K,LIS_MATRIX B,
+    LIS_INT width,LIS_INT wanted,LIS_VECTOR initial[],LIS_VECTOR ritz[],
+    LIS_REAL lambda[],LIS_REAL residual[],LIS_REAL shift,LIS_REAL tol,
+    LIS_INT outer_max,LIS_INT inner_budget,LIS_INT inner_restart,
+    LIS_REAL inner_tol,LIS_BLOCK_FGMRES_PRECON precon,void *user_data,
+    LIS_INT *outer_steps);
 /* Generic, conservative matrix-pair generalized eigensolver session.
  * The session owns both CSR caches and the eigensolver.  A previous
  * eigensolver is fully retired before either cache changes. Only the

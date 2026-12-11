@@ -1992,7 +1992,7 @@ EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx \
 	testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
 	testmatrixgeneration.c testsplitviewreal64.c testsequence.c \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
+	test_opencl_block_pencil.c testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
 	testcondense_differential.sh \
 	../examples/fea_quickstart/test_block_pcg.c \
 	../examples/fea_quickstart/test_kkt_dense.c \

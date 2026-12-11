@@ -105,3 +105,26 @@ context array, which must contain at least one element. It must set ierr
 and write z without modifying v or retaining/destroying either borrowed
 handle. The adapter preserves native errors and uses per-call state, not
 global callback state. See the corresponding .3f manual pages.
+
+## Experimental resident OpenCL identity path
+
+For real-double serial CSR, explicitly set `LIS_OPENCL=1 LIS_OPENCL_BLOCK_SPMM=1 LIS_OPENCL_BLOCK_FGMRES=1` (FP64). The initial resident trial handles identity preconditioning and full-rank blocks of 2–8 RHS, multiple bounded restart cycles, using existing device block CSR SpMM, Gram and AXPY. Guarded Cholesky QR2 normalizes each block; two block orthogonalization passes and explicit Gram checks reject loss of rank/orthogonality. The native pivoted Givens projected least-squares code is reused. Identity permits Z=V; only small Gram/coefficient blocks cross the device boundary within each cycle; candidate X and independently recomputed original CSR residual cross at restart boundaries. Device basis allocations and private X are reused. No callback is invoked by the resident trial. A candidate is published only after independent original CSR residual checks of every RHS and successful cleanup. Unsupported cases, arbitrary callbacks, rank loss, stagnation, mixed convergence or exhausted direction budget or a rejected device trial use the existing native CPU algorithm from the unchanged initial iterate. Zero-budget and exact warm-start behavior remain unchanged. The trial is speculative; failed device directions do not change public CPU diagnostics. No physical GPU speed claim.
+
+## Internal fixed-diagonal resident extension
+
+The existing callback-based solver also recognizes the exact internal named callback lis_bfg_diag_precon declared in lis_solver.h, with a compatible, immutable vector of finite nonzero inverse diagonal entries as user_data. This is an exported experimental compatibility helper, not a stable solver-selection API or a change to the meaning of NULL. It reuses the established block-diagonal kernel, stores physical Z separately from V, and updates X with Z. Device allocation estimate includes all additional Z and diagonal storage. If the speculative device attempt fails, the same native callback performs the diagonal operation on CPU. Arbitrary user callbacks are never substituted. Invalid or aliased inverse diagonals are rejected. CI checks actual resident diagonal applications, original residuals, disabled OpenCL CPU execution and invalid/alias guards. No arbitrary device callback or general ILU/FSAI block preconditioner yet.
+
+
+## Bounded inverse-pencil inner preconditioning
+
+`lis_eigen_block_inverse_pencil` keeps its unpreconditioned inner Block
+FGMRES policy. `lis_eigen_block_inverse_pencil_ex` accepts an explicit
+borrowed Block FGMRES callback and context. Each inner solve restarts
+its direction numbering. A callback error or exhausted inner budget
+leaves caller Ritz outputs untouched. The outer independent physical
+residual and K-orthogonality requirements are unchanged. Exactly
+symmetric canonical CSR is required; the function does not silently
+symmetrize assembled inputs. The six outer vector blocks are limited to
+128 MiB (349,525 rows at width 8), excluding the inner solver workspace.
+A preconditioner can improve convergence but is not a general guarantee
+for poorly conditioned finite-element matrices. No physical GPU speed claim.
