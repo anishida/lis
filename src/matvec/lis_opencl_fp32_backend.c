@@ -72,12 +72,25 @@ int lis_opencl_fp32_serial_dispatch(LIS_SOLVER solver,int method,int precision,c
     LIS_MATRIX A=solver->A;
     int precon=solver->options[LIS_OPTIONS_PRECON];
     int ilu=method!=0 && (precon==LIS_PRECON_TYPE_ILU || precon==LIS_PRECON_TYPE_ILUT);
-    int amg=method==3 && precon==LIS_PRECON_TYPE_MFAMG;
+    int amg=method==3 && precon==LIS_PRECON_TYPE_MFAMG,accepted;
+    LIS_ILUTP_DISJOINT_EXPORT v={0};
     lis_opencl_fp32_ilu ip={0};lis_opencl_fp32_amg ap={0};lis_opencl_mfamg_view view;
     extern int lis_opencl_mfamg_export(LIS_SOLVER,lis_opencl_mfamg_view *);
     if(precision<1 || precision>2)return 0;
     if(ilu) {
         LIS_PRECON pc=solver->precon;
+        if(pc && pc->ilut_ras) {
+            if(!solver->ilut_ras_view || getenv("LIS_OPENCL_DEVICES") ||
+               lis_ilutp_ras_export_disjoint(solver,&v))return 0;
+            ip.n=v.n;ip.count[0]=v.L->nnz;ip.count[1]=v.U->nnz;
+            ip.index[0]=v.L->index;ip.index[1]=v.U->index;
+            ip.value[0]=v.L->value;ip.value[1]=v.U->value;
+            ip.diagonal=v.diag;ip.perm=v.perm;ip.colperm=v.colperm;
+            ip.row_scale=v.row_scale;ip.col_scale=v.col_scale;
+            if(lis_opencl_verbose())
+                fprintf(stderr,"LIS OpenCL: direct RAS FP32 factor snapshot domains=%d epoch=%llu\n",
+                    (int)v.domains,(unsigned long long)v.factor_epoch);
+        } else {
 #ifdef _OPENMP
         if(omp_get_max_threads()!=1)return 0;
 #endif
@@ -91,17 +104,20 @@ int lis_opencl_fp32_serial_dispatch(LIS_SOLVER solver,int method,int precision,c
         ip.diagonal=pc->D->value;ip.perm=pc->ilut_perm;ip.colperm=pc->ilutp_colperm;
         ip.row_scale=pc->ilut_row_scale;ip.col_scale=pc->ilut_col_scale;
         ip.packed[0]=pc->ilutp_fp32_l;ip.packed[1]=pc->ilutp_fp32_u;
+        }
     }
     if(amg) {
         if(!lis_opencl_mfamg_export(solver,&view))return 0;
         ap.view=&view;
     }
 
-    return lis_opencl_fp32_certified_trial_ex(precision,method,
+    accepted=lis_opencl_fp32_certified_trial_ex(precision,method,
         A->n,A->nnz,A->ptr,A->index,A->value,solver->b->value,diagonal,solver->x->value,
         solver->bnrm,solver->tol,budget,solver->options[LIS_OPTIONS_RESTART],iterations,residual,
         ilu?(void *)&ip:amg?(void *)&ap:NULL,ilu?lis_fp32_ilu_setup:amg?lis_fp32_amg_setup:NULL,
         ilu?lis_fp32_ilu_apply:amg?lis_fp32_amg_apply:NULL,ilu?lis_fp32_ilu_drop:amg?lis_fp32_amg_drop:NULL);
+    lis_ilutp_ras_export_disjoint_destroy(&v);
+    return accepted;
 }
 
 #endif

@@ -103,6 +103,8 @@ lis_solver_set_option_replace(
     solver->ilut_row_scale = fresh->ilut_row_scale;
     solver->ilut_ras_overlap = fresh->ilut_ras_overlap;
     solver->ilut_ras_domains = fresh->ilut_ras_domains;
+    solver->ilut_ras_view = fresh->ilut_ras_view;
+    solver->mfamg_galerkin_cache_mib = fresh->mfamg_galerkin_cache_mib;
     solver->ilut_schur = fresh->ilut_schur;
     solver->ilutp_enabled = fresh->ilutp_enabled;
     solver->ilutp_threshold = fresh->ilutp_threshold;
@@ -219,12 +221,15 @@ lis_solver_set_option_replace_if_changed(
         different = LIS_TRUE;
     if(!different && solver->mfamg_deep_sibling_merge!=fresh->mfamg_deep_sibling_merge)
         different = LIS_TRUE;
+    if(!different && solver->mfamg_galerkin_cache_mib!=fresh->mfamg_galerkin_cache_mib)
+        different = LIS_TRUE;
     if(!different && solver->mfamg_contact_aware!=fresh->mfamg_contact_aware)
         different = LIS_TRUE;
     if(!different && (solver->ilut_rcm!=fresh->ilut_rcm ||
                       solver->ilut_row_scale!=fresh->ilut_row_scale ||
                       solver->ilut_ras_overlap!=fresh->ilut_ras_overlap ||
                       solver->ilut_ras_domains!=fresh->ilut_ras_domains ||
+                      solver->ilut_ras_view!=fresh->ilut_ras_view ||
                       solver->ilut_schur!=fresh->ilut_schur ||
                       solver->ilutp_enabled!=fresh->ilutp_enabled ||
                       solver->ilutp_threshold!=fresh->ilutp_threshold ||

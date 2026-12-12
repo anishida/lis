@@ -144,7 +144,7 @@ static LIS_INT lis_ilutp_pack_fp32(LIS_PRECON pc)
     for(f=0;f<2;f++)
     {
         LIS_MATRIX_ILU a=factors[f];
-        if(!a || !a->nnz || !a->index || !a->value ||
+        if(!a || a->chunk || !a->nnz || !a->index || !a->value ||
            a->n!=pc->D->n){err=LIS_ERR_ILL_ARG;goto fail;}
         for(i=0;i<a->n;i++)
         {
@@ -303,7 +303,8 @@ lis_precon_refresh_half_ilut(
 		precon->U==NULL ||
 		precon->D==NULL ||
 		precon->L->bs!=1 ||
-		precon->U->bs!=1 )
+		precon->U->bs!=1 ||
+		precon->L->chunk || precon->U->chunk )
 	{
 		return LIS_SUCCESS;
 	}
@@ -404,7 +405,7 @@ LIS_INT lis_precon_update_ilut_frozen(
         return LIS_ERR_NOT_IMPLEMENTED;
 
     if( solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
-        precon->half!=NULL )
+        precon->half!=NULL || precon->bptr!=NULL )
     {
         return LIS_ERR_NOT_IMPLEMENTED;
     }
@@ -938,6 +939,14 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 #define __FUNC__ "lis_precon_create_ilut_csr"
 LIS_INT lis_precon_create_ilut_csr(LIS_SOLVER solver, LIS_PRECON precon)
 {
+	if( solver->A->matrix_type==LIS_MATRIX_CSR &&
+	    solver->precon_half_mode==LIS_PRECON_HALF_OFF &&
+	    !solver->ilut_rcm && !solver->ilut_row_scale &&
+	    !solver->ilutp_enabled && !solver->ilut_equil )
+	{
+		return lis_precon_create_ilutblk(solver,precon,0.0);
+	}
+
 #ifdef _OPENMP
 	LIS_INT	err;
 	LIS_INT	i,j,k,jj;
@@ -1849,6 +1858,8 @@ LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,0);
+	if(solver && solver->precon && solver->precon->bptr)
+		return lis_psolve_ilutblk(solver,B,X);
 #ifdef _OPENMP
 	LIS_INT i,j,jj,n;
 	LIS_INT nprocs,my_rank,is,ie;
@@ -2095,14 +2106,12 @@ LIS_INT lis_psolveh_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		return LIS_ERR_ILL_ARG;
 	}
 	if(solver && solver->precon && solver->precon->ilut_ras)
-	{
-		LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-		    "ILUT RAS adjoint apply has not been implemented");
-		return LIS_ERR_NOT_IMPLEMENTED;
-	}
+		return lis_psolveh_ilut_ras(solver,B,X);
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,1);
+	if(solver && solver->precon && solver->precon->bptr)
+		return lis_psolveh_ilutblk(solver,B,X);
 #ifdef _OPENMP
 	LIS_INT i,j,jj,n;
 	LIS_INT is,ie,my_rank,nprocs;

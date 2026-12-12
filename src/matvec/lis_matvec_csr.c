@@ -499,6 +499,25 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         uint16_t **hl=NULL,**hu=NULL;
         const int16_t *sl=NULL,*su=NULL;
         int fp32=!!(pc->ilutp_fp32_l || pc->ilutp_fp32_u);
+        if(pc->ilut_ras) {
+            LIS_ILUTP_DISJOINT_EXPORT v={0};
+            const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+            /* Explicit direct RAS only. Neither overlap nor Schur can
+             * be represented by this block-diagonal triangular layout. */
+            if(!solver->ilut_ras_view || tns_degree>=0 ||
+               (isai && strcmp(isai,"0")) ||
+               lis_ilutp_ras_export_disjoint(solver,&v))return 0;
+            lis_opencl_profile_begin(&state->profile);
+            profile_started=lis_opencl_profile_now(&state->profile);
+            accepted=lis_opencl_ilu_setup(state,v.n,
+                v.L->nnz,v.L->index,v.L->value,v.U->nnz,v.U->index,v.U->value,
+                v.diag,v.perm,v.colperm,v.row_scale,v.col_scale);
+            if(accepted && lis_opencl_verbose())
+                fprintf(stderr,"LIS OpenCL: direct RAS factor upload domains=%d epoch=%llu\n",
+                    (int)v.domains,(unsigned long long)v.factor_epoch);
+            lis_ilutp_ras_export_disjoint_destroy(&v);
+            lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
+        } else {
 #ifdef _OPENMP
         /* Preserve the native serial triangular semantics. */
         if (omp_get_max_threads()!=1) return 0;
@@ -525,6 +544,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         if(accepted && tns_degree>=0)accepted=lis_opencl_tns_prepare(state,tns_degree);
         if(accepted && lis_opencl_ilu_cpu_preferred(state,A,pc,r->value)!=0) accepted=0;
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
+        }
         if (!accepted) {
             lis_opencl_state_destroy(state);
             state->disabled=1;

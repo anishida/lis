@@ -83,6 +83,7 @@ lis_mfamg_ilutp_create_child(LIS_SOLVER outer, LIS_INT kind,
     child->mfamg_fine_agg_factor=outer->mfamg_fine_agg_factor;
     child->mfamg_vcycle_smooth_steps=outer->mfamg_vcycle_smooth_steps;
     child->mfamg_deep_sibling_merge=outer->mfamg_deep_sibling_merge;
+    child->mfamg_galerkin_cache_mib=outer->mfamg_galerkin_cache_mib;
     child->precon_half_mode=(kind==LIS_PRECON_TYPE_MFAMG) ?
                             outer->precon_half_mode : LIS_PRECON_HALF_OFF;
 
@@ -133,6 +134,7 @@ lis_mfamg_ilutp_create_child(LIS_SOLVER outer, LIS_INT kind,
          * Global ILUTP (overlap=-1) retains the original serial policy. */
         child->ilut_ras_overlap=outer->ilut_ras_overlap;
         child->ilut_ras_domains=outer->ilut_ras_domains;
+        child->ilut_ras_view=outer->ilut_ras_view;
         child->ilut_schur=outer->ilut_schur;
     }
 

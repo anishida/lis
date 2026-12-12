@@ -166,7 +166,7 @@ LIS_INT LIS_USE_AT_TYPE[] = {
 	0,
 	LIS_MATRIX_CSC,LIS_MATRIX_CSR
 	};
-#define LIS_SOLVER_OPTION_LEN		48
+#define LIS_SOLVER_OPTION_LEN		49
 #define LIS_PRINT_LEN			4
 #define LIS_SCALE_LEN			3
 #define LIS_TRUEFALSE_LEN		2
@@ -184,7 +184,8 @@ char *LIS_SOLVER_OPTNAME[] = {
 	"-adds",              "-adds_iter",     "-f",              "-use_at",        "-switch_tol",
 	"-switch_maxiter",    "-saamg_unsym",   "-iluc_drop",      "-iluc_gamma",    "-iluc_rate",
 	"-storage",           "-storage_block", "-conv_cond",      "-tol_w",         "-saamg_theta",	"-irestart",
-	"-maxiter_noimp",      "-ilu_pivot_tol"
+	"-maxiter_noimp",      "-ilu_pivot_tol",
+	"-ilutras_budget"
 };
 
 LIS_INT LIS_SOLVER_OPTACT[] = {
@@ -197,11 +198,12 @@ LIS_INT LIS_SOLVER_OPTACT[] = {
 	LIS_OPTIONS_ADDS             , LIS_OPTIONS_ADDS_ITER     , LIS_OPTIONS_PRECISION     , LIS_OPTIONS_USE_AT       , LIS_PARAMS_SWITCH_RESID,
 	LIS_OPTIONS_SWITCH_MAXITER   , LIS_OPTIONS_SAAMG_UNSYM   , LIS_PARAMS_DROP           , LIS_PARAMS_GAMMA         , LIS_PARAMS_RATE, 
 	LIS_OPTIONS_STORAGE          , LIS_OPTIONS_STORAGE_BLOCK , LIS_OPTIONS_CONV_COND     , LIS_PARAMS_RESID_WEIGHT  , LIS_PARAMS_SAAMG_THETA, LIS_OPTIONS_IDRS_RESTART,
-	LIS_OPTIONS_MAXITER_NO_IMP       , LIS_PARAMS_ILU_PIVOT_TOL
+	LIS_OPTIONS_MAXITER_NO_IMP       , LIS_PARAMS_ILU_PIVOT_TOL,
+	LIS_PARAMS_ILUTRAS_BUDGET
 };
 
 char *lis_solver_atoi[]    = {"cg", "bicg", "cgs", "bicgstab", "bicgstabl", "gpbicg", "tfqmr","orthomin", "gmres", "jacobi", "gs", "sor", "bicgsafe", "cr", "bicr", "crs", "bicrstab", "gpbicr", "bicrsafe", "fgmres", "idrs", "idr1", "minres", "cocg", "cocr", "gcrodr", "fgcrodr"};
-char *lis_precon_atoi[]    = {"none", "jacobi", "ilu", "ssor", "hybrid", "is", "sainv", "saamg", "iluc", "ilut", "bjacobi", "", "mfamg", "mfamg_ilutp", "kkt"};
+char *lis_precon_atoi[]    = {"none", "jacobi", "ilu", "ssor", "hybrid", "is", "sainv", "saamg", "iluc", "ilut", "bjacobi", "", "mfamg", "mfamg_ilutp", "kkt", "ilut-ras"};
 char *lis_storage_atoi[]   = {"csr", "csc", "msr", "dia", "ell", "jad", "bsr", "bsc", "vbr", "coo", "dns"};
 char *lis_print_atoi[]     = {"none", "mem", "out", "all"};
 char *lis_scale_atoi[]     = {"none", "jacobi", "symm_diag"};
@@ -210,7 +212,7 @@ char *lis_precision_atoi[] = {"double", "quad", "switch"};
 char *lis_conv_cond_atoi[] = {"nrm2_r", "nrm2_b", "nrm1_b"};
 
 char *lis_solvername[] = {"", "CG", "BiCG", "CGS", "BiCGSTAB", "BiCGSTAB(l)", "GPBiCG", "TFQMR", "Orthomin", "GMRES", "Jacobi",	"Gauss-Seidel", "SOR", "BiCGSafe", "CR", "BiCR", "CRS", "BiCRSTAB", "GPBiCR", "BiCRSafe", "FGMRES", "IDR(s)", "IDR(1)", "MINRES", "COCG", "COCR", "GCRO-DR", "FGCRO-DR"};
-char *lis_preconname[] = {"none", "Jacobi", "ILU", "SSOR", "Hybrid", "I+S", "SAINV", "SAAMG", "Crout ILU", "ILUT", "Block Jacobi", "", "MFAMG", "MFAMG+P", "KKT Schur"};
+char *lis_preconname[] = {"none", "Jacobi", "ILU", "SSOR", "Hybrid", "I+S", "SAINV", "SAAMG", "Crout ILU", "ILUT", "Block Jacobi", "", "MFAMG", "MFAMG+P", "KKT Schur", "ILUT-RAS"};
 
 char *lis_returncode[] = {"LIS_SUCCESS", "LIS_ILL_OPTION", "LIS_BREAKDOWN", "LIS_OUT_OF_MEMORY", "LIS_MAXITER", "LIS_NOT_IMPLEMENTED", "LIS_ERR_FILE_IO"};
 char *lis_precisionname[] = {"double", "quad", "switch"};
@@ -260,6 +262,10 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->sequence_precon_ilut_row_scale = 0;
 	solver->ilut_ras_overlap = -1;
 	solver->ilut_ras_domains = 2;
+	solver->ilut_ras_view = 0;
+	solver->mfamg_galerkin_cache_mib = 0;
+	solver->sequence_precon_ilut_ras_view = 0;
+	solver->sequence_precon_mfamg_galerkin_cache_mib = 0;
 	solver->ilut_schur = 0;
 	solver->sequence_precon_ilut_ras_overlap = -1;
 	solver->sequence_precon_ilut_ras_domains = 2;
@@ -407,6 +413,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->params[LIS_PARAMS_RATE         -LIS_OPTIONS_LEN] = 5.0;
 	solver->params[LIS_PARAMS_SAAMG_THETA  -LIS_OPTIONS_LEN] = 0.05;
         solver->params[LIS_PARAMS_ILU_PIVOT_TOL-LIS_OPTIONS_LEN] = 0.0;
+	solver->params[LIS_PARAMS_ILUTRAS_BUDGET -LIS_OPTIONS_LEN] = 0.5;
 
 	/* reset solver->setup */
 	solver->setup = LIS_FALSE;
@@ -2869,6 +2876,7 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 
 	if(solver->sequence_precon_ilut_ras_overlap!=solver->ilut_ras_overlap ||
 	   solver->sequence_precon_ilut_ras_domains!=solver->ilut_ras_domains ||
+	   solver->sequence_precon_ilut_ras_view!=solver->ilut_ras_view ||
 	   solver->sequence_precon_ilut_schur!=solver->ilut_schur)
 		return LIS_FALSE;
 
@@ -2877,7 +2885,8 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 	   solver->sequence_precon_mfamg_block_size!=solver->mfamg_block_size ||
 	   solver->sequence_precon_mfamg_fine_agg_factor!=solver->mfamg_fine_agg_factor ||
 	   solver->sequence_precon_mfamg_vcycle_smooth_steps!=solver->mfamg_vcycle_smooth_steps ||
-	   solver->sequence_precon_mfamg_deep_sibling_merge!=solver->mfamg_deep_sibling_merge)
+	   solver->sequence_precon_mfamg_deep_sibling_merge!=solver->mfamg_deep_sibling_merge ||
+	   solver->sequence_precon_mfamg_galerkin_cache_mib!=solver->mfamg_galerkin_cache_mib)
 		return LIS_FALSE;
 
 	if( solver->sequence_precon_half_mode!=
@@ -2916,6 +2925,8 @@ static void lis_solver_sequence_precon_snapshot(
 	solver->sequence_precon_ilut_row_scale = solver->ilut_row_scale;
 	solver->sequence_precon_ilut_ras_overlap = solver->ilut_ras_overlap;
 	solver->sequence_precon_ilut_ras_domains = solver->ilut_ras_domains;
+	solver->sequence_precon_ilut_ras_view = solver->ilut_ras_view;
+	solver->sequence_precon_mfamg_galerkin_cache_mib = solver->mfamg_galerkin_cache_mib;
 	solver->sequence_precon_ilut_schur = solver->ilut_schur;
 	solver->sequence_precon_ilutp_enabled = solver->ilutp_enabled;
 	solver->sequence_precon_ilutp_threshold = solver->ilutp_threshold;
@@ -6218,20 +6229,36 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 		return LIS_SUCCESS;
 	}
 
+	/* Experimental per-solver setup policies. Zero disables either path. */
+	if(strcmp(arg1,"-ilut_ras_view")==0 || strcmp(arg1,"-mfamg_galerkin_cache_mib")==0)
+	{
+		char *end;
+		long value;
+		int ras=strcmp(arg1,"-ilut_ras_view")==0;
+		if(!arg2) return LIS_ERR_ILL_ARG;
+		value=strtol(arg2,&end,10);
+		if(end==arg2 || *end!='\0' || value<0 || value>(ras?1:1024))
+			return LIS_ERR_ILL_ARG;
+		if(ras) solver->ilut_ras_view=(LIS_INT)value;
+		else solver->mfamg_galerkin_cache_mib=(LIS_INT)value;
+		return LIS_SUCCESS;
+	}
+
 	/* Opt-in serial overlapping restricted additive Schwarz and Schur. */
 	if(strcmp(arg1,"-ilut_ras_overlap")==0 ||
 	   strcmp(arg1,"-ilut_ras_domains")==0 ||
 	   strcmp(arg1,"-ilut_schur")==0)
 	{
-		int value=0;
-		char extra;
-		if(arg2==NULL || sscanf(arg2,"%d %c",&value,&extra)!=1 ||
+		long value=0;
+		char *end=NULL;
+		if(arg2) value=strtol(arg2,&end,10);
+		if(!arg2 || end==arg2 || *end!='\0' ||
 		   (strcmp(arg1,"-ilut_ras_overlap")==0 && (value<0 || value>2)) ||
-		   (strcmp(arg1,"-ilut_ras_domains")==0 && (value<2 || value>16)) ||
+		   (strcmp(arg1,"-ilut_ras_domains")==0 && (value<2 || value>4096)) ||
 		   (strcmp(arg1,"-ilut_schur")==0 && (value<0 || value>1)))
 		{
 			LIS_SETERR(LIS_ERR_ILL_ARG,
-			   "invalid ILUT RAS option (overlap 0..2, domains 2..16, schur 0/1)");
+			   "invalid ILUT RAS option (overlap 0..2, domains 2..4096; legacy max 16, schur 0/1)");
 			LIS_DEBUG_FUNC_OUT;
 			return LIS_ERR_ILL_ARG;
 		}

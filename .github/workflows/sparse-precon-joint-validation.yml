@@ -1,0 +1,169 @@
+name: V4 and PR 314 integration qualification
+on:
+  push:
+    branches: ['review/sparse-precon-v4-with-314']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [serial, openmp, sanitizer, int64, complex, mpi]
+    env:
+      OMP_NUM_THREADS: '2'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags='-O2 -g'
+          extra='--enable-omp --disable-mpi'
+          link=''
+          case '${{ matrix.profile }}' in
+            serial) extra='--disable-omp --disable-mpi';;
+            sanitizer) flags='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all'; link='-no-pie';;
+            int64) extra='--enable-omp --enable-longlong --disable-mpi';;
+            complex) extra='--enable-omp --enable-complex --disable-mpi';;
+            mpi) sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin; extra='--enable-omp --enable-mpi';;
+          esac
+          ./configure --enable-test --enable-oom-tests --disable-fortran --disable-f90 --disable-saamg --disable-shared --enable-static $extra CFLAGS="$flags" LDFLAGS="$flags $link"
+          make -j2
+          if [[ '${{ matrix.profile }}' != mpi && '${{ matrix.profile }}' != complex ]]; then
+            # topk is a standalone upstream CI fixture, not an Automake target.
+            omp_link=''
+            if [[ '${{ matrix.profile }}' != serial ]]; then omp_link='-fopenmp'; fi
+            cc $flags $link $omp_link -DHAVE_CONFIG_H -Iinclude test/testiluctopk.c src/.libs/liblis.a -lm -o test/testiluctopk
+            # OOM executables are check_PROGRAMS, not all targets.
+            make -C test -j2 testoomilu
+          fi
+      - name: Targeted regressions
+        if: matrix.profile != 'mpi' && matrix.profile != 'complex'
+        run: |
+          set -euo pipefail
+          rc=0
+          for name in testoperatorrowprecon testiluctopk testoomilu testilutp testilutras testmfamggalerkin testmfamg testmfamgvcycle testca_mfamg_profiles.sh; do
+            echo "=== $name ==="
+            ./test/"$name" || { echo "FAILED: $name"; rc=1; }
+          done
+          OMP_NUM_THREADS=4 ./test/testilutras || { echo 'FAILED: testilutras (4 threads)'; rc=1; }
+          exit "$rc"
+      - name: Full regression suite
+        if: success() || failure()
+        run: make -j2 check
+      - name: Print failed regression diagnostics
+        if: failure()
+        run: |
+          if [ -f test/test-suite.log ]; then cat test/test-suite.log; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-regression-${{ matrix.profile }}
+          path: |
+            test/*.log
+            test/*.trs
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build identical release profiles
+        run: |
+          set -euo pipefail
+          git worktree add --detach "${RUNNER_TEMP}/lis-base" 9191db1ce9bc0775963acfd06074dc3950c524ac
+          for root in "${RUNNER_TEMP}/lis-base" "$GITHUB_WORKSPACE"; do
+            (
+              cd "$root"
+              ./configure --enable-test --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-shared --enable-static CFLAGS='-O2 -g'
+              make -j2
+            )
+          done
+      - name: Run native comparisons
+        run: python3 review/bench_native.py "${RUNNER_TEMP}/lis-base" "$GITHUB_WORKSPACE" "${RUNNER_TEMP}/benchmark"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-benchmark-raw-results
+          path: ${{ runner.temp }}/benchmark
+
+  opencl-ras:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install software OpenCL runtime (CI only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Build native OpenCL
+        run: |
+          set -euo pipefail
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -DHAVE_CONFIG_H -Iinclude test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-ras
+      - name: Require actual certified direct RAS solves, preserve overlap fallback
+        env:
+          OMP_NUM_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+          LIS_OPENCL: '1'
+          LIS_OPENCL_GMRES: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_ADAPTIVE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+        run: |
+          set -euo pipefail
+          for precision in fp64 fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision /tmp/opencl-ras --ras-view --require-resident 2>&1 | tee /tmp/ras-$precision.log
+            grep -q 'DIRECT_RAS_OPENCL overlap=0 certification=1 .*PASS' /tmp/ras-$precision.log
+            grep -q 'DIRECT_RAS_OPENCL overlap=1 certification=0 .*PASS' /tmp/ras-$precision.log
+          done
+          LIS_OPENCL=0 /tmp/opencl-ras --ras-view
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-ras-opencl-evidence
+          path: /tmp/ras-*.log
+
+  quad-partition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        simd: [sse2, scalar]
+    env:
+      OMP_NUM_THREADS: '2'
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual QUAD kernels
+        run: |
+          set -euo pipefail
+          simd='--enable-sse2'
+          if [[ '${{ matrix.simd }}' == scalar ]]; then simd='--disable-sse2'; fi
+          ./configure --enable-quad --enable-omp --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-shared --enable-static "$simd" CFLAGS='-O2 -g'
+          grep -q '^#define USE_QUAD_PRECISION 1' include/lis_config.h
+          if [[ '${{ matrix.simd }}' == sse2 ]]; then
+            grep -q '^#define USE_SSE2 1' include/lis_config.h
+          else
+            if grep -q '^#define USE_SSE2 1' include/lis_config.h; then exit 1; fi
+          fi
+          make -C src -j2
+          make -C test testoperatorrowprecon testilutras
+      - name: Require QUAD forward and adjoint partition regression
+        run: |
+          set -euo pipefail
+          ./test/testoperatorrowprecon 2>&1 | tee /tmp/quad.log
+          grep -q 'QUAD logical blocks ilu .* PASS' /tmp/quad.log
+          grep -q 'QUAD logical blocks iluc .* PASS' /tmp/quad.log
+          ./test/testilutras
+          echo 'QUAD ILUT and ILUTRAS regression PASS'
