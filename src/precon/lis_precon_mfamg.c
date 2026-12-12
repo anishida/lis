@@ -147,6 +147,22 @@ struct LIS_MFAMG_LEVEL
 struct LIS_MFAMG_STAR_SOLVER;
 static void lis_mfamg_star_destroy(struct LIS_MFAMG_STAR_SOLVER *);
 
+/* Solve/setup-local Galerkin scratch. The optional retained cache is
+ * bounded in requested payload, not process RSS. */
+struct LIS_MFAMG_GALERKIN_WORK {
+    LIS_INT *index;
+    LIS_SCALAR *acc;
+    size_t index_capacity,acc_capacity;
+};
+
+static void lis_mfamg_galerkin_work_free(struct LIS_MFAMG_GALERKIN_WORK *w)
+{
+    if(!w) return;
+    lis_free(w->index);
+    lis_free(w->acc);
+    memset(w,0,sizeof(*w));
+}
+
 struct LIS_MFAMG_STRUCT
 {
     LIS_INT nlevels;
@@ -175,6 +191,8 @@ struct LIS_MFAMG_STRUCT
     LIS_INT *refresh_cols;
     LIS_SCALAR *refresh_vals;
     LIS_INT refresh_row_capacity;
+    struct LIS_MFAMG_GALERKIN_WORK galerkin_work;
+    size_t galerkin_budget;
 
     LIS_SCALAR *coarse;
     LIS_SCALAR *lu;
@@ -581,6 +599,7 @@ lis_mfamg_state_free(
 
     if(state->refresh_vals)
         lis_free(state->refresh_vals);
+    lis_mfamg_galerkin_work_free(&state->galerkin_work);
 
 
     if(state->coarse)
@@ -7694,7 +7713,8 @@ lis_mfamg_create_coarse_csr(
     LIS_INT max_row_nnz,
     LIS_INT *cols,
     LIS_SCALAR *vals,
-    struct LIS_MFAMG_LEVEL *out)
+    struct LIS_MFAMG_LEVEL *out,
+    struct LIS_MFAMG_STRUCT *state)
 {
     LIS_INT nc,nagg,n,R;
     LIS_INT a,i,j,k,q,qi,qj,r,ri,rj,aj,cj,row_i,row_j,base,nnz,err;
@@ -7702,7 +7722,9 @@ lis_mfamg_create_coarse_csr(
     LIS_SCALAR *acc,*value,*vv,pi,pj,v;
     LIS_INT cap,nzc,*tmp_i;
     LIS_SCALAR *tmp_v;
-    size_t ws;
+    size_t ws,ni,parts[6],part;
+    LIS_INT *fillpos;
+    struct LIS_MFAMG_GALERKIN_WORK local={0},*work=&local;
     LIS_MATRIX M;
 
     if(
@@ -7780,13 +7802,53 @@ lis_mfamg_create_coarse_csr(
         return LIS_OUT_OF_MEMORY;
     }
 
-    agg_ptr = (LIS_INT *)lis_malloc(((size_t)nagg+1)*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::agg_ptr");
-    agg_rows = (LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::agg_rows");
-    mark = (LIS_INT *)lis_malloc(ws*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::mark");
-    tl = (LIS_INT *)lis_malloc(ws*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::tl");
-    cnt = (LIS_INT *)lis_malloc((size_t)R*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::cnt");
+    /* All integer scratch arrays have identical ownership/lifetime.
+     * Coalesce them, retaining capacity only under the opt-in budget. */
+    parts[0]=(size_t)nagg+1;
+    parts[1]=(size_t)n;
+    parts[2]=ws;
+    parts[3]=ws;
+    parts[4]=(size_t)R;
+    parts[5]=(size_t)nagg;
+    ni=0;
+    for(part=0;part<6;part++) {
+        if(parts[part]>((size_t)-1)/sizeof(LIS_INT)-ni) {
+            LIS_SETERR(LIS_OUT_OF_MEMORY,"MFAMG combined Galerkin integer workspace overflow");
+            return LIS_OUT_OF_MEMORY;
+        }
+        ni+=parts[part];
+    }
+    if(state) {
+        const size_t budget=state->galerkin_budget;
+        size_t ib=ni*sizeof(LIS_INT),ab=ws*sizeof(LIS_SCALAR);
+        if(budget && ib<=budget && ab<=budget-ib)
+            work=&state->galerkin_work;
+        else
+            lis_mfamg_galerkin_work_free(&state->galerkin_work);
+    }
+    if(work->index_capacity<ni || work->acc_capacity<ws ||
+       !work->index || !work->acc) {
+        LIS_INT *new_i=(LIS_INT *)lis_malloc(ni*sizeof(LIS_INT),"MFAMG Galerkin integer workspace");
+        LIS_SCALAR *new_a=(LIS_SCALAR *)lis_malloc(ws*sizeof(LIS_SCALAR),"MFAMG Galerkin accumulator");
+        if(!new_i || !new_a) {
+            if(!new_i) LIS_SETERR_MEM(ni*sizeof(LIS_INT));
+            else LIS_SETERR_MEM(ws*sizeof(LIS_SCALAR));
+            lis_free(new_i); lis_free(new_a);
+            err=LIS_OUT_OF_MEMORY;
+            goto done;
+        }
+        lis_mfamg_galerkin_work_free(work);
+        work->index=new_i; work->acc=new_a;
+        work->index_capacity=ni; work->acc_capacity=ws;
+    }
+    agg_ptr=work->index;
+    agg_rows=agg_ptr+parts[0];
+    mark=agg_rows+parts[1];
+    tl=mark+parts[2];
+    cnt=tl+parts[3];
+    fillpos=cnt+parts[4];
+    acc=work->acc;
     ptr = (LIS_INT *)lis_malloc(((size_t)nc+1)*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::ptr");
-    acc = (LIS_SCALAR *)lis_malloc(ws*sizeof(LIS_SCALAR),"lis_mfamg_create_coarse_csr::acc");
 
     cap = nc;
     if(cap<256) cap = 256;
@@ -7811,14 +7873,8 @@ lis_mfamg_create_coarse_csr(
         agg_ptr[a+1]++;
     }
     for(a=0;a<nagg;a++) agg_ptr[a+1] += agg_ptr[a];
-    {
-        LIS_INT *fillpos;
-        fillpos = (LIS_INT *)lis_malloc((size_t)nagg*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::fillpos");
-        if(fillpos==NULL) { LIS_SETERR_MEM((size_t)nagg*sizeof(LIS_INT)); err = LIS_OUT_OF_MEMORY; goto done; }
-        for(a=0;a<nagg;a++) fillpos[a] = agg_ptr[a];
-        for(i=0;i<n;i++) agg_rows[fillpos[level->aggregate[i]]++] = i;
-        lis_free(fillpos);
-    }
+    for(a=0;a<nagg;a++) fillpos[a] = agg_ptr[a];
+    for(i=0;i<n;i++) agg_rows[fillpos[level->aggregate[i]]++] = i;
     memset(mark,0,ws*sizeof(LIS_INT));
 
     nzc = 0;
@@ -8013,13 +8069,8 @@ lis_mfamg_create_coarse_csr(
     out->nc = 0;
 
 done:
-    if(agg_ptr) lis_free(agg_ptr);
-    if(agg_rows) lis_free(agg_rows);
-    if(mark) lis_free(mark);
-    if(tl) lis_free(tl);
-    if(cnt) lis_free(cnt);
+    lis_mfamg_galerkin_work_free(&local);
     if(ptr) lis_free(ptr);
-    if(acc) lis_free(acc);
     if(index) lis_free(index);
     if(value) lis_free(value);
     return err;
@@ -8456,7 +8507,7 @@ lis_precon_mfamg_build_serial_coarse_for_test(
             max_row_nnz,
             cols,
             vals,
-            &coarse_level);
+            &coarse_level,NULL);
 
     if(err)
         goto cleanup;
@@ -9660,7 +9711,7 @@ lis_mfamg_extend_hierarchy_multivector(
             /* sparse Galerkin product, no dense nc x nc workspace */
             err = lis_mfamg_create_coarse_csr(
                 level->A->comm, level->A, level, LIS_TRUE,
-                max_row_nnz, cols, vals, next_level);
+                max_row_nnz, cols, vals, next_level,state);
             if(err)
                 goto fail;
         }
@@ -10089,7 +10140,7 @@ lis_mfamg_extend_hierarchy(
             /* sparse Galerkin product, no dense nc x nc workspace */
             err = lis_mfamg_create_coarse_csr(
                 level->A->comm, level->A, level, LIS_FALSE,
-                max_row_nnz, cols, vals, next_level);
+                max_row_nnz, cols, vals, next_level,state);
             if(err)
                 goto fail;
         }
@@ -14308,6 +14359,8 @@ lis_precon_create_mfamg_impl(
     state->level_capacity =
         LIS_MFAMG_MAX_LEVELS;
 
+    if(solver->mfamg_galerkin_cache_mib>=0 && solver->mfamg_galerkin_cache_mib<=1024)
+        state->galerkin_budget=(size_t)solver->mfamg_galerkin_cache_mib*1024*1024;
     state->smoother_block_size =
         solver->mfamg_block_size;
     state->vcycle_smooth_steps =
@@ -14784,7 +14837,7 @@ lis_precon_create_mfamg_impl(
                 max_row_nnz,
                 cols,
                 vals,
-                coarse_level);
+                coarse_level,state);
         lis_free(vals);
         lis_free(cols);
         if(err)
@@ -15587,7 +15640,7 @@ lis_mfamg_refresh_serial_scalar_numeric(
             level->A->comm, level->A, level, LIS_FALSE,
             state->refresh_row_capacity,
             state->refresh_cols, state->refresh_vals,
-            &replacement);
+            &replacement,state);
         if(err)
             goto fail;
 

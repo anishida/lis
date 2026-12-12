@@ -422,6 +422,12 @@ testmfamgilutp_SOURCES = testmfamgilutp.c
 testmfamgilutp_LDADD = $(LDADD) -lm
 TESTS += testmfamgilutp$(EXEEXT)
 
+# Threaded ILUT and ILUT-RAS block factorization.
+test_PROGRAMS += testilutras
+testilutras_SOURCES = testilutras.c
+testilutras_LDADD = $(LDADD) -lm
+TESTS += testilutras$(EXEEXT)
+
 # Opt-in generic static condensation and contact-aware solver integration.
 test_PROGRAMS += testcondense_core testcomposite_core testcondense_lis testcondense_oom
 testcondense_core_SOURCES = testcondense_core.c

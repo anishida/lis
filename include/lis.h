@@ -162,7 +162,7 @@ extern "C" {
 #define LIS_EOPTIONS_SWITCH_MAXITER 11
 #define LIS_EOPTIONS_RVAL 12
 
-#define LIS_PARAMS_LEN 16
+#define LIS_PARAMS_LEN 17
 #define LIS_PARAMS_RESID LIS_OPTIONS_LEN+0
 #define LIS_PARAMS_OMEGA LIS_OPTIONS_LEN+1
 #define LIS_PARAMS_RELAX LIS_OPTIONS_LEN+2
@@ -179,6 +179,7 @@ extern "C" {
 #define LIS_PARAMS_RESID_WEIGHT LIS_OPTIONS_LEN+13
 #define LIS_PARAMS_SAAMG_THETA LIS_OPTIONS_LEN+14
 #define LIS_PARAMS_ILU_PIVOT_TOL LIS_OPTIONS_LEN+15
+#define LIS_PARAMS_ILUTRAS_BUDGET LIS_OPTIONS_LEN+16
 
 #define LIS_EPARAMS_LEN 3
 #define LIS_EPARAMS_RESID LIS_EOPTIONS_LEN+0
@@ -330,7 +331,7 @@ extern "C" {
 #define LIS_PRECONNAME_MAX 10
 #define LIS_PRECON_REGISTER_MAX 10
 
-#define LIS_PRECON_TYPE_LEN 15
+#define LIS_PRECON_TYPE_LEN 16
 #define LIS_PRECON_TYPE_NONE 0
 #define LIS_PRECON_TYPE_JACOBI 1
 #define LIS_PRECON_TYPE_ILU 2
@@ -346,6 +347,7 @@ extern "C" {
 #define LIS_PRECON_TYPE_MFAMG 12
 #define LIS_PRECON_TYPE_MFAMG_ILUTP 13
 #define LIS_PRECON_TYPE_KKT 14
+#define LIS_PRECON_TYPE_ILUTRAS 15
 #define LIS_PRECON_TYPE_USERDEF LIS_PRECON_TYPE_LEN
 
 /* Sequence policy selection. */
@@ -916,6 +918,8 @@ struct LIS_MATRIX_ILU_STRUCT
 	LIS_INT **index;
 	LIS_SCALAR **value;
 	LIS_SCALAR ***values;
+	void *chunk;
+	LIS_INT factor_blocks; /* logical OpenMP partition, zero for legacy factors */
 };
 typedef struct LIS_MATRIX_ILU_STRUCT *LIS_MATRIX_ILU;
 
@@ -980,6 +984,11 @@ struct LIS_PRECON_STRUCT
 	float *ilutp_fp32_l, *ilutp_fp32_u;
 	/* Built-in saddle-point preconditioner owns an immutable snapshot. */
 	struct LIS_KKT_STRUCT *kkt;
+
+	LIS_INT *bptr;
+	LIS_INT *bindex;
+	LIS_INT *rptr;
+	LIS_INT *rindex;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 
@@ -1228,6 +1237,9 @@ struct LIS_SOLVER_STRUCT
 	LIS_INT sequence_mfamg_max_age, sequence_mfamg_iteration_budget;
 	/* Opt-in symmetric two-sided near-nullspace correction. */
 	LIS_INT near_nullspace_balanced;
+	/* Experimental per-solver setup policy, appended to preserve offsets. */
+	LIS_INT ilut_ras_view, mfamg_galerkin_cache_mib;
+	LIS_INT sequence_precon_ilut_ras_view, sequence_precon_mfamg_galerkin_cache_mib;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

@@ -244,8 +244,15 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full, LIS_
     if(!rcm && !scale && pc->ilutp_swap_count<=0)
         goto cleanup;
 
+    if(mode==1) {
+        LIS_INT ln=0,un=0;
+        for(i=0;i<N;i++){ln+=pc->L->nnz[i];un+=pc->U->nnz[i];}
+        if((ln>0)!=(pc->L->chunk!=NULL) || (un>0)!=(pc->U->chunk!=NULL))
+            goto cleanup;
+    }
     if(mode==2)
     {
+        if(pc->L->chunk || pc->U->chunk)goto cleanup;
         if(!pc->ilutp_fp32_l || !pc->ilutp_fp32_u)goto cleanup;
         for(i=0;i<N;i++)
             if(pc->L->value[i] || pc->U->value[i])goto cleanup;
@@ -1425,6 +1432,302 @@ done:
     return failed;
 }
 
+
+#if !defined(USE_MPI)
+/* Compare both RAS architectures and the compact export against dense
+ * independent domain solves. Exercise both -ilut_ras_view 0 and 1. */
+static int same_factor_rows(const LIS_ILU_CSR_EXPORT *a,const LIS_ILU_CSR_EXPORT *b)
+{
+    size_t n=(size_t)a->n,nnz=(size_t)a->nnz;
+    return a->n==b->n && a->nnz==b->nnz &&
+        !memcmp(a->ptr,b->ptr,(n+1)*sizeof(*a->ptr)) &&
+        !memcmp(a->index,b->index,nnz*sizeof(*a->index)) &&
+        !memcmp(a->value,b->value,nnz*sizeof(*a->value));
+}
+static int same_domain_factors(const LIS_ILUTP_BLOCK_EXPORT *a,
+    const LIS_ILUTP_BLOCK_EXPORT *b)
+{
+    size_t n=(size_t)a->n;
+    return a->n==b->n && a->factor_epoch!=b->factor_epoch &&
+        !memcmp(a->global,b->global,n*sizeof(*a->global)) &&
+        !memcmp(a->row_perm,b->row_perm,n*sizeof(*a->row_perm)) &&
+        !memcmp(a->col_perm,b->col_perm,n*sizeof(*a->col_perm)) &&
+        !memcmp(a->diag,b->diag,n*sizeof(*a->diag)) &&
+        !memcmp(a->row_scale,b->row_scale,n*sizeof(*a->row_scale)) &&
+        !memcmp(a->col_scale,b->col_scale,n*sizeof(*a->col_scale)) &&
+        same_factor_rows(&a->L,&b->L) && same_factor_rows(&a->U,&b->U);
+}
+static int check_ras_domain_export(int view,int scaled,int full)
+{
+    enum { M=9 };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,adj=NULL,unit=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_ILUTP_BLOCK_EXPORT v={0},reference[3]={{0}};
+    LIS_ILUTP_DISJOINT_EXPORT block_factor={0};
+    LIS_INT *ptr=NULL,*ind=NULL;
+    LIS_SCALAR *val=NULL;
+    double mat[M][M],dense[M][M+1],work[M],expected[M],packed[M],tmp;
+    LIS_INT i,j,k,d,t,nz=0,pos=0,g,q,overlap,pivot;
+    int fail=1,expect_direct=view && !scaled;
+    uint64_t previous_epoch=0,epoch=0;
+    char options[512];
+#ifdef _OPENMP
+    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
+    omp_set_dynamic(0);
+#endif
+    if(sizeof(LIS_SCALAR)!=sizeof(double)) { fail=0; goto done; }
+    for(i=0;i<M;i++) for(j=0;j<M;j++) {
+        mat[i][j]=(i==j)?(i==0?0.0:8.0+0.1*i):
+            (i==j+1 || j==i+1 ? -0.5-0.1*(i+j):0.0);
+    }
+    mat[0][1]=3.0; mat[1][0]=2.0;
+    for(i=0;i<M;i++) for(j=0;j<M;j++) if(mat[i][j]!=0.0) nz++;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,M) ||
+       lis_matrix_malloc_csr(M,nz,&ptr,&ind,&val)) goto done;
+    ptr[0]=0;
+    for(i=0;i<M;i++) {
+        for(j=0;j<M;j++) if(mat[i][j]!=0.0) {
+            ind[pos]=j;val[pos++]=(LIS_SCALAR)mat[i][j];
+        }
+        ptr[i+1]=pos;
+    }
+    if(lis_matrix_set_csr(nz,ptr,ind,val,A)) goto done;
+    ptr=NULL;ind=NULL;val=NULL;
+    if(lis_matrix_assemble(A) || lis_vector_duplicate(A,&b) ||
+       lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&adj) ||
+       lis_vector_duplicate(A,&unit)) goto done;
+    for(i=0;i<M;i++) b->value[i]=(LIS_SCALAR)(1.0+0.2*i);
+
+    for(overlap=0;overlap<=2;overlap++) {
+        if(lis_solver_create(&solver) || lis_solver_set_matrix(A,solver)) goto done;
+        snprintf(options,sizeof(options),
+            "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 1 "
+            "-ilutp_full %d -ilutp_full_limit 10000 -ilut_rcm %d "
+            "-ilut_row_scale %d -ilut_equil %d -scale none "
+            "-ilut_ras_domains 3 -ilut_ras_overlap %d -ilut_schur 0 "
+            "-ilut_ras_view %d -ilut_drop 0.01 -ilut_rate 2",
+            full,scaled,scaled,scaled,(int)overlap,view);
+        if(lis_solver_set_option(options,solver)) goto done;
+#ifdef _OPENMP
+        omp_set_num_threads(3);
+#endif
+        if(lis_precon_create(solver,&pc)) goto done;
+        solver->precon=pc;
+        if(lis_psolve_ilut_ras(solver,b,x)) goto done;
+        for(i=0;i<M;i++) expected[i]=packed[i]=NAN;
+        epoch=0;
+        for(d=0;d<3;d++) {
+            if(lis_ilutp_ras_export_domain(solver,d,&v) ||
+               v.n<1 || v.n>M || v.direct!=expect_direct || v.overlap!=overlap ||
+               !v.factor_epoch || v.factor_epoch==previous_epoch ||
+               (d && v.factor_epoch!=epoch)) goto done;
+            epoch=v.factor_epoch;
+            {
+                int reach[M]={0},old[M],depth,expected_count=0;
+                for(i=v.core_begin;i<v.core_end;i++) reach[i]=1;
+                for(depth=0;depth<overlap;depth++) {
+                    memcpy(old,reach,sizeof(reach));
+                    for(i=0;i<M;i++) if(old[i])
+                        for(j=0;j<M;j++) if(mat[i][j]!=0.0) reach[j]=1;
+                }
+                for(i=0;i<M;i++) if(reach[i]) {
+                    if(expected_count>=v.n || v.global[expected_count]!=i) goto done;
+                    expected_count++;
+                }
+                if(expected_count!=v.n) goto done;
+            }
+            for(i=0;i<v.n;i++) {
+                for(j=0;j<v.n;j++) dense[i][j]=mat[v.global[i]][v.global[j]];
+                dense[i][v.n]=(double)b->value[v.global[i]];
+                work[i]=(double)b->value[v.global[v.row_perm[i]]]*v.row_scale[i];
+            }
+            /* Exact dense comparison only in full-fill mode. */
+            if(full) {
+            for(k=0;k<v.n;k++) {
+                pivot=k;
+                for(i=k+1;i<v.n;i++) if(fabs(dense[i][k])>fabs(dense[pivot][k])) pivot=i;
+                if(fabs(dense[pivot][k])<1e-14) goto done;
+                for(j=k;j<=v.n;j++) {
+                    tmp=dense[k][j];dense[k][j]=dense[pivot][j];dense[pivot][j]=tmp;
+                }
+                for(i=k+1;i<v.n;i++) {
+                    tmp=dense[i][k]/dense[k][k];
+                    for(j=k+1;j<=v.n;j++) dense[i][j]-=tmp*dense[k][j];
+                    dense[i][k]=0.0;
+                }
+            }
+            for(i=v.n;i-->0;) {
+                for(j=i+1;j<v.n;j++) dense[i][v.n]-=dense[i][j]*dense[j][v.n];
+                dense[i][v.n]/=dense[i][i];
+                g=v.global[i];
+                if(g>=v.core_begin && g<v.core_end) expected[g]=dense[i][v.n];
+            }
+            }
+            /* Packed triangular action in the precise exported order. */
+            for(i=0;i<v.n;i++) for(t=v.L.ptr[i];t<v.L.ptr[i+1];t++)
+                work[i]-=v.L.value[t]*work[v.L.index[t]];
+            for(i=v.n;i-->0;) {
+                for(t=v.U.ptr[i];t<v.U.ptr[i+1];t++)
+                    work[i]-=v.U.value[t]*work[v.U.index[t]];
+                work[i]*=v.diag[i];
+            }
+            for(i=0;i<v.n;i++) {
+                q=v.col_perm[i];g=v.global[v.row_perm[q]];
+                if(g>=v.core_begin && g<v.core_end) packed[g]=work[i]*v.col_scale[q];
+            }
+            if(expect_direct && !full) { reference[d]=v; memset(&v,0,sizeof(v)); }
+            lis_ilutp_ras_export_destroy(&v);
+        }
+        for(i=0;i<M;i++)
+            if(!isfinite(packed[i]) || !isfinite((double)x->value[i]) ||
+               (full && (!isfinite(expected[i]) || fabs(expected[i]-(double)x->value[i])>1e-10)) ||
+               fabs(packed[i]-(double)x->value[i])>1e-12)
+                goto done;
+        if(expect_direct && overlap==0) {
+            if(lis_ilutp_ras_export_disjoint(solver,&block_factor) ||
+               block_factor.n!=M || block_factor.factor_epoch!=epoch)goto done;
+            for(i=0;i<M;i++)
+                work[i]=(double)b->value[block_factor.perm[i]]*block_factor.row_scale[i];
+            for(i=0;i<M;i++)for(j=0;j<block_factor.L->nnz[i];j++)
+                work[i]-=block_factor.L->value[i][j]*work[block_factor.L->index[i][j]];
+            for(i=M;i-->0;) {
+                for(j=0;j<block_factor.U->nnz[i];j++)
+                    work[i]-=block_factor.U->value[i][j]*work[block_factor.U->index[i][j]];
+                work[i]*=block_factor.diag[i];
+            }
+            for(i=0;i<M;i++) {
+                q=block_factor.colperm[i];
+                g=block_factor.perm[q];
+                if(fabs(work[i]*block_factor.col_scale[q]-(double)x->value[g])>1e-12)
+                    goto done;
+            }
+            lis_ilutp_ras_export_disjoint_destroy(&block_factor);
+        } else if(lis_ilutp_ras_export_disjoint(solver,&block_factor)!=LIS_ERR_NOT_IMPLEMENTED)
+            goto done;
+        if(expect_direct) {
+            /* Explicit transpose of the actual forward action, not an
+             * independently repeated implementation of the adjoint kernel. */
+            if(lis_psolveh_dispatch(solver,b,adj)) goto done;
+            for(j=0;j<M;j++) {
+                tmp=0;
+                for(i=0;i<M;i++) unit->value[i]=(LIS_SCALAR)(i==j);
+                if(lis_psolve_dispatch(solver,unit,x)) goto done;
+                for(i=0;i<M;i++) tmp+=(double)x->value[i]*(double)b->value[i];
+                if(fabs(tmp-(double)adj->value[j])>1e-12*(1+fabs(tmp))) goto done;
+            }
+            if(lis_vector_copy(b,unit) || lis_psolveh_dispatch(solver,unit,unit)) goto done;
+            for(i=0;i<M;i++) if(unit->value[i]!=adj->value[i]) goto done;
+        } else if(lis_psolveh_ilut_ras(solver,b,adj)!=LIS_ERR_NOT_IMPLEMENTED) goto done;
+        if(expect_direct && !full) {
+            /* Rebuild on the exact same matrix with the legacy architecture.
+             * A new factor epoch is required even if every byte agrees. */
+            solver->precon=NULL;
+            lis_precon_destroy(pc);pc=NULL;
+            if(lis_solver_set_option("-ilut_ras_view 0",solver) ||
+               lis_precon_create(solver,&pc)) goto done;
+            solver->precon=pc;
+            for(d=0;d<3;d++) {
+                if(lis_ilutp_ras_export_domain(solver,d,&v) || v.direct ||
+                   !same_domain_factors(&v,&reference[d])) goto done;
+                lis_ilutp_ras_export_destroy(&reference[d]);
+                lis_ilutp_ras_export_destroy(&v);
+            }
+        }
+        previous_epoch=epoch;
+        /* Marking a different generation must prevent stale snapshot export. */
+        A->value_generation++;
+        if(lis_ilutp_ras_export_domain(solver,0,&v)!=LIS_ERR_ILL_ARG || v.n)
+            goto done;
+        solver->precon=NULL;
+        lis_precon_destroy(pc);pc=NULL;
+        lis_solver_destroy(solver);solver=NULL;
+    }
+    fail=0;
+done:
+    lis_ilutp_ras_export_destroy(&v);
+    for(d=0;d<3;d++) lis_ilutp_ras_export_destroy(&reference[d]);
+    lis_ilutp_ras_export_disjoint_destroy(&block_factor);
+    if(solver) solver->precon=NULL;
+    if(pc) lis_precon_destroy(pc);
+    if(solver) lis_solver_destroy(solver);
+    if(unit) lis_vector_destroy(unit);
+    if(adj) lis_vector_destroy(adj);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    lis_free(ptr);lis_free(ind);lis_free(val);
+#ifdef _OPENMP
+    omp_set_num_threads(old_threads);omp_set_dynamic(old_dynamic);
+#endif
+    printf("ILUTP RAS domain snapshot direct=%d %s\n",expect_direct,fail?"FAIL":"PASS");
+    return fail;
+}
+static int check_many_direct_domains(void)
+{
+    enum { ROWS=67,DOMAINS=32 };
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_ILUTP_BLOCK_EXPORT v={0};
+    LIS_INT i,d,overlap,rc;
+    int fail=1;
+    char opt[256];
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,ROWS))
+        goto done;
+    for(i=0;i<ROWS;i++) {
+        /* RCO->CSR preserves insertion order; direct view needs sorted rows. */
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,A))goto done;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A))goto done;
+        if(i+1<ROWS && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.5,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
+       lis_vector_set_all(1.0,b)) goto done;
+    for(overlap=0;overlap<=2;overlap++) {
+        if(lis_solver_create(&s) || lis_solver_set_matrix(A,s)) goto done;
+        snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -ilutp 1 "
+            "-ilutp_full 1 -ilutp_threshold 1 -ilut_ras_domains %d "
+            "-ilut_ras_overlap %d -ilut_ras_view 1",DOMAINS,(int)overlap);
+        if(lis_solver_set_option(opt,s))goto done;
+        rc=lis_precon_create(s,&pc);
+        if(rc){fprintf(stderr,"32-domain setup overlap=%d rc=%d\n",(int)overlap,(int)rc);goto done;}
+        s->precon=pc;
+        for(d=0;d<DOMAINS;d++) {
+            LIS_INT start=d*ROWS/DOMAINS,end=(d+1)*ROWS/DOMAINS;
+            LIS_INT lo=start>overlap?start-overlap:0;
+            LIS_INT hi=end+overlap<ROWS?end+overlap:ROWS;
+            if(lis_ilutp_ras_export_domain(s,d,&v) || !v.direct ||
+               v.domains!=DOMAINS || v.core_begin!=start || v.core_end!=end ||
+               v.n!=hi-lo) goto done;
+            for(i=0;i<v.n;i++) if(v.global[i]!=lo+i)goto done;
+            lis_ilutp_ras_export_destroy(&v);
+        }
+        if(lis_psolve_dispatch(s,b,x) || lis_psolveh_dispatch(s,b,x))goto done;
+        s->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+        if(lis_solver_set_option("-ilut_ras_view 0",s))goto done;
+        rc=lis_precon_create(s,&pc);
+        if(rc!=LIS_ERR_NOT_IMPLEMENTED || pc)goto done;
+        lis_solver_destroy(s);s=NULL;
+    }
+    fail=0;
+done:
+    lis_ilutp_ras_export_destroy(&v);
+    if(s)s->precon=NULL;
+    if(pc)lis_precon_destroy(pc);
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(A)lis_matrix_destroy(A);
+    printf("32 direct RAS domains with overlap 0..2 %s\n",fail?"FAIL":"PASS");
+    return fail;
+}
+
+#endif
+
 int main(int argc,char **argv)
 {
     int failed=0;
@@ -1457,6 +1760,12 @@ int main(int argc,char **argv)
     failed|=check_native_fp32();
     failed|=check_fp32_range_and_guards();
     failed|=check_direct_symbolic_layout();
+    failed|=check_ras_domain_export(0,0,1);
+    failed|=check_ras_domain_export(1,0,1);
+    failed|=check_ras_domain_export(1,1,1);
+    failed|=check_ras_domain_export(0,0,0);
+    failed|=check_ras_domain_export(1,0,0);
+    failed|=check_many_direct_domains();
 #endif
     failed|=check_no_swap_kernel();
     failed|=check_option_replace();

@@ -1,5 +1,9 @@
 Next release (unreleased)
 
+  - Integrated the block ILUT/ILUTRAS port of PR #314, preserving the existing default ILUT rate/drop and explicit relative-pivot contract for ordinary ILUT. Scalar factor rows use the shared ILU arena, with tracked OOM cleanup and setup-time logical block counts for forward and adjoint solves. In-block duplicate off-diagonal entries are rejected; this is not global CSR validation. Fixed a pre-existing duplicate JAD workspace allocation during RCO assembly.
+
+  - Improved OpenMP CSR/BSR ILU(k) and CSR ILUC workspace scalability and logical block scheduling, including double-double forward and adjoint application. Compatibility note: these OpenMP setup paths now reject duplicate off-diagonal entries encountered within a logical factor block with LIS_ERR_ILL_ARG, rather than allowing duplicate entries to corrupt local workspace indexing. This is not a global CSR validation or automatic coalescing step; callers with duplicate sparse entries should combine them before setup.
+
   - Experimental opt-in native OpenCL backend for real FP64/int32 CSR, resident Krylov methods, supported ILU/MFAMG preconditioners, FP32/mixed precision and MPI/multi-device operation. Dynamic runtime loading, CPU fallback, and independent FP64 residual certification; no new mandatory external numerical dependencies. Performance-branch hardware results predate this release synchronization.
 
 Version 2.1.27 (December 8, 2026)

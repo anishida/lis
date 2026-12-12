@@ -463,11 +463,67 @@ done:
     return rc;
 }
 
+
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+/* A pivoted disjoint RAS factor is representable by the resident triangular
+ * kernels. An overlapping factor is not: require a correct CPU fallback. */
+static int ras_view_case(int overlap,int strict)
+{
+    enum { N=12,D=3 };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,r=NULL,want=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_INT i,status;
+    LIS_REAL rn,bn;
+    unsigned long before=lis_opencl_certified_count(),delta;
+    char opt[256];
+    int fail=1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
+    for(i=0;i<N;i++) {
+        /* The native RCO conversion preserves insertion order. */
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,i%4==1?2.0:-0.25,A))goto done;
+        if(i%4 && lis_matrix_set_value(LIS_INS_VALUE,i,i,8.0,A))goto done;
+        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,i%4==0?3.0:-0.5,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
+       lis_vector_duplicate(A,&r) || lis_vector_duplicate(A,&want) ||
+       lis_solver_create(&s))goto done;
+    for(i=0;i<N;i++)want->value[i]=1.0+0.125*i;
+    if(lis_matvec(A,want,b) || lis_vector_set_all(0.0,x))goto done;
+    snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -print none "
+        "-restart 12 -maxiter 300 -maxiter_noimp 0 -initx_zeros true -tol 1e-6 -ilutp 1 -ilutp_full 1 "
+        "-ilutp_threshold 1 -ilut_ras_domains %d -ilut_ras_overlap %d -ilut_ras_view 1",D,overlap);
+    if(lis_solver_set_option(opt,s) || lis_solve(A,b,x,s) ||
+       lis_solver_get_status(s,&status) || status!=LIS_SUCCESS ||
+       lis_matvec(A,x,r) || lis_vector_axpy(-1.0,b,r) ||
+       lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+       !(bn>0) || !(rn/bn<=1e-6))goto done;
+    delta=lis_opencl_certified_count()-before;
+    if((overlap && delta) || (!overlap && strict && delta!=1)) {
+        fprintf(stderr,"RAS certification mismatch: overlap=%d actual=%lu strict=%d\n",overlap,delta,strict);
+        goto done;
+    }
+    printf("DIRECT_RAS_OPENCL overlap=%d certification=%lu residual=%.9g PASS\n",
+        overlap,delta,(double)(rn/bn));
+    fail=0;
+done:
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(r)lis_vector_destroy(r);
+    if(want)lis_vector_destroy(want);
+    if(A)lis_matrix_destroy(A);
+    if(fail)fprintf(stderr,"DIRECT_RAS_OPENCL overlap=%d FAIL\n",overlap);
+    return fail;
+}
+#endif
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0,block=0,tns=0,isai=0,fsai=0,recycle=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,block=0,tns=0,isai=0,fsai=0,recycle=0,ras_view=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--ras-view"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
         else if(!strcmp(argv[1],"--block-spmm")) block=1;
@@ -475,6 +531,7 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[1],"--isai")) isai=1;
         else if(!strcmp(argv[1],"--fsai")) fsai=1;
         else if(!strcmp(argv[1],"--recycle")) recycle=1;
+        else if(!strcmp(argv[1],"--ras-view")) ras_view=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -497,6 +554,14 @@ int main(int argc,char **argv)
         lis_finalize();return 1;
     }
 #endif
+    if(ras_view) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        rc=ras_view_case(0,strict);rc|=ras_view_case(1,strict);
+#else
+        rc=77;
+#endif
+        lis_finalize();return rc;
+    }
     if(recycle) {
         rc=recycle_sequence(strict,0,0);rc|=recycle_sequence(strict,1,0);
         rc|=recycle_sequence(strict,0,1);rc|=recycle_sequence(strict,1,1);
