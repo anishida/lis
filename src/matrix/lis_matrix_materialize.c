@@ -2488,34 +2488,7 @@ LIS_INT lis_split_auto_session_configure_class(LIS_SPLIT_AUTO_SESSION s,
 }
 
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
-/* Scaled sum of squares: no transcendental call per vector entry.
- * Keep intermediate squares in [0,1] even where long double == double. */
-typedef struct { long double scale,ssq; } embedding_norm;
-static void embedding_norm_add(embedding_norm *n,long double value)
-{
-    long double a=fabsl(value),r;
-    if(!isfinite(a))
-    {
-        n->scale=a;
-        return;
-    }
-    if(!isfinite(n->scale) || a==0)return;
-    if(n->scale<a)
-    {
-        r=n->scale/a;
-        n->ssq=1+n->ssq*r*r;
-        n->scale=a;
-    }
-    else
-    {
-        r=a/n->scale;
-        n->ssq+=r*r;
-    }
-}
-static long double embedding_norm_value(const embedding_norm *n)
-{
-    return n->scale*sqrtl(n->ssq);
-}
+#include "lis_embedding_norm_private.h"
 
 static LIS_INT auto_certify_physical(LIS_MATRIX A,const double *rhs,
     LIS_VECTOR trial,LIS_VECTOR ax,LIS_REAL tol,LIS_REAL *relative)
