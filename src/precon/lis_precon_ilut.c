@@ -855,6 +855,13 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 	switch( solver->A->matrix_type )
 	{
 	case LIS_MATRIX_CSR:
+		if( solver->precon_half_mode==LIS_PRECON_HALF_OFF &&
+		    solver->ilutp_enabled!=LIS_ILUTP_FP32 && !solver->ilutp_full &&
+		    !solver->ilutp_symbolic && !solver->ilutp_md && !solver->ilutp_reuse &&
+		    (solver->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DEFAULT ||
+		     !(solver->ilutp_enabled || solver->ilut_row_scale || solver->ilut_equil)) )
+			err = lis_precon_create_ilutblk(solver,precon);
+		else
 		err = (solver->ilut_rcm || solver->ilut_row_scale ||
 		       solver->ilutp_enabled || solver->ilut_equil) ?
 			lis_ilut_ordered_create(solver,precon) :
@@ -1854,11 +1861,11 @@ LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	}
 	if(solver && solver->precon && solver->precon->ilut_ras)
 		return lis_psolve_ilut_ras(solver,B,X);
+	if(solver && solver->precon && solver->precon->bptr)
+		return lis_psolve_ilutblk(solver,B,X);
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,0);
-	if(solver && solver->precon && solver->precon->bptr)
-		return lis_psolve_ilutblk(solver,B,X);
 #ifdef _OPENMP
 	LIS_INT i,j,jj,n;
 	LIS_INT nprocs,my_rank,is,ie;
@@ -2110,11 +2117,11 @@ LIS_INT lis_psolveh_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		    "ILUT RAS adjoint apply has not been implemented");
 		return LIS_ERR_NOT_IMPLEMENTED;
 	}
+	if(solver && solver->precon && solver->precon->bptr)
+		return lis_psolveh_ilutblk(solver,B,X);
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,1);
-	if(solver && solver->precon && solver->precon->bptr)
-		return lis_psolveh_ilutblk(solver,B,X);
 #ifdef _OPENMP
 	LIS_INT i,j,jj,n;
 	LIS_INT is,ie,my_rank,nprocs;

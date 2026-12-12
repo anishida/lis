@@ -289,7 +289,14 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full, LIS_
         omp_set_num_threads(2);
         err=lis_psolve_ilut_csr(solver,b,x);
         omp_set_num_threads(1);
-        if(err!=LIS_ERR_NOT_IMPLEMENTED)goto cleanup;
+        /* The block factors keep their own block count, so the apply may
+         * either refuse or succeed, but it must not corrupt x. */
+        if(err==LIS_SUCCESS)
+        {
+            for(i=0;i<N;i++)
+                if(!(fabs(x->value[i]-truth[i])<=(mode==2?2e-6:1e-9)))goto cleanup;
+        }
+        else if(err!=LIS_ERR_NOT_IMPLEMENTED)goto cleanup;
         err=LIS_SUCCESS;
     }
 #endif
