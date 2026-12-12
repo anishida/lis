@@ -167,7 +167,6 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgfineagg$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testilutras$(EXEEXT) \
 	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
 	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
 	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
@@ -858,9 +857,6 @@ testmfamggalerkin_DEPENDENCIES =
 am_testmfamgilutp_OBJECTS = testmfamgilutp.$(OBJEXT)
 testmfamgilutp_OBJECTS = $(am_testmfamgilutp_OBJECTS)
 testmfamgilutp_DEPENDENCIES = $(am__DEPENDENCIES_1)
-am_testilutras_OBJECTS = testilutras.$(OBJEXT)
-testilutras_OBJECTS = $(am_testilutras_OBJECTS)
-testilutras_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testmfamgvcycle_OBJECTS = testmfamgvcycle.$(OBJEXT)
 testmfamgvcycle_OBJECTS = $(am_testmfamgvcycle_OBJECTS)
 testmfamgvcycle_DEPENDENCIES = $(am__DEPENDENCIES_1)
@@ -1291,8 +1287,6 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testmfamgdeepmerge.Po \
 	./$(DEPDIR)/testmfamgfineagg.Po \
 	./$(DEPDIR)/testmfamggalerkin.Po ./$(DEPDIR)/testmfamgilutp.Po \
-	./$(DEPDIR)/testilutras.Po \
-	 \
 	./$(DEPDIR)/testmfamgvcycle.Po \
 	./$(DEPDIR)/testnearnullspace.Po \
 	./$(DEPDIR)/testnullspacecandidates.Po \
@@ -1461,7 +1455,6 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testmfamg_SOURCES) $(testmfamgdeepmerge_SOURCES) \
 	$(testmfamgfineagg_SOURCES) $(testmfamggalerkin_SOURCES) \
 	$(testmfamgilutp_SOURCES) $(testmfamgvcycle_SOURCES) \
-	$(testilutras_SOURCES) \
 	$(testnearnullspace_SOURCES) \
 	$(testnullspacecandidates_SOURCES) \
 	$(testnullspacelift_SOURCES) $(testompelastic_SOURCES) \
@@ -1581,7 +1574,6 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testmfamg_SOURCES) $(testmfamgdeepmerge_SOURCES) \
 	$(testmfamgfineagg_SOURCES) $(testmfamggalerkin_SOURCES) \
 	$(testmfamgilutp_SOURCES) $(testmfamgvcycle_SOURCES) \
-	$(testilutras_SOURCES) \
 	$(testnearnullspace_SOURCES) \
 	$(testnullspacecandidates_SOURCES) \
 	$(testnullspacelift_SOURCES) $(testompelastic_SOURCES) \
@@ -2250,7 +2242,6 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
 	testmfamgilutp$(EXEEXT) testcondense_core$(EXEEXT) \
-	testilutras$(EXEEXT) \
 	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
 	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
 	testca_mfamg_profiles.sh testcondense_differential.sh \
@@ -2318,8 +2309,6 @@ testmfamgfineagg_LDADD = $(LDADD) -lm
 testmfamgdeepmerge_SOURCES = testmfamgdeepmerge.c
 testmfamgilutp_SOURCES = testmfamgilutp.c
 testmfamgilutp_LDADD = $(LDADD) -lm
-testilutras_SOURCES = testilutras.c
-testilutras_LDADD = $(LDADD) -lm
 testcondense_core_SOURCES = testcondense_core.c
 testcondense_core_LDADD = $(LDADD) -lm
 testcondense_oom_SOURCES = testcondense_oom.c
@@ -3064,10 +3053,6 @@ testmfamgilutp$(EXEEXT): $(testmfamgilutp_OBJECTS) $(testmfamgilutp_DEPENDENCIES
 	@rm -f testmfamgilutp$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testmfamgilutp_OBJECTS) $(testmfamgilutp_LDADD) $(LIBS)
 
-testilutras$(EXEEXT): $(testilutras_OBJECTS) $(testilutras_DEPENDENCIES) $(EXTRA_testilutras_DEPENDENCIES) 
-	@rm -f testilutras$(EXEEXT)
-	$(AM_V_CCLD)$(LINK) $(testilutras_OBJECTS) $(testilutras_LDADD) $(LIBS)
-
 testmfamgvcycle$(EXEEXT): $(testmfamgvcycle_OBJECTS) $(testmfamgvcycle_DEPENDENCIES) $(EXTRA_testmfamgvcycle_DEPENDENCIES) 
 	@rm -f testmfamgvcycle$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testmfamgvcycle_OBJECTS) $(testmfamgvcycle_LDADD) $(LIBS)
@@ -3530,7 +3515,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgfineagg.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamggalerkin.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgilutp.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutras.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgvcycle.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testnearnullspace.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testnullspacecandidates.Po@am__quote@ # am--include-marker
@@ -4815,13 +4799,6 @@ testmfamgilutp.log: testmfamgilutp$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
-testilutras.log: testilutras$(EXEEXT)
-	@p='testilutras$(EXEEXT)'; \
-	b='testilutras'; \
-	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
-	--log-file $$b.log --trs-file $$b.trs \
-	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
-	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testcondense_core.log: testcondense_core$(EXEEXT)
 	@p='testcondense_core$(EXEEXT)'; \
 	b='testcondense_core'; \
@@ -5245,7 +5222,6 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testmfamgfineagg.Po
 	-rm -f ./$(DEPDIR)/testmfamggalerkin.Po
 	-rm -f ./$(DEPDIR)/testmfamgilutp.Po
-	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testmfamgvcycle.Po
 	-rm -f ./$(DEPDIR)/testnearnullspace.Po
 	-rm -f ./$(DEPDIR)/testnullspacecandidates.Po
@@ -5491,7 +5467,6 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testmfamgfineagg.Po
 	-rm -f ./$(DEPDIR)/testmfamggalerkin.Po
 	-rm -f ./$(DEPDIR)/testmfamgilutp.Po
-	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testmfamgvcycle.Po
 	-rm -f ./$(DEPDIR)/testnearnullspace.Po
 	-rm -f ./$(DEPDIR)/testnullspacecandidates.Po

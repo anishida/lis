@@ -943,7 +943,7 @@ LIS_INT lis_precon_create_ilut_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	    !solver->ilut_rcm && !solver->ilut_row_scale &&
 	    !solver->ilutp_enabled && !solver->ilut_equil )
 	{
-		return lis_precon_create_ilutblk(solver,precon,0.0);
+		return lis_precon_create_ilutblk(solver,precon);
 	}
 
 #ifdef _OPENMP
