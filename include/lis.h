@@ -916,6 +916,7 @@ struct LIS_MATRIX_ILU_STRUCT
 	LIS_INT **index;
 	LIS_SCALAR **value;
 	LIS_SCALAR ***values;
+	void *chunk;
 };
 typedef struct LIS_MATRIX_ILU_STRUCT *LIS_MATRIX_ILU;
 
@@ -980,6 +981,9 @@ struct LIS_PRECON_STRUCT
 	float *ilutp_fp32_l, *ilutp_fp32_u;
 	/* Built-in saddle-point preconditioner owns an immutable snapshot. */
 	struct LIS_KKT_STRUCT *kkt;
+
+	LIS_INT *bptr;
+	LIS_INT *bindex;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 

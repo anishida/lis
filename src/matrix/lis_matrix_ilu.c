@@ -171,6 +171,7 @@ LIS_INT lis_matrix_ilu_setVR(LIS_MATRIX_ILU A)
 LIS_INT lis_matrix_ilu_destroy(LIS_MATRIX_ILU A)
 {
 	LIS_INT i,j;
+	void *c,*next;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -188,6 +189,15 @@ LIS_INT lis_matrix_ilu_destroy(LIS_MATRIX_ILU A)
 				if( A->nnz[i]>0 ) free(A->values[i]);
 			}
 			lis_free2(5,A->bsz,A->nnz,A->index,A->values,A->nnz_ma);
+		}
+		else if( A->chunk )
+		{
+			for(c=A->chunk;c!=NULL;c=next)
+			{
+				next = *(void **)c;
+				lis_free(c);
+			}
+			lis_free2(4,A->nnz,A->index,A->value,A->nnz_ma);
 		}
 		else
 		{
