@@ -404,26 +404,20 @@ top_srcdir = @top_srcdir@
 @DISABLE_TEST_TRUE@MAYBE_TEST = 
 SUBDIRS = include src $(MAYBE_TEST)
 EXTRA_DIST = test/bench_tracked_allocator.c \
-             doc/affine2-auto-session.md \
-	doc/amg-rigid-body-metadata.md \
-	doc/auto-session-real64.md \
-	doc/embedding-build-preflight.md \
-	doc/fea-embedding-integration.md \
-	doc/gesolve-session-real64.md \
-	doc/shared-split-rebind.md \
-	doc/tracked-payload-budget.md \
+	doc/affine2-auto-session.md doc/amg-rigid-body-metadata.md \
+	doc/auto-session-real64.md doc/embedding-build-preflight.md \
+	doc/fea-embedding-integration.md doc/gesolve-session-real64.md \
+	doc/shared-split-rebind.md doc/tracked-payload-budget.md \
 	doc/generic-sparse-real64-view.md \
-	doc/certified-auto-recovery.md \
-	doc/typed-spectral-embedding.md \
+	doc/certified-auto-recovery.md doc/typed-spectral-embedding.md \
 	doc/managed-sparse-fea-metadata.md \
 	examples/fea_embedding/CMakeLists.txt \
 	examples/fea_embedding/embedding_real64.c \
-	examples/fea_embedding/README.md \
-	doc/ilutp.md doc/parametric-csr.md \
-	doc/split-csr-import.md doc/native-fallback.md \
-	doc/ruiz-scaling.md doc/structural-reuse.md \
-	include/lis_matrix_split_view.h doc/vector-mfamg.md \
-	examples/fea_quickstart/ADVANCED.md \
+	examples/fea_embedding/README.md doc/ilutp.md \
+	doc/parametric-csr.md doc/split-csr-import.md \
+	doc/native-fallback.md doc/ruiz-scaling.md \
+	doc/structural-reuse.md include/lis_matrix_split_view.h \
+	doc/vector-mfamg.md examples/fea_quickstart/ADVANCED.md \
 	examples/fea_quickstart/CONTACT.md \
 	examples/fea_quickstart/README.md \
 	examples/fea_quickstart/bench_ilutp_levels.c \
