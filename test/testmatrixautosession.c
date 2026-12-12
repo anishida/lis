@@ -832,12 +832,18 @@ int main(int argc,char **argv)
           LIS_MATRIX_POLICY_CACHED_CSR,LIS_MATRIX_MATERIALIZE_REUSE,
           "options-direct-to-csr"))goto done;
 
-    /* Trial rollback must retire numerical state but keep the unchanged
-     * materialization. A value change must refresh, not rebuild, CSR. */
+    /* Trial rollback retires numerical state and forces one checked
+     * refresh even if the application restores borrowed values without
+     * publishing the generation. The valid CSR topology remains reusable. */
     err=lis_matrix_auto_session_begin_trial(session);if(err)goto done;
     err=lis_matrix_auto_session_rollback_trial(session);if(err)goto done;
     if(solver->sequence_precon!=NULL || solver->recycle_dim!=0 ||
        solver->recycle_valid)goto done;
+    ctx.scale=(LIS_REAL)1.25;
+    err=test_matvec(&ctx,truth,b->value);if(err)goto done;
+    if(test_solve(session,solver,A,b,x,truth,
+          LIS_MATRIX_POLICY_CACHED_CSR,LIS_MATRIX_MATERIALIZE_VALUES,
+          "rollback-csr-refresh-unpublished"))goto done;
     if(test_solve(session,solver,A,b,x,truth,
           LIS_MATRIX_POLICY_CACHED_CSR,LIS_MATRIX_MATERIALIZE_REUSE,
           "rollback-csr-reuse"))goto done;

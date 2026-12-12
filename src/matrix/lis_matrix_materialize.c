@@ -38,7 +38,7 @@ struct LIS_MATRIX_CSR_CACHE_STRUCT
     LIS_MATRIX csr;
     uint64_t structure_stamp;
     uint64_t value_stamp;
-    LIS_INT valid;
+    LIS_INT valid,force_refresh;
     /* Monotonic CSR object revision; refresh of values is not a rebuild. */
     uint64_t epoch;
 };
@@ -687,7 +687,7 @@ lis_matrix_materialize_csr_cached_impl(
         return LIS_SUCCESS;
     }
 
-    if(cache->valid && cache->source==source &&
+    if(cache->valid && !cache->force_refresh && cache->source==source &&
        cache->structure_stamp==structure_stamp &&
        cache->value_stamp==value_stamp)
     {
@@ -720,6 +720,7 @@ lis_matrix_materialize_csr_cached_impl(
             if(err) return err;
 
             cache->value_stamp=value_stamp;
+            cache->force_refresh=LIS_FALSE;
             cache->valid=LIS_TRUE;
             *csr=cache->csr;
             if(action) *action=LIS_MATRIX_MATERIALIZE_VALUES;
@@ -737,6 +738,7 @@ lis_matrix_materialize_csr_cached_impl(
     cache->structure_stamp=structure_stamp;
     cache->value_stamp=value_stamp;
     cache->valid=LIS_TRUE;
+    cache->force_refresh=LIS_FALSE;
     cache->epoch++;
 
     *csr=fresh;
@@ -1429,6 +1431,10 @@ LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION s)
             s->has_selection=LIS_FALSE;
             s->source=NULL;
             s->selected_csr_epoch=0;
+            /* A cutback may restore borrowed values in-place. Verify the
+             * complete pattern and refresh numeric CSR once, even when
+             * the generation is unchanged. No sampled checksum. */
+            if(s->cache)s->cache->force_refresh=LIS_TRUE;
         }
     }
     if(!err)s->trial_active=LIS_FALSE;

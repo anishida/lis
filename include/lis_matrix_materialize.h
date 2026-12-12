@@ -219,8 +219,9 @@ LIS_INT lis_matrix_auto_session_get_array_workspace(
  * The application MUST restore its physical state and publish changed
  * matrix generations (update/mark_values_changed, or mark_structure_changed)
  * before retrying, even when restoring values in the same buffer.
- * Without publication, a retained CSR can be stale. Use reset() if the
- * application cannot uphold the generation contract. */
+ * As a rollback-specific safeguard, the next cached CSR use checks the
+ * complete pattern and refreshes values even if the generation is unchanged.
+ * This does not relax the general generation contract for other consumers. */
 LIS_INT lis_matrix_auto_session_begin_trial(LIS_MATRIX_AUTO_SESSION session);
 LIS_INT lis_matrix_auto_session_commit_trial(LIS_MATRIX_AUTO_SESSION session);
 LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION session);
