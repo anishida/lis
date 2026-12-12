@@ -244,8 +244,8 @@ static int check_managed_embedding_oom(void)
     const double diag[3]={2,3,4};
     const double rhs[3]={2,6,12};
     LIS_SPARSE_REAL64_DESC desc={0};
-    size_t base=lis_test_oom_live(),bytes,used,k,calls,live;
-    LIS_INT err,success;
+    size_t base=lis_test_oom_live(),bytes,used,k,calls;
+    LIS_INT err,certified;
     LIS_MATRIX A=NULL,old=NULL,now=NULL;
     LIS_SPLIT_AUTO_SESSION split=NULL;
     LIS_SPARSE_REAL64_VIEW view=NULL;
@@ -348,46 +348,47 @@ static int check_managed_embedding_oom(void)
     }
     CHECK(k<=256);
 
-    /* First four allocations in certified solve are two temporary
-     * default-precision vectors (struct and payload each). */
-    CHECK(!lis_sparse_auto_session_create(&sparse));
-    CHECK(!lis_sparse_auto_session_configure_class(sparse,LIS_AUTO_CLASS_SPD,1e-12,30,3));
-    CHECK(!lis_sparse_auto_session_bind(sparse,&desc));
-    live=lis_test_oom_live();
-    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL));
-    for(k=1;k<=4;k++)
+    /* Sweep every logical allocation of fresh ordinary/certified solves.
+     * Each ordinal gets an independent, fully configured session, since
+     * previous attempts may have legitimately allocated persistent state.
+     * Existing kernel-level OOM defects should be visible in this test
+     * rather than silently excluded by assuming four allocation sites. */
+    for(certified=0;certified<2;certified++)
     {
-        size_t after;
-        x[0]=x[1]=x[2]=-99;
-        lis_test_oom_begin(k);
-        err=lis_sparse_auto_session_solve_certified(sparse,rhs,x,3,1e-10,
+        for(k=1;k<=512;k++)
+        {
+            CHECK(!lis_sparse_auto_session_create(&sparse));
+            CHECK(!lis_sparse_auto_session_configure_class(sparse,LIS_AUTO_CLASS_SPD,1e-12,30,3));
+            CHECK(!lis_sparse_auto_session_bind(sparse,&desc));
+            x[0]=x[1]=x[2]=-99;
+            lis_test_oom_begin(k);
+            if(certified)
+                err=lis_sparse_auto_session_solve_certified(sparse,rhs,x,3,1e-10,
                     0,NULL,0,&report);
-        lis_test_oom_end();
-        CHECK(err==LIS_OUT_OF_MEMORY);
-        CHECK(x[0]==-99 && x[1]==-99 && x[2]==-99);
-        CHECK(lis_test_oom_live()==live);
-        CHECK(!lis_memory_get_payload_stats(&after,NULL,NULL,NULL) && after==used);
+            else
+                err=lis_sparse_auto_session_solve(sparse,rhs,x,3);
+            calls=lis_test_oom_calls();
+            lis_test_oom_end();
+            if(err)
+            {
+                CHECK(x[0]==-99 && x[1]==-99 && x[2]==-99);
+            }
+            else
+            {
+                CHECK(fabs(x[0]-1)<1e-8 && fabs(x[1]-2)<1e-8 && fabs(x[2]-3)<1e-8);
+            }
+            /* A failure must also leave a usable or recoverable session.
+             * Run without injection before destroying the session. */
+            CHECK(!lis_sparse_auto_session_solve(sparse,rhs,x,3));
+            CHECK(fabs(x[0]-1)<1e-8 && fabs(x[1]-2)<1e-8 && fabs(x[2]-3)<1e-8);
+            lis_sparse_auto_session_destroy(sparse);
+            sparse=NULL;
+            CHECK(lis_test_oom_live()==base);
+            CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
+            if(calls<k){CHECK(!err);break;}
+        }
+        CHECK(k<=512);
     }
-    /* First four allocations of the ordinary solve are its two owned
-     * array vectors. Failed preparation must not publish either vector. */
-    for(k=1;k<=4;k++)
-    {
-        size_t after;
-        x[0]=x[1]=x[2]=-99;
-        lis_test_oom_begin(k);
-        err=lis_sparse_auto_session_solve(sparse,rhs,x,3);
-        lis_test_oom_end();
-        CHECK(err==LIS_OUT_OF_MEMORY);
-        CHECK(x[0]==-99 && x[1]==-99 && x[2]==-99);
-        CHECK(lis_test_oom_live()==live);
-        CHECK(!lis_memory_get_payload_stats(&after,NULL,NULL,NULL) && after==used);
-    }
-    success=lis_sparse_auto_session_solve_certified(sparse,rhs,x,3,1e-10,
-                0,NULL,0,&report)==LIS_SUCCESS;
-    CHECK(success && fabs(x[2]-3)<1e-8);
-    lis_sparse_auto_session_destroy(sparse);
-    CHECK(lis_test_oom_live()==base);
-    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
     puts("MANAGED_EMBEDDING_OOM PASS");
     return 0;
 #endif
