@@ -5,7 +5,23 @@ else
 endif
 SUBDIRS = include src $(MAYBE_TEST)
 
-EXTRA_DIST = doc/ilutp.md \
+EXTRA_DIST = test/bench_tracked_allocator.c \
+             doc/affine2-auto-session.md \
+             doc/amg-rigid-body-metadata.md \
+             doc/auto-session-real64.md \
+             doc/embedding-build-preflight.md \
+             doc/fea-embedding-integration.md \
+             doc/gesolve-session-real64.md \
+             doc/shared-split-rebind.md \
+             doc/tracked-payload-budget.md \
+             doc/generic-sparse-real64-view.md \
+             doc/certified-auto-recovery.md \
+             doc/typed-spectral-embedding.md \
+             doc/managed-sparse-fea-metadata.md \
+             examples/fea_embedding/CMakeLists.txt \
+             examples/fea_embedding/embedding_real64.c \
+             examples/fea_embedding/README.md \
+             doc/ilutp.md \
              doc/parametric-csr.md \
              doc/split-csr-import.md \
              doc/native-fallback.md \

@@ -801,3 +801,88 @@ LIS_INT lis_solver_prepare_amg_coarse_basis(
     return lis_solver_prepare_amg_coarse_basis_ex(A,solver,nvec,candidates,
         groups,relative_tolerance,diagnostics,LIS_AMG_BASIS_DIAGNOSTICS_V1_SIZE);
 }
+
+#undef __FUNC__
+#define __FUNC__ "lis_solver_prepare_amg_rigid_body_basis"
+LIS_INT lis_solver_prepare_amg_rigid_body_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *reference_xyz,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    LIS_VECTOR modes[6]={NULL,NULL,NULL,NULL,NULL,NULL};
+    double origin[3]={0,0,0},r[3];
+    LIS_INT i,k,err=LIS_ERR_ILL_ARG;
+    int32_t axis;
+    int64_t node;
+    size_t off;
+
+    if(!A || !solver || A->label!=LIS_LABEL_MATRIX ||
+       A->n<=0 || node_count<=0 || !xyz || !equation_node || !dof_class ||
+       (uint64_t)node_count>SIZE_MAX/(3*sizeof(double)) ||
+       !isfinite((double)relative_tolerance) ||
+       relative_tolerance<=0 || relative_tolerance>=1)
+        return LIS_ERR_ILL_ARG;
+    if(A->nprocs!=1 || A->n!=A->gn)return LIS_ERR_NOT_IMPLEMENTED;
+    if(reference_xyz)
+        for(k=0;k<3;k++)
+        {
+            if(!isfinite(reference_xyz[k]))return LIS_ERR_ILL_ARG;
+            origin[k]=reference_xyz[k];
+        }
+
+    /* Validate mapping and all referenced coordinates before allocation. */
+    for(i=0;i<A->n;i++)
+    {
+        axis=dof_class[i];
+        if(axis==LIS_AMG_DOF_EXCLUDED)continue;
+        node=equation_node[i];
+        if(axis<0 || axis>LIS_AMG_DOF_RZ || node<0 || node>=node_count)
+            return LIS_ERR_ILL_ARG;
+        off=3*(size_t)node;
+        for(k=0;k<3;k++)
+            if(!isfinite(xyz[off+k]) || !isfinite(xyz[off+k]-origin[k]))
+                return LIS_ERR_ILL_ARG;
+    }
+    for(k=0;k<6;k++)
+    {
+        err=lis_vector_duplicate(A,&modes[k]);
+        if(err)goto done;
+        err=lis_vector_set_all((LIS_SCALAR)0,modes[k]);
+        if(err)goto done;
+    }
+    for(i=0;i<A->n;i++)
+    {
+        axis=dof_class[i];
+        if(axis==LIS_AMG_DOF_EXCLUDED)continue;
+        if(axis>=LIS_AMG_DOF_RX)
+        {
+            modes[axis]->value[i]=(LIS_SCALAR)1;
+            continue;
+        }
+        modes[axis]->value[i]=(LIS_SCALAR)1;
+        off=3*(size_t)equation_node[i];
+        for(k=0;k<3;k++)r[k]=xyz[off+k]-origin[k];
+        /* u = omega x r: rows correspond to TX, TY, TZ. */
+        switch(axis)
+        {
+        case LIS_AMG_DOF_TX:
+            modes[LIS_AMG_DOF_RY]->value[i]=(LIS_SCALAR)r[2];
+            modes[LIS_AMG_DOF_RZ]->value[i]=(LIS_SCALAR)-r[1];
+            break;
+        case LIS_AMG_DOF_TY:
+            modes[LIS_AMG_DOF_RX]->value[i]=(LIS_SCALAR)-r[2];
+            modes[LIS_AMG_DOF_RZ]->value[i]=(LIS_SCALAR)r[0];
+            break;
+        case LIS_AMG_DOF_TZ:
+            modes[LIS_AMG_DOF_RX]->value[i]=(LIS_SCALAR)r[1];
+            modes[LIS_AMG_DOF_RY]->value[i]=(LIS_SCALAR)-r[0];
+            break;
+        }
+    }
+    err=lis_solver_prepare_amg_coarse_basis(A,solver,6,modes,NULL,
+        relative_tolerance,diagnostics);
+done:
+    for(k=0;k<6;k++)if(modes[k])lis_vector_destroy(modes[k]);
+    return err;
+}

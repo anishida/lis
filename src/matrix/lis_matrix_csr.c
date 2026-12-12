@@ -2980,3 +2980,53 @@ done:
     return err;
 #endif
 }
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_fallback_real64"
+LIS_INT lis_solve_fallback_real64(LIS_MATRIX A,
+    const double *rhs,double *solution,LIS_INT length,
+    LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
+    LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)A;(void)rhs;(void)solution;(void)length;(void)count;
+    (void)stages;(void)iteration_budget;(void)physical_tol;(void)report;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_INT err,i;
+    size_t bytes,sizes[3];
+    const void *storage[3];
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(!A || A->label!=LIS_LABEL_MATRIX || !lis_union_valid_csr(A) ||
+       !rhs || !solution || !report || length<=0 || length!=A->n ||
+       (uintmax_t)length>SIZE_MAX/sizeof(double) ||
+       (uintmax_t)A->nnz>SIZE_MAX/sizeof(LIS_SCALAR) ||
+       (uintmax_t)length+1>SIZE_MAX/sizeof(LIS_INT))
+        return LIS_ERR_ILL_ARG;
+    bytes=(size_t)length*sizeof(double);
+    storage[0]=A->ptr;storage[1]=A->index;storage[2]=A->value;
+    sizes[0]=((size_t)length+1)*sizeof(*A->ptr);
+    sizes[1]=(size_t)A->nnz*sizeof(*A->index);
+    sizes[2]=(size_t)A->nnz*sizeof(*A->value);
+    for(i=0;i<3;i++)
+        if(robust_overlap(rhs,bytes,storage[i],sizes[i]) ||
+           robust_overlap(solution,bytes,storage[i],sizes[i]) ||
+           robust_overlap(report,sizeof(*report),storage[i],sizes[i]))
+            return LIS_ERR_ILL_ARG;
+    if(robust_overlap(rhs,bytes,report,sizeof(*report)) ||
+       robust_overlap(solution,bytes,report,sizeof(*report)))
+        return LIS_ERR_ILL_ARG;
+    err=lis_vector_duplicate(A,&b);if(err)goto done;
+    err=lis_vector_duplicate(A,&x);if(err)goto done;
+    err=lis_vector_import_real64(b,rhs,length,1);if(err)goto done;
+    err=lis_solve_fallback(A,b,x,count,stages,iteration_budget,physical_tol,report);
+    if(!err)
+        err=lis_vector_export_real64(x,solution,length,1,LIS_VECTOR_REAL64_REJECT_LOSS);
+done:
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    return err;
+#endif
+}

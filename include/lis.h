@@ -1643,6 +1643,18 @@ extern LIS_INT lis_vector_export_real64_tolerant(
         LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
         LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report);
 
+    /* C-array adapter for the same certified fallback engine. Copies RHS
+     * before solving; rhs==solution is supported. The solution is unchanged
+     * unless certification and real64 export both succeed. Arrays have
+     * length elements and must not overlap matrix storage or report.
+     * Report is unchanged on wrapper preflight/allocation/import failure;
+     * once fallback starts its normal diagnostic contract applies.
+     * No additional solver, precision or format support is introduced. */
+    extern LIS_INT lis_solve_fallback_real64(LIS_MATRIX A,
+        const double *rhs,double *solution,LIS_INT length,
+        LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
+        LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report);
+
     /*
      * Attach application-owned CSR storage.
      * LIS borrows ptr, index, and value and never frees those arrays.
@@ -2018,6 +2030,76 @@ extern LIS_INT lis_gesolve_matrix_session_get_nev(
 extern LIS_INT lis_gesolve_matrix_session_get_eigenpair(
     LIS_GESOLVE_MATRIX_SESSION session,LIS_INT mode,
     LIS_SCALAR *eigenvalue,LIS_VECTOR eigenvector_out);
+/* C embedding helper: copy a real64 seed (NULL means all ones) into a
+ * session-owned vector. The seed array is never modified or retained.
+ * A non-NULL seed overrides initx_ones for this call only; the surviving
+ * eigensolver configuration is restored even on solve failure.
+ * On preflight/import failure no solve is attempted and the previous
+ * report/results are unchanged. Once invoked, solve() has its usual
+ * report and result invalidation rules. Non-MPI real-double only.
+ * Export a committed eigenpair into a length-entry array; scalar and
+ * array must not overlap. Both outputs remain unchanged on failure.
+ * No new spectral algorithm or extra eigenpair certification is added. */
+extern LIS_INT lis_gesolve_matrix_session_solve_real64(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_MATRIX A,LIS_MATRIX B,
+    const double *seed,LIS_INT length,LIS_INT *policy_A,LIS_INT *policy_B);
+extern LIS_INT lis_gesolve_matrix_session_get_eigenpair_real64(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_INT mode,
+    double *eigenvalue,double *eigenvector,LIS_INT length);
+/* Typed native symmetric Krylov configuration for generalized frequency
+ * (B-metric shift-invert, B SPD or explicitly PSD) and buckling (A metric,
+ * A SPD, B may be indefinite, nonzero shift). Matrices must be symmetric;
+ * the caller provides these assumptions and the sign convention for B.
+ * The configuration is copied and replaces the previous eigensolver
+ * transactionally; a successful change clears old results and caches.
+ * "which" is a two-character transformed-spectrum selector LM/SM/LA/SA/BE.
+ * Initial seed is honored rather than overwritten with ones.
+ */
+#define LIS_GESOLVE_KRYLOV_CONFIG_VERSION 1u
+typedef struct {
+    uint32_t struct_size,version;
+    LIS_INT transform,nev,ncv,maxiter,allow_semidefinite,hard_locking;
+    double shift,tolerance,inner_tolerance,residual_scale;
+    const char *which,*linear_options;
+} LIS_GESOLVE_KRYLOV_CONFIG;
+#define LIS_GESOLVE_KRYLOV_CONFIG_V1_SIZE \
+    (offsetof(LIS_GESOLVE_KRYLOV_CONFIG,linear_options)+sizeof(const char *))
+extern LIS_INT lis_gesolve_matrix_session_configure_krylov(
+    LIS_GESOLVE_MATRIX_SESSION session,const LIS_GESOLVE_KRYLOV_CONFIG *config);
+/* Verify committed eigenpairs against the explicitly supplied physical
+ * A/B. Select first requested pairs in stored order, or sort ascending
+ * original eigenvalue and/or filter positive values. Residual is
+ * ||Ax-lambda Bx||2/max(||Ax||2+|lambda| ||Bx||2,scale ||x||2),
+ * absolute when denominator is zero. Reject zero vectors and Bx=0.
+ * A/B must remain stable and unscaled; residual is not a completeness
+ * or forward-error bound. Output columns have length entries and ld
+ * stride, arrays must be disjoint; no output data written unless enough
+ * candidates pass. available receives the certified candidate count
+ * on success or insufficient candidates. Non-MPI real double only. */
+#define LIS_GESOLVE_EXPORT_POSITIVE 1
+#define LIS_GESOLVE_EXPORT_ASCENDING 2
+extern LIS_INT lis_gesolve_matrix_session_export_certified_real64(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,double *eigenvalues,
+    double *eigenvectors,double *residuals,LIS_INT *available);
+/* Explicit metric validation of the selected modes. Metric B is used for
+ * frequency (positive definite on returned vectors), metric A for
+ * buckling. Reject nonpositive metric norms and nonorthogonal selected
+ * pairs; optionally normalize every vector to unit metric norm.
+ * This checks the selected set, not completeness of the spectrum.
+ * No eigenvalue/vector/residual arrays are modified on failure.
+ * On metric rejection, available is the number of selected vectors
+ * that passed the preceding metric checks, not a spectral count.
+ */
+#define LIS_GESOLVE_METRIC_A 1
+#define LIS_GESOLVE_METRIC_B 2
+extern LIS_INT lis_gesolve_matrix_session_export_metric_real64(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,LIS_INT metric,
+    double orthogonality_tolerance,LIS_INT normalize,
+    double *eigenvalues,double *eigenvectors,double *residuals,LIS_INT *available);
 extern LIS_INT lis_gesolve_matrix_session_reset(
     LIS_GESOLVE_MATRIX_SESSION session);
 extern void lis_gesolve_matrix_session_destroy(
@@ -2067,6 +2149,21 @@ extern void lis_gesolve_matrix_session_destroy(
 	extern double lis_wtime(void);
 	extern void CHKERR(LIS_INT err);
 	extern LIS_INT lis_debug_trace_func(LIS_INT flag, char *func);
+    /* Process-local budget for requested payload bytes of tracked lis_malloc,
+     * lis_calloc and tracked lis_realloc allocations (including in-flight
+     * reservations and both blocks during realloc). Zero disables the limit.
+     * Raw malloc/realloc, tracker overhead, MPI/GPU and application storage
+     * are excluded. This is not a process RSS or per-session limit.
+     * Set/reset at quiescent points, before starting numerical work.
+     * Budget rejection returns NULL through the normal OOM path.
+     * Query includes reserved bytes and the high-water reservation count.
+     * Peak and rejection count reset to current/zero on successful set.
+     * An accounting invariant failure disables the limit and causes stats
+     * and set to return LIS_ERR_ILL_ARG until finalization.
+     */
+    extern LIS_INT lis_memory_set_payload_limit(size_t limit);
+    extern LIS_INT lis_memory_get_payload_stats(size_t *reserved,
+        size_t *peak,size_t *limit,size_t *rejections);
 	extern void *lis_malloc( size_t size, char *tag );
 	extern void *lis_calloc( size_t size, char *tag );
 	extern void *lis_realloc( void *p, size_t size );

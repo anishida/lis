@@ -281,6 +281,37 @@ int main(int argc,char **argv)
         if(lis_matvec(A,x,y) || !check_vector(y,y_restored))goto done;
     }
 
+    /* Structural rebind preserves A identity and invalidates cached CSR.
+     * Other views sharing the old topology remain valid. */
+    {
+        const int64_t p[4]={1,1,1,1};
+        const int64_t psmall[3]={0,0,0};
+        const double want[3]={5,10,18};
+        LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY replacement=NULL,small=NULL;
+        int ok=0;
+        if(!lis_matrix_create_split_triangular_topology_i64(3,0,p,NULL,1,&replacement) &&
+           !lis_matrix_create_split_triangular_topology_i64(2,0,psmall,NULL,0,&small) &&
+           !lis_matrix_get_generation(A,&sg0,&vg0) &&
+           lis_matrix_split_triangular_shared_view_rebind_real64(view,small,diag2,NULL,NULL)==LIS_ERR_ILL_ARG &&
+           !lis_matrix_get_generation(A,&sg1,&vg1) && sg0==sg1 && vg0==vg1 &&
+           !lis_matvec(A,x,y) && check_vector(y,y_restored) &&
+           !lis_matrix_split_triangular_shared_view_rebind_real64(view,replacement,diag2,NULL,NULL) &&
+           !lis_matrix_get_generation(A,&sg1,&vg1) && sg1==sg0+1 && vg1==vg0+1)
+            ok=1;
+        lis_matrix_split_triangular_topology_destroy(replacement);
+        lis_matrix_split_triangular_topology_destroy(small);
+        if(!ok || lis_matvec(A,x,y) || !check_vector(y,want))goto done;
+        {
+            const double sym_after[3]={18,20,26};
+            if(lis_matvec(sym,x,y) || !check_vector(y,sym_after))goto done;
+        }
+#ifndef USE_MPI
+        err=lis_matrix_materialize_csr_cached(A,&cache,&csr,&action);
+        if(err || action!=LIS_MATRIX_MATERIALIZE_REBUILD ||
+           lis_matvec(csr,x,y) || !check_vector(y,want))goto done;
+#endif
+    }
+
     /* The native setter must also reject mismatched scalar storage. */
     if(lis_matrix_split_triangular_shared_view_set_values_real64(
            native_view,diag,lower,upper)==LIS_SUCCESS)goto done;

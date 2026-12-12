@@ -11,12 +11,47 @@
 #include <stdio.h>
 #include <string.h>
 
+static int check_payload_budget(void)
+{
+    size_t base,used,peak,limit,rejected;
+    unsigned char *p=NULL,*q=NULL;
+    int fail=1;
+    if(lis_memory_get_payload_stats(&base,NULL,NULL,NULL) ||
+       base>SIZE_MAX-64 || lis_memory_set_payload_limit(base+64))goto done;
+    p=lis_malloc(32,"payload budget test");
+    if(!p)goto done;
+    p[0]=42;
+    q=lis_calloc(16,"payload budget test");
+    if(!q || q[0]!=0)goto done;
+    if(lis_malloc(17,"budget rejection"))goto done;
+    if(lis_realloc(p,17)!=NULL || p[0]!=42)goto done;
+    if(lis_memory_get_payload_stats(&used,&peak,&limit,&rejected) ||
+       used!=base+48 || peak!=base+48 || limit!=base+64 || rejected!=2)goto done;
+    if(lis_memory_set_payload_limit(base+47)!=LIS_OUT_OF_MEMORY)goto done;
+    lis_free(q);q=NULL;
+    q=lis_realloc(p,32);
+    if(!q)goto done;
+    p=q;q=NULL;
+    if(p[0]!=42 || lis_memory_get_payload_stats(&used,&peak,NULL,NULL) ||
+       used!=base+32 || peak!=base+64)goto done;
+    fail=0;
+done:
+    lis_free(q);
+    lis_free(p);
+    if(lis_memory_get_payload_stats(&used,NULL,NULL,NULL) || used!=base)fail=1;
+    if(lis_memory_set_payload_limit(0))fail=1;
+    return fail;
+}
+
 int main(void)
 {
     LIS_ABI_INFO info,old,client;
     union { LIS_ABI_INFO aligned; unsigned char bytes[sizeof(LIS_ABI_INFO)+8]; } extended;
     LIS_ABI_INFO short_result;
     int fail=0;
+    uint64_t features=0,expected=LIS_ABI_FEATURE_REAL64_TRANSFER |
+        LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I32 | LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I64 |
+        LIS_ABI_FEATURE_TRACKED_PAYLOAD;
 #ifdef LIS_ABI_TEST_PACKAGE
     if(strcmp(PACKAGE_NAME,"abi-client") ||
        strcmp(PACKAGE_VERSION,"client-version")) fail=1;
@@ -109,6 +144,27 @@ int main(void)
        short_result.pointer_bytes!=sizeof(void *) ||
        short_result.comm_bytes!=UINT32_C(0x5a5a5a5a))
         fail=1;
+#ifndef USE_MPI
+    expected|=LIS_ABI_FEATURE_SPLIT_CSR_REAL64;
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8)
+        expected|=LIS_ABI_FEATURE_NATIVE_AFFINE_CSR |
+                  LIS_ABI_FEATURE_NATIVE_RUIZ_CSR |
+                  LIS_ABI_FEATURE_NATIVE_FALLBACK_CSR |
+                  LIS_ABI_FEATURE_STRUCTURAL_REUSE;
+#endif
+#endif
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+    if(sizeof(LIS_SCALAR)==sizeof(double))
+        expected|=LIS_ABI_FEATURE_MANAGED_REAL64 | LIS_ABI_FEATURE_CERTIFIED_SPECTRAL |
+                  LIS_ABI_FEATURE_CERTIFIED_MANY | LIS_ABI_FEATURE_METRIC_EXPORT;
+#endif
+    if(lis_abi_get_feature_mask(NULL)!=LIS_ABI_ERR_ARGUMENT ||
+       lis_abi_get_feature_mask(&features)!=LIS_ABI_SUCCESS ||
+       (features & expected)!=expected ||
+       (features & UINT64_C(0x1fff))!=expected)
+        fail=1;
+    if(check_payload_budget())fail=1;
     printf("LIS_ABI_INFO=%s\n",fail?"FAIL":"PASS");
     return fail;
 }

@@ -6,6 +6,11 @@ on:
       - 'Makefile.in'
       - 'examples/fea_quickstart/**'
       - 'examples/fea_vector_amg/**'
+      - 'examples/fea_embedding/**'
+      - 'include/lis_matrix_materialize.h'
+      - 'include/lis_embedding_norm_private.h'
+      - 'src/matrix/lis_matrix_materialize.c'
+      - 'src/esolver/lis_gesolve_matrix_session.c'
       - 'doc/vector-mfamg.md'
       - '.github/workflows/fea-source-distribution.yml'
   pull_request:
@@ -14,6 +19,11 @@ on:
       - 'Makefile.in'
       - 'examples/fea_quickstart/**'
       - 'examples/fea_vector_amg/**'
+      - 'examples/fea_embedding/**'
+      - 'include/lis_matrix_materialize.h'
+      - 'include/lis_embedding_norm_private.h'
+      - 'src/matrix/lis_matrix_materialize.c'
+      - 'src/esolver/lis_gesolve_matrix_session.c'
       - 'doc/vector-mfamg.md'
       - '.github/workflows/fea-source-distribution.yml'
   workflow_dispatch:
@@ -39,7 +49,8 @@ jobs:
           assert len(archives) == 1, archives
           tracked = subprocess.check_output([
               'git', 'ls-files', '-z', 'examples/fea_quickstart',
-              'examples/fea_vector_amg', 'doc/vector-mfamg.md'
+              'examples/fea_vector_amg', 'examples/fea_embedding',
+              'include/lis_embedding_norm_private.h', 'doc/vector-mfamg.md'
           ]).decode().split('\0')
           with tarfile.open(archives[0], 'r:gz') as archive:
               names = {member.name.split('/', 1)[1] for member in archive
@@ -49,3 +60,14 @@ jobs:
           PY
       - name: Check distribution build and tests
         run: make distcheck DISTCHECK_CONFIGURE_FLAGS="--enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg"
+      - name: Install and test the external FEA embedding consumer
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/lis-embedding-install"
+          make distclean
+          ./configure --prefix="$prefix" --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg
+          make -j2
+          make install
+          cmake -S examples/fea_embedding -B "$RUNNER_TEMP/build-embedding" -DLIS_ROOT="$prefix" -DLIS_WITH_OPENMP=ON
+          cmake --build "$RUNNER_TEMP/build-embedding" --parallel 2
+          OMP_NUM_THREADS=2 ctest --test-dir "$RUNNER_TEMP/build-embedding" --output-on-failure

@@ -15,6 +15,7 @@
 
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 #include "lislib.h"
 #include "lis_matrix_materialize.h"
 
@@ -23,6 +24,7 @@ struct LIS_GESOLVE_MATRIX_SESSION_STRUCT
     LIS_ESOLVER esolver;
     LIS_MATRIX_CSR_CACHE cache_a,cache_b;
     LIS_VECTOR single_vector;
+    LIS_VECTOR array_seed; /* owned until the eigensolver is retired */
     LIS_SCALAR single_evalue;
     LIS_INT computed_nev;
     LIS_INT committed;
@@ -66,6 +68,13 @@ lis_gesolve_session_clone_config(LIS_ESOLVER old,LIS_ESOLVER *out)
         next->subspace_retry_max=old->subspace_retry_max;
         next->subspace_retry_growth=old->subspace_retry_growth;
         next->subspace_retry_min=old->subspace_retry_min;
+        /* Native Krylov controls live outside options[]/params[]. */
+        next->krylov_ncv=old->krylov_ncv;
+        next->krylov_residual_scale=old->krylov_residual_scale;
+        next->krylov_inner_tol=old->krylov_inner_tol;
+        next->krylov_allow_semidefinite=old->krylov_allow_semidefinite;
+        next->krylov_hard_locking=old->krylov_hard_locking;
+        memcpy(next->krylov_which,old->krylov_which,sizeof(next->krylov_which));
         if(old->linear_options!=NULL)
         {
             err=lis_esolver_set_linear_options(old->linear_options,next);
@@ -96,6 +105,11 @@ lis_gesolve_session_retire(LIS_GESOLVE_MATRIX_SESSION s,LIS_INT drop_caches)
     if(err) return err;
     lis_esolver_destroy(s->esolver);
     s->esolver=next;
+    if(s->array_seed)
+    {
+        lis_vector_destroy(s->array_seed);
+        s->array_seed=NULL;
+    }
     if(s->single_vector)
     {
         lis_vector_destroy(s->single_vector);
@@ -165,11 +179,14 @@ lis_gesolve_matrix_session_get_esolver(
     return LIS_SUCCESS;
 }
 
-LIS_INT
-lis_gesolve_matrix_session_solve(
+/* For array callers, transfer ownership only after retirement succeeded.
+ * Before transfer, *owned_seed remains the wrapper's responsibility;
+ * after transfer, every exit uses the session's normal retirement path. */
+static LIS_INT
+gesolve_session_solve_impl(
     LIS_GESOLVE_MATRIX_SESSION s,
     LIS_MATRIX A,LIS_MATRIX B,LIS_VECTOR x,
-    LIS_INT *policy_A,LIS_INT *policy_B)
+    LIS_INT *policy_A,LIS_INT *policy_B,LIS_VECTOR *owned_seed)
 {
     LIS_MATRIX a=NULL,b=NULL;
     LIS_VECTOR single=NULL;
@@ -201,6 +218,11 @@ lis_gesolve_matrix_session_solve(
     r->stage=LIS_GESOLVE_STAGE_RETIRE;
     err=lis_gesolve_session_retire(s,LIS_FALSE);
     if(err){r->return_code=err;return err;}
+    if(owned_seed)
+    {
+        s->array_seed=*owned_seed;
+        *owned_seed=NULL;
+    }
     r->stage=LIS_GESOLVE_STAGE_PREPARE_A;
     err=lis_gesolve_session_prepare(A,&s->cache_a,&a,&pa);
     if(err) goto fail;
@@ -291,6 +313,11 @@ fail:
         {
             lis_esolver_destroy(s->esolver);
             s->esolver=NULL;
+            if(s->array_seed)
+            {
+                lis_vector_destroy(s->array_seed);
+                s->array_seed=NULL;
+            }
             if(s->single_vector)
             {
                 lis_vector_destroy(s->single_vector);
@@ -305,6 +332,14 @@ fail:
         }
     }
     return err;
+}
+
+LIS_INT
+lis_gesolve_matrix_session_solve(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,LIS_VECTOR x,
+    LIS_INT *policy_A,LIS_INT *policy_B)
+{
+    return gesolve_session_solve_impl(s,A,B,x,policy_A,policy_B,NULL);
 }
 
 LIS_INT
@@ -379,6 +414,86 @@ lis_gesolve_matrix_session_get_eigenpair(
 }
 
 LIS_INT
+lis_gesolve_matrix_session_solve_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
+    const double *seed,LIS_INT length,LIS_INT *policy_A,LIS_INT *policy_B)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s; (void)A; (void)B; (void)seed; (void)length;
+    (void)policy_A; (void)policy_B;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR x=NULL;
+    LIS_INT err;
+    if(!s || !s->esolver || !A || !B ||
+       A->label!=LIS_LABEL_MATRIX || B->label!=LIS_LABEL_MATRIX ||
+       length<=0 || A->n!=length || B->n!=length ||
+       A->gn!=length || B->gn!=length)
+        return LIS_ERR_ILL_ARG;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+        return LIS_ERR_NOT_IMPLEMENTED;
+    err=lis_vector_duplicate(A,&x);
+    if(err) return err;
+    err=seed ? lis_vector_import_real64(x,seed,length,1) :
+               lis_vector_set_all((LIS_SCALAR)1,x);
+    if(!err)
+    {
+        LIS_INT init_ones=s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES];
+        if(seed)
+            s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES]=LIS_FALSE;
+        err=gesolve_session_solve_impl(s,A,B,x,policy_A,policy_B,&x);
+        /* solve() may replace the configured eigensolver on either
+         * success or failure. Restore the surviving object, if any,
+         * never the borrowed pointer from before the call. */
+        if(s->esolver)
+            s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES]=init_ones;
+    }
+    if(x)
+        lis_vector_destroy(x);
+    return err;
+#endif
+}
+
+LIS_INT
+lis_gesolve_matrix_session_get_eigenpair_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_INT mode,
+    double *eigenvalue,double *eigenvector,LIS_INT length)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s; (void)mode; (void)eigenvalue; (void)eigenvector; (void)length;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR src;
+    double lambda;
+    LIS_INT err;
+    if(!s || !s->committed || !eigenvalue || !eigenvector ||
+       mode<0 || mode>=s->computed_nev || length<=0)
+        return LIS_ERR_ILL_ARG;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(s->single_vector)
+    {
+        src=s->single_vector;
+        lambda=(double)s->single_evalue;
+    }
+    else
+    {
+        if(!s->esolver || !s->esolver->evector || !s->esolver->evalue)
+            return LIS_ERR_ILL_ARG;
+        src=s->esolver->evector[mode];
+        lambda=(double)s->esolver->evalue[mode];
+    }
+    if(!src || src->n!=length || src->gn!=length || !isfinite(lambda))
+        return LIS_ERR_ILL_ARG;
+    err=lis_vector_export_real64(src,eigenvector,length,1,
+        LIS_VECTOR_REAL64_REJECT_LOSS);
+    if(err) return err;
+    *eigenvalue=lambda;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT
 lis_gesolve_matrix_session_reset(LIS_GESOLVE_MATRIX_SESSION s)
 {
     LIS_INT err;
@@ -393,8 +508,296 @@ lis_gesolve_matrix_session_destroy(LIS_GESOLVE_MATRIX_SESSION s)
 {
     if(s==NULL) return;
     lis_esolver_destroy(s->esolver);
+    if(s->array_seed) lis_vector_destroy(s->array_seed);
     if(s->single_vector) lis_vector_destroy(s->single_vector);
     lis_matrix_csr_cache_destroy(s->cache_a);
     lis_matrix_csr_cache_destroy(s->cache_b);
     lis_free(s);
+}
+
+LIS_INT lis_gesolve_matrix_session_configure_krylov(
+    LIS_GESOLVE_MATRIX_SESSION s,const LIS_GESOLVE_KRYLOV_CONFIG *c)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s;(void)c;return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_ESOLVER next=NULL;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s || !c || c->struct_size<LIS_GESOLVE_KRYLOV_CONFIG_V1_SIZE ||
+       c->version!=LIS_GESOLVE_KRYLOV_CONFIG_VERSION ||
+       (c->transform!=LIS_EIGEN_TRANSFORM_SHIFT_INVERT &&
+        c->transform!=LIS_EIGEN_TRANSFORM_BUCKLING) ||
+       c->nev<=0 || c->nev>INT_MAX || c->ncv<0 || c->ncv>INT_MAX ||
+       (c->ncv && c->ncv<=c->nev) || c->maxiter<=0 || c->maxiter>INT_MAX ||
+       (c->allow_semidefinite!=0 && c->allow_semidefinite!=1) ||
+       (c->hard_locking!=0 && c->hard_locking!=1) ||
+       !isfinite(c->shift) || !isfinite(c->tolerance) || c->tolerance<=0 ||
+       !isfinite(c->inner_tolerance) || c->inner_tolerance<0 ||
+       !isfinite(c->residual_scale) || c->residual_scale<0 ||
+       (c->transform==LIS_EIGEN_TRANSFORM_BUCKLING &&
+        (c->shift==0 || c->allow_semidefinite)) ||
+       !c->which || (strcmp(c->which,"LM") && strcmp(c->which,"SM") &&
+       strcmp(c->which,"LA") && strcmp(c->which,"SA") && strcmp(c->which,"BE")))
+        return LIS_ERR_ILL_ARG;
+    err=lis_esolver_create(&next);if(err)return err;
+    err=lis_esolver_set_option("-e krylov -initx_ones false -eprint none",next);
+    if(err)goto fail;
+    next->options[LIS_EOPTIONS_SUBSPACE]=c->nev;
+    next->options[LIS_EOPTIONS_MAXITER]=c->maxiter;
+    next->params[LIS_EPARAMS_RESID-LIS_EOPTIONS_LEN]=(LIS_SCALAR)c->tolerance;
+    next->params[LIS_EPARAMS_SHIFT-LIS_EOPTIONS_LEN]=(LIS_SCALAR)c->shift;
+    next->nev=next->requested_nev=c->nev;
+    next->requested_nev_active=LIS_TRUE;
+    next->transform=c->transform;
+    next->krylov_ncv=c->ncv;
+    next->krylov_residual_scale=(LIS_REAL)c->residual_scale;
+    next->krylov_inner_tol=(LIS_REAL)c->inner_tolerance;
+    next->krylov_allow_semidefinite=c->allow_semidefinite;
+    next->krylov_hard_locking=c->hard_locking;
+    memcpy(next->krylov_which,c->which,3);
+    if(c->linear_options)
+    {
+        err=lis_esolver_set_linear_options(c->linear_options,next);
+        if(err)goto fail;
+    }
+    /* New configuration complete: retire old references before storage. */
+    if(s->esolver)lis_esolver_destroy(s->esolver);
+    s->esolver=next;
+    if(s->array_seed)lis_vector_destroy(s->array_seed);
+    if(s->single_vector)lis_vector_destroy(s->single_vector);
+    s->array_seed=s->single_vector=NULL;
+    lis_matrix_csr_cache_destroy(s->cache_a);
+    lis_matrix_csr_cache_destroy(s->cache_b);
+    s->cache_a=s->cache_b=NULL;
+    s->committed=LIS_FALSE;s->computed_nev=0;s->has_report=LIS_FALSE;
+    return LIS_SUCCESS;
+fail:
+    lis_esolver_destroy(next);
+    return err;
+#endif
+}
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+typedef struct {
+    LIS_VECTOR vector;
+    double eigenvalue,residual;
+    long double norm;
+} lis_certified_eigenpair;
+
+#include "lis_embedding_norm_private.h"
+
+static LIS_INT gesolve_physical_residual(LIS_MATRIX A,LIS_MATRIX B,
+    LIS_VECTOR x,double lambda,LIS_VECTOR ax,LIS_VECTOR bx,
+    double scale,double *relative)
+{
+    LIS_INT i,err;
+    embedding_norm rnorm={0,0},anorm={0,0},bnorm={0,0},xnorm={0,0};
+    long double rn,an,bn,xn,den,q;
+    err=lis_matvec(A,x,ax);if(err)return err;
+    err=lis_matvec(B,x,bx);if(err)return err;
+    for(i=0;i<A->n;i++)
+    {
+        if(!isfinite((double)x->value[i]) ||
+           !isfinite((double)ax->value[i]) || !isfinite((double)bx->value[i]))
+            return LIS_BREAKDOWN;
+        embedding_norm_add(&rnorm,(long double)ax->value[i]-(long double)lambda*bx->value[i]);
+        embedding_norm_add(&anorm,(long double)ax->value[i]);
+        embedding_norm_add(&bnorm,(long double)bx->value[i]);
+        embedding_norm_add(&xnorm,(long double)x->value[i]);
+    }
+    rn=embedding_norm_value(&rnorm);
+    an=embedding_norm_value(&anorm);
+    bn=embedding_norm_value(&bnorm);
+    xn=embedding_norm_value(&xnorm);
+    if(!isfinite(rn) || !isfinite(an) || !isfinite(bn) ||
+       !isfinite(xn) || xn==0 || bn==0)return LIS_BREAKDOWN;
+    den=fmaxl(an+fabsl((long double)lambda)*bn,(long double)scale*xn);
+    if(!isfinite(den))return LIS_BREAKDOWN;
+    q=den>0?rn/den:rn;
+    if(!isfinite(q) || !isfinite((double)q))return LIS_BREAKDOWN;
+    *relative=(double)q;
+    return LIS_SUCCESS;
+}
+#endif
+
+static LIS_INT gesolve_export_checked(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,double *eigenvalues,
+    double *eigenvectors,double *residuals,LIS_INT *available,
+    LIS_INT metric,double orth_tol,LIS_INT normalize)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s;(void)A;(void)B;(void)requested;(void)length;(void)ld;(void)flags;
+    (void)tolerance;(void)residual_scale;(void)eigenvalues;(void)eigenvectors;
+    (void)residuals;(void)available;(void)metric;(void)orth_tol;(void)normalize;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR src,ax=NULL,bx=NULL;
+    lis_certified_eigenpair *pairs=NULL,tmp;
+    LIS_INT i,j,k,accepted=0,err=LIS_ERR_ILL_ARG;
+    LIS_MATRIX M=NULL;
+    long double dot,den,norm,scaled;
+    double lambda,relative;
+    size_t max=SIZE_MAX/sizeof(double);
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s || !s->committed || !A || !B ||
+       A->label!=LIS_LABEL_MATRIX || B->label!=LIS_LABEL_MATRIX ||
+       A->nprocs!=1 || B->nprocs!=1 || A->is_scaled || B->is_scaled ||
+       length<=0 || A->n!=length || B->n!=length || A->gn!=length || B->gn!=length ||
+       requested<=0 || !eigenvalues || !eigenvectors || !residuals || !available ||
+       (flags&~(LIS_GESOLVE_EXPORT_POSITIVE|LIS_GESOLVE_EXPORT_ASCENDING)) ||
+       !isfinite(tolerance) || tolerance<=0 ||
+       !isfinite(residual_scale) || residual_scale<0 ||
+       (metric!=0 && metric!=LIS_GESOLVE_METRIC_A && metric!=LIS_GESOLVE_METRIC_B) ||
+       (metric && (!isfinite(orth_tol) || orth_tol<=0 || orth_tol>=1)) ||
+       (normalize!=0 && normalize!=1) || (normalize && !metric) ||
+       (uintmax_t)length>max || (uintmax_t)requested>max ||
+       ld<(size_t)length ||
+       (requested>1 && ld>(max-(size_t)length)/(size_t)(requested-1)) ||
+       (uintmax_t)s->computed_nev>SIZE_MAX/sizeof(*pairs))
+        return LIS_ERR_ILL_ARG;
+    if(s->computed_nev==0){*available=0;return LIS_BREAKDOWN;}
+    pairs=lis_malloc((size_t)s->computed_nev*sizeof(*pairs),"certified eigenpair selection");
+    if(!pairs)return LIS_OUT_OF_MEMORY;
+    err=lis_vector_duplicate(A,&ax);if(err)goto done;
+    err=lis_vector_duplicate(B,&bx);if(err)goto done;
+    for(i=0;i<s->computed_nev;i++)
+    {
+        if(s->single_vector){src=s->single_vector;lambda=(double)s->single_evalue;}
+        else
+        {
+            if(!s->esolver || !s->esolver->evector || !s->esolver->evalue)
+            {err=LIS_ERR_ILL_ARG;goto done;}
+            src=s->esolver->evector[i];lambda=(double)s->esolver->evalue[i];
+        }
+        if(!src || !src->value || src->precision!=LIS_PRECISION_DEFAULT ||
+           src->n!=length || src->gn!=length || src->nprocs!=1)
+        {err=LIS_ERR_ILL_ARG;goto done;}
+        if(!isfinite(lambda) || ((flags&LIS_GESOLVE_EXPORT_POSITIVE) && lambda<=0))
+            continue;
+        err=gesolve_physical_residual(A,B,src,lambda,ax,bx,residual_scale,&relative);
+        if(err==LIS_BREAKDOWN)continue;
+        if(err)goto done;
+        if(relative>tolerance)continue;
+        pairs[accepted].vector=src;
+        pairs[accepted].eigenvalue=lambda;
+        pairs[accepted].residual=relative;
+        accepted++;
+    }
+    if(accepted<requested){*available=accepted;err=LIS_BREAKDOWN;goto done;}
+    if(flags&LIS_GESOLVE_EXPORT_ASCENDING)
+    {
+        /* Only the requested prefix needs sorting. Stable tie handling. */
+        for(i=0;i<requested;i++)
+        {
+            k=i;
+            for(j=i+1;j<accepted;j++)
+                if(pairs[j].eigenvalue<pairs[k].eigenvalue)k=j;
+            tmp=pairs[k];
+            for(j=k;j>i;j--)pairs[j]=pairs[j-1];
+            pairs[i]=tmp;
+        }
+    }
+    if(metric)
+    {
+        M=metric==LIS_GESOLVE_METRIC_A?A:B;
+        for(i=0;i<requested;i++)
+        {
+            src=pairs[i].vector;
+            err=lis_matvec(M,src,ax);
+            if(err)goto done;
+            dot=0;
+            for(k=0;k<length;k++)
+                dot+=(long double)src->value[k]*(long double)ax->value[k];
+            if(!isfinite(dot) || dot<=0)
+            {
+                *available=i;
+                err=LIS_BREAKDOWN;
+                goto done;
+            }
+            norm=sqrtl(dot);
+            if(!isfinite(norm) || norm<=0)
+            {
+                *available=i;
+                err=LIS_BREAKDOWN;
+                goto done;
+            }
+            pairs[i].norm=norm;
+            for(j=0;j<i;j++)
+            {
+                dot=0;
+                for(k=0;k<length;k++)
+                    dot+=(long double)pairs[j].vector->value[k]*(long double)ax->value[k];
+                /* Divide in stages to avoid overflowing the norm product. */
+                den=(dot/norm)/pairs[j].norm;
+                if(!isfinite(den) || fabsl(den)>orth_tol)
+                {
+                    *available=i;
+                    err=LIS_BREAKDOWN;
+                    goto done;
+                }
+            }
+            if(normalize)
+            {
+                for(k=0;k<length;k++)
+                {
+                    scaled=(long double)src->value[k]/norm;
+                    if(!isfinite(scaled) || !isfinite((double)scaled))
+                    {
+                        *available=i;
+                err=LIS_BREAKDOWN;
+                        goto done;
+                    }
+                }
+            }
+        }
+    }
+    /* Every output element has been validated; no failing work remains. */
+    for(i=0;i<requested;i++)
+    {
+        eigenvalues[i]=pairs[i].eigenvalue;
+        residuals[i]=pairs[i].residual;
+        if(normalize)
+        {
+            for(k=0;k<length;k++)
+                eigenvectors[(size_t)i*ld+k]=(double)(
+                    (long double)pairs[i].vector->value[k]/pairs[i].norm);
+        }
+        else
+            memcpy(eigenvectors+(size_t)i*ld,pairs[i].vector->value,
+                   (size_t)length*sizeof(double));
+    }
+    *available=accepted;err=LIS_SUCCESS;
+done:
+    if(ax)lis_vector_destroy(ax);
+    if(bx)lis_vector_destroy(bx);
+    lis_free(pairs);
+    return err;
+#endif
+}
+
+LIS_INT lis_gesolve_matrix_session_export_certified_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,double *eigenvalues,
+    double *eigenvectors,double *residuals,LIS_INT *available)
+{
+    return gesolve_export_checked(s,A,B,requested,length,ld,flags,tolerance,
+        residual_scale,eigenvalues,eigenvectors,residuals,available,0,0,0);
+}
+
+LIS_INT lis_gesolve_matrix_session_export_metric_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,LIS_INT metric,
+    double orthogonality_tolerance,LIS_INT normalize,
+    double *eigenvalues,double *eigenvectors,double *residuals,LIS_INT *available)
+{
+    if(metric!=LIS_GESOLVE_METRIC_A && metric!=LIS_GESOLVE_METRIC_B)
+        return LIS_ERR_ILL_ARG;
+    return gesolve_export_checked(s,A,B,requested,length,ld,flags,tolerance,
+        residual_scale,eigenvalues,eigenvectors,residuals,available,metric,
+        orthogonality_tolerance,normalize);
 }

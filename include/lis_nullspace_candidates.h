@@ -139,6 +139,34 @@ LIS_INT lis_solver_prepare_amg_coarse_basis_ex(
     const LIS_INT groups[],LIS_REAL relative_tolerance,
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics,size_t diagnostics_size);
 
+/*
+ * Explicit equation-to-geometry descriptor for conventional global
+ * Cartesian rigid-body interpolation modes. Node IDs are zero-based;
+ * xyz has 3*node_count entries, interleaved by node. Each local equation
+ * has a node index and a DOF class (-1 excluded, 0..2 translations XYZ,
+ * 3..5 infinitesimal rotations XYZ). Excluded equations receive zeros
+ * and their node index is ignored. Optional reference_xyz is the origin
+ * for rotations; NULL uses the coordinate origin.
+ * Constructs translations and omega cross (r-reference), with unit
+ * angular DOFs for the rotational modes, then delegates to the existing
+ * rank-revealing AMG basis preparation. Does not infer exact nullspace,
+ * constraints, equation numbering, units or DOF axes. Inputs are borrowed
+ * only during the call. Single-process layouts; the previous basis is
+ * preserved on invalid input or all-rejected candidates.
+ */
+#define LIS_AMG_DOF_EXCLUDED (-1)
+#define LIS_AMG_DOF_TX 0
+#define LIS_AMG_DOF_TY 1
+#define LIS_AMG_DOF_TZ 2
+#define LIS_AMG_DOF_RX 3
+#define LIS_AMG_DOF_RY 4
+#define LIS_AMG_DOF_RZ 5
+LIS_INT lis_solver_prepare_amg_rigid_body_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *reference_xyz,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
+
 /* Return the dimension of the exact right-nullspace currently bound. */
 LIS_INT lis_solver_get_nullspace_dim(
     LIS_SOLVER solver,
