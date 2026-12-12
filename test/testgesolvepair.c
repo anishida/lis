@@ -141,7 +141,7 @@ static int check_typed_krylov_buckling(void)
             values,vectors,resid,&available);
         e->evalue[1]=saved_lambda;
         memcpy(e->evector[1]->value,saved_vector,sizeof(saved_vector));
-        if(i!=LIS_BREAKDOWN || memcmp(saved,vectors,sizeof(saved)))goto done;
+        if(i!=LIS_BREAKDOWN || available!=1 || memcmp(saved,vectors,sizeof(saved)))goto done;
     }
 #ifdef LIS_TEST_OOM
     /* Every export allocation (selection array and two work vectors).

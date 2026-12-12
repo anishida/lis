@@ -156,12 +156,13 @@ int main(void)
 #endif
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
     if(sizeof(LIS_SCALAR)==sizeof(double))
-        expected|=LIS_ABI_FEATURE_MANAGED_REAL64 | LIS_ABI_FEATURE_CERTIFIED_SPECTRAL;
+        expected|=LIS_ABI_FEATURE_MANAGED_REAL64 | LIS_ABI_FEATURE_CERTIFIED_SPECTRAL |
+                  LIS_ABI_FEATURE_CERTIFIED_MANY | LIS_ABI_FEATURE_METRIC_EXPORT;
 #endif
     if(lis_abi_get_feature_mask(NULL)!=LIS_ABI_ERR_ARGUMENT ||
        lis_abi_get_feature_mask(&features)!=LIS_ABI_SUCCESS ||
        (features & expected)!=expected ||
-       (features & UINT64_C(0x7ff))!=expected)
+       (features & UINT64_C(0x1fff))!=expected)
         fail=1;
     if(check_payload_budget())fail=1;
     printf("LIS_ABI_INFO=%s\n",fail?"FAIL":"PASS");

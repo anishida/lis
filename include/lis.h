@@ -2089,6 +2089,8 @@ extern LIS_INT lis_gesolve_matrix_session_export_certified_real64(
  * pairs; optionally normalize every vector to unit metric norm.
  * This checks the selected set, not completeness of the spectrum.
  * No eigenvalue/vector/residual arrays are modified on failure.
+ * On metric rejection, available is the number of selected vectors
+ * that passed the preceding metric checks, not a spectral count.
  */
 #define LIS_GESOLVE_METRIC_A 1
 #define LIS_GESOLVE_METRIC_B 2

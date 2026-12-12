@@ -126,6 +126,8 @@ int lis_abi_is_layout_compatible(const LIS_ABI_INFO *linked,size_t linked_size,
 #define LIS_ABI_FEATURE_MANAGED_REAL64      UINT64_C(0x0100)
 #define LIS_ABI_FEATURE_CERTIFIED_SPECTRAL  UINT64_C(0x0200)
 #define LIS_ABI_FEATURE_TRACKED_PAYLOAD     UINT64_C(0x0400)
+#define LIS_ABI_FEATURE_CERTIFIED_MANY      UINT64_C(0x0800)
+#define LIS_ABI_FEATURE_METRIC_EXPORT       UINT64_C(0x1000)
 /* May be called before lis_initialize; no allocation or MPI call. */
 int lis_abi_get_feature_mask(uint64_t *features);
 

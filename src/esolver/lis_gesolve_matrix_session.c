@@ -179,11 +179,14 @@ lis_gesolve_matrix_session_get_esolver(
     return LIS_SUCCESS;
 }
 
-LIS_INT
-lis_gesolve_matrix_session_solve(
+/* For array callers, transfer ownership only after retirement succeeded.
+ * Before transfer, *owned_seed remains the wrapper's responsibility;
+ * after transfer, every exit uses the session's normal retirement path. */
+static LIS_INT
+gesolve_session_solve_impl(
     LIS_GESOLVE_MATRIX_SESSION s,
     LIS_MATRIX A,LIS_MATRIX B,LIS_VECTOR x,
-    LIS_INT *policy_A,LIS_INT *policy_B)
+    LIS_INT *policy_A,LIS_INT *policy_B,LIS_VECTOR *owned_seed)
 {
     LIS_MATRIX a=NULL,b=NULL;
     LIS_VECTOR single=NULL;
@@ -215,6 +218,11 @@ lis_gesolve_matrix_session_solve(
     r->stage=LIS_GESOLVE_STAGE_RETIRE;
     err=lis_gesolve_session_retire(s,LIS_FALSE);
     if(err){r->return_code=err;return err;}
+    if(owned_seed)
+    {
+        s->array_seed=*owned_seed;
+        *owned_seed=NULL;
+    }
     r->stage=LIS_GESOLVE_STAGE_PREPARE_A;
     err=lis_gesolve_session_prepare(A,&s->cache_a,&a,&pa);
     if(err) goto fail;
@@ -327,6 +335,14 @@ fail:
 }
 
 LIS_INT
+lis_gesolve_matrix_session_solve(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,LIS_VECTOR x,
+    LIS_INT *policy_A,LIS_INT *policy_B)
+{
+    return gesolve_session_solve_impl(s,A,B,x,policy_A,policy_B,NULL);
+}
+
+LIS_INT
 lis_gesolve_matrix_session_get_report(
     LIS_GESOLVE_MATRIX_SESSION s,LIS_GESOLVE_SESSION_REPORT *report)
 {
@@ -425,21 +441,16 @@ lis_gesolve_matrix_session_solve_real64(
         LIS_INT init_ones=s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES];
         if(seed)
             s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES]=LIS_FALSE;
-        err=lis_gesolve_matrix_session_solve(s,A,B,x,policy_A,policy_B);
+        err=gesolve_session_solve_impl(s,A,B,x,policy_A,policy_B,&x);
         /* solve() may replace the configured eigensolver on either
          * success or failure. Restore the surviving object, if any,
          * never the borrowed pointer from before the call. */
         if(s->esolver)
             s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES]=init_ones;
     }
-    if(err)
-    {
+    if(x)
         lis_vector_destroy(x);
-        return err;
-    }
-    /* solve() retired the previous eigensolver and its owned seed. */
-    s->array_seed=x;
-    return LIS_SUCCESS;
+    return err;
 #endif
 }
 
@@ -729,12 +740,14 @@ static LIS_INT gesolve_export_checked(
                 dot+=(long double)src->value[k]*(long double)ax->value[k];
             if(!isfinite(dot) || dot<=0)
             {
+                *available=i;
                 err=LIS_BREAKDOWN;
                 goto done;
             }
             norm=sqrtl(dot);
             if(!isfinite(norm) || norm<=0)
             {
+                *available=i;
                 err=LIS_BREAKDOWN;
                 goto done;
             }
@@ -748,7 +761,8 @@ static LIS_INT gesolve_export_checked(
                 den=(dot/norm)/pairs[j].norm;
                 if(!isfinite(den) || fabsl(den)>orth_tol)
                 {
-                    err=LIS_BREAKDOWN;
+                    *available=i;
+                err=LIS_BREAKDOWN;
                     goto done;
                 }
             }
@@ -759,7 +773,8 @@ static LIS_INT gesolve_export_checked(
                     scaled=(long double)src->value[k]/norm;
                     if(!isfinite(scaled) || !isfinite((double)scaled))
                     {
-                        err=LIS_BREAKDOWN;
+                        *available=i;
+                err=LIS_BREAKDOWN;
                         goto done;
                     }
                 }

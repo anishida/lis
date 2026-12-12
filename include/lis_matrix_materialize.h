@@ -2,6 +2,8 @@
 #ifndef LIS_MATRIX_MATERIALIZE_H
 #define LIS_MATRIX_MATERIALIZE_H
 
+#include <stddef.h>
+#include <stdint.h>
 #include "lis.h"
 #include "lis_solver_options.h"
 #include "lis_matrix_split_view.h"
@@ -213,8 +215,12 @@ LIS_INT lis_matrix_auto_session_get_array_workspace(
 /* Optional non-nesting trial lifecycle. Commit retains sequence state;
  * rollback discards numerical solver state, retaining a valid single-source
  * CSR cache for generation-checked reuse; paired mode resets both caches.
- * It does not restore application matrices, vectors or solver options. The application must restore its
- * physical state and publish matrix generations before retrying. */
+ * It does not restore application matrices, vectors or solver options.
+ * The application MUST restore its physical state and publish changed
+ * matrix generations (update/mark_values_changed, or mark_structure_changed)
+ * before retrying, even when restoring values in the same buffer.
+ * Without publication, a retained CSR can be stale. Use reset() if the
+ * application cannot uphold the generation contract. */
 LIS_INT lis_matrix_auto_session_begin_trial(LIS_MATRIX_AUTO_SESSION session);
 LIS_INT lis_matrix_auto_session_commit_trial(LIS_MATRIX_AUTO_SESSION session);
 LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION session);
