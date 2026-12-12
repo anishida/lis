@@ -70,7 +70,9 @@ static LIS_INT
 lis_matrix_split_topology_retain(
     LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology)
 {
-    if(topology==NULL || topology->refs<=0)
+    if(topology==NULL || topology->refs<=0 ||
+       (uintmax_t)topology->refs >= (sizeof(LIS_INT)==4 ?
+          (uintmax_t)INT_MAX : (uintmax_t)LLONG_MAX))
         return LIS_ERR_ILL_ARG;
 
     topology->refs++;
@@ -328,6 +330,53 @@ lis_matrix_create_split_triangular_topology_i64(
 cleanup:
     lis_free(index_lis);
     lis_free(ptr_lis);
+    return err;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_create_split_triangular_topology_i32"
+LIS_INT lis_matrix_create_split_triangular_topology_i32(
+    int32_t n,int32_t nnz,const int32_t ptr[],const int32_t index[],
+    int32_t origin,LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY *topology)
+{
+    LIS_INT *p=NULL,*j=NULL,err;
+    uintmax_t entries;
+    size_t i;
+    int64_t last;
+    if(!topology)return LIS_ERR_ILL_ARG;
+    *topology=NULL;
+    if(n<=0 || nnz<0 || !ptr || (nnz>0 && !index) ||
+       (origin!=0 && origin!=1))
+        return LIS_ERR_ILL_ARG;
+    last=(int64_t)nnz+origin;
+    entries=(uintmax_t)n+2*(uintmax_t)nnz;
+    if(last>INT32_MAX ||
+       entries>(sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX) ||
+       entries>SIZE_MAX/sizeof(LIS_INT) ||
+       (uintmax_t)n+1>SIZE_MAX/sizeof(LIS_INT) ||
+       (uintmax_t)n+1>SIZE_MAX/sizeof(int32_t) ||
+       (uintmax_t)nnz>SIZE_MAX/sizeof(int32_t))
+        return LIS_ERR_ILL_ARG;
+    if(ptr[0]!=origin || ptr[n]!=last)return LIS_ERR_ILL_ARG;
+    for(i=0;i<=(size_t)n;i++)
+        if(ptr[i]<origin || ptr[i]>last || (i && ptr[i]<ptr[i-1]))
+            return LIS_ERR_ILL_ARG;
+    for(i=0;i<(size_t)nnz;i++)
+        if(index[i]<origin || (int64_t)index[i]-origin>=n)
+            return LIS_ERR_ILL_ARG;
+    p=lis_malloc(((size_t)n+1)*sizeof(*p),"split i32 topology ptr");
+    if(!p)return LIS_OUT_OF_MEMORY;
+    if(nnz>0)
+    {
+        j=lis_malloc((size_t)nnz*sizeof(*j),"split i32 topology index");
+        if(!j){lis_free(p);return LIS_OUT_OF_MEMORY;}
+    }
+    for(i=0;i<=(size_t)n;i++)p[i]=(LIS_INT)ptr[i];
+    for(i=0;i<(size_t)nnz;i++)j[i]=(LIS_INT)index[i];
+    err=lis_matrix_create_split_triangular_topology(
+        (LIS_INT)n,(LIS_INT)nnz,p,j,(LIS_INT)origin,topology);
+    lis_free(j);
+    lis_free(p);
     return err;
 }
 
@@ -777,6 +826,47 @@ lis_matrix_split_triangular_shared_view_set_values_real64(
 {
     return lis_matrix_split_triangular_shared_view_set_values_impl(
         view,diag,lower_values,upper_values,LIS_TRUE);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_split_triangular_shared_view_rebind_real64"
+LIS_INT
+lis_matrix_split_triangular_shared_view_rebind_real64(
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW view,
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology,
+    const double diag[],const double lower_values[],
+    const double upper_values[])
+{
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY old;
+    LIS_INT err;
+    LIS_UNSIGNED_INT sg,vg;
+
+    if(!view || !view->A || !view->real64 || !view->topology ||
+       !topology || topology->refs<=0 ||
+       topology->n!=view->topology->n || !diag ||
+       (topology->nnz>0 && !lower_values))
+        return LIS_ERR_ILL_ARG;
+    err=lis_matrix_get_generation(view->A,&sg,&vg);
+    if(err) return err;
+    if(sg==(LIS_UNSIGNED_INT)-1 || vg==(LIS_UNSIGNED_INT)-1)
+        return LIS_ERR_ILL_ARG;
+
+    err=lis_matrix_split_topology_retain(topology);
+    if(err) return err;
+    err=lis_matrix_mark_structure_changed(view->A);
+    if(err)
+    {
+        lis_matrix_split_triangular_topology_destroy(topology);
+        return err;
+    }
+    old=view->topology;
+    view->topology=topology;
+    view->symmetric=upper_values==NULL;
+    view->diag64=diag;
+    view->lower64=lower_values;
+    view->upper64=upper_values;
+    lis_matrix_split_triangular_topology_destroy(old);
+    return LIS_SUCCESS;
 }
 
 void

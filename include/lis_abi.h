@@ -109,6 +109,26 @@ int lis_abi_is_compatible(const LIS_ABI_INFO *info,
 int lis_abi_is_layout_compatible(const LIS_ABI_INFO *linked,size_t linked_size,
     const LIS_ABI_INFO *client,size_t client_size,uint32_t flag_mask);
 
+/*
+ * Operation-specific linked-build feature bits, independent of LIS_INT
+ * and LIS_SCALAR. A bit indicates a compiled path, not eligibility of a
+ * particular matrix, MPI communicator, solver or preconditioner.
+ * New bits may be added; unknown bits must be ignored.
+ */
+#define LIS_ABI_FEATURE_REAL64_TRANSFER    UINT64_C(0x0001)
+#define LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I32  UINT64_C(0x0002)
+#define LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I64  UINT64_C(0x0004)
+#define LIS_ABI_FEATURE_SPLIT_CSR_REAL64   UINT64_C(0x0008)
+#define LIS_ABI_FEATURE_NATIVE_AFFINE_CSR   UINT64_C(0x0010)
+#define LIS_ABI_FEATURE_NATIVE_RUIZ_CSR     UINT64_C(0x0020)
+#define LIS_ABI_FEATURE_NATIVE_FALLBACK_CSR UINT64_C(0x0040)
+#define LIS_ABI_FEATURE_STRUCTURAL_REUSE  UINT64_C(0x0080)
+#define LIS_ABI_FEATURE_MANAGED_REAL64      UINT64_C(0x0100)
+#define LIS_ABI_FEATURE_CERTIFIED_SPECTRAL  UINT64_C(0x0200)
+#define LIS_ABI_FEATURE_TRACKED_PAYLOAD     UINT64_C(0x0400)
+/* May be called before lis_initialize; no allocation or MPI call. */
+int lis_abi_get_feature_mask(uint64_t *features);
+
 #ifdef __cplusplus
 }
 #endif

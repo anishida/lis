@@ -1,0 +1,3 @@
+# Managed two-term affine AUTO session
+
+Use `lis_matrix_affine2_session_create`, configure the borrowed solver, then `lis_matrix_affine2_session_bind(s, 1, K, -shift, M)` followed by `lis_matrix_affine2_session_solve_real64(s, rhs, rhs, n, NULL, NULL)`. Rebind with the next shift; unchanged coefficients are a no-op, changed coefficients publish the value generation of the owned operator. The ordinary AUTO matrix session chooses a direct operator or cached CSR according to the configured solver. Keep K and M alive and publish their generation changes. Reset or destroy before releasing operands. This is a two-term operator helper, not the native fixed-union CSR plan or an eigensolver. The existing real64 solve restrictions apply.

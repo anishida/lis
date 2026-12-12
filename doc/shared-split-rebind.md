@@ -1,0 +1,3 @@
+# Structural updates to shared real64 split views
+
+For changing contact sparsity, construct a new split topology with the existing topology builder, then call `lis_matrix_split_triangular_shared_view_rebind_real64(view, topology, diag, lower, upper)`. The existing matrix handle remains valid. The new topology must have the same dimension; the sparsity pattern and symmetry mode may change. The view retains a reference, so the caller may release its topology handle. Other views on the previous topology are unaffected. The generation update causes existing AUTO matrix sessions and CSR materialization caches to retire stale state. External numeric storage is still borrowed, and no concurrent access is supported. A change in equation count requires a new matrix.

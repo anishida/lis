@@ -20,3 +20,7 @@ Supported initially: real double, int32, non-MPI, sorted assembled unscaled unsp
 Regression in testmatrixgeneration checks an intentionally insufficient first iteration budget, success with a later stronger preconditioner, total-budget exhaustion, no retry after acceptance, invalid configuration rejection before solving, independent residual, and unchanged original data.
 
 For each ILUTP stage the owned solver is explicitly configured for one thread before any attempt, even under a multi-thread OpenMP environment. Other stages retain the ambient thread count. Matrix-dependent errors may still occur during setup; option validation is not a guarantee of factorization success.
+
+## Application-owned real64 arrays
+
+`lis_solve_fallback_real64(A, rhs, rhs, n, count, stages, budget, physical_tol, &report)` provides the same physically certified bounded fallback without application-created vectors. The RHS is copied before execution, and the result is exported only on certification success. Separate or in-place arrays are supported; matrix/report overlap is rejected. This is a one-shot adapter, not a persistent AUTO-session fallback or a time/RAM budget.
