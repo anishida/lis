@@ -470,10 +470,11 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon)
 	err = lis_precon_check_ilu_pivot_tol(A,f.pivot_tol);
 	if( err ) return err;
 	m      = solver->params[LIS_PARAMS_RATE-LIS_OPTIONS_LEN];
-	lfil   = (LIS_INT)((double)A->nnz/(2.0*n))*m;
 	#ifdef _OPENMP
+		lfil   = (LIS_INT)((double)A->nnz/(2.0*n))*m;
 		nprocs = omp_get_max_threads();
 	#else
+		lfil   = (LIS_INT)(((double)A->nnz/(2.0*n))*m);
 		nprocs = 1;
 	#endif
 	f.nprocs = nprocs;
@@ -494,7 +495,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon)
 
 	f.rs = NULL;
 	f.cs = NULL;
-	if( solver->ilut_row_scale || solver->ilut_equil || solver->ilutp_enabled )
+	if( solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil || solver->ilutp_enabled )
 	{
 		f.rs = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_ilutblk::rs");
 		if( solver->ilut_equil )
