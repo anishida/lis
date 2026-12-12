@@ -33,10 +33,11 @@ typedef LIS_INT (*block_fn)(LIS_INT,LIS_INT,LIS_INT,LIS_INT,
 
 static int check_block(const char *name, block_fn alloc, size_t base)
 {
-    size_t i;
+    size_t i,bytes,used;
     LIS_INT *ptr,*index,rc;
     LIS_SCALAR *value;
 
+    CHECK(!lis_memory_get_payload_stats(&bytes,NULL,NULL,NULL));
     for(i=1;i<=3;i++) {
         ptr=(LIS_INT *)(uintptr_t)1;
         index=(LIS_INT *)(uintptr_t)1;
@@ -48,6 +49,7 @@ static int check_block(const char *name, block_fn alloc, size_t base)
         CHECK(ptr==NULL && index==NULL && value==NULL);
         CHECK(lis_test_oom_calls()==i);
         CHECK(lis_test_oom_live()==base);
+        CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
     }
     lis_test_oom_begin(0); /* Count all successful allocations. */
     rc=alloc(12,2,3,5,&ptr,&index,&value);
@@ -59,16 +61,18 @@ static int check_block(const char *name, block_fn alloc, size_t base)
     CHECK(ptr[0]==1 && index[0]==2);
     lis_free2(3,ptr,index,value);
     CHECK(lis_test_oom_live()==base);
+    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
     printf("%s: three failure paths and success passed\n",name);
     return 0;
 }
 
 static int check_vbr(size_t base)
 {
-    size_t i;
+    size_t i,bytes,used;
     LIS_INT *row,*col,*ptr,*bptr,*index,rc;
     LIS_SCALAR *value;
 
+    CHECK(!lis_memory_get_payload_stats(&bytes,NULL,NULL,NULL));
     for(i=1;i<=6;i++) {
         row=(LIS_INT *)(uintptr_t)1;
         col=(LIS_INT *)(uintptr_t)1;
@@ -85,6 +89,7 @@ static int check_vbr(size_t base)
         CHECK(bptr==NULL && index==NULL && value==NULL);
         CHECK(lis_test_oom_calls()==i);
         CHECK(lis_test_oom_live()==base);
+        CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
     }
     lis_test_oom_begin(0);
     rc=lis_matrix_malloc_vbr(12,48,6,4,5,
@@ -99,6 +104,7 @@ static int check_vbr(size_t base)
     CHECK(row[0]==1 && col[0]==2 && ptr[0]==3 && bptr[0]==4 && index[0]==5);
     lis_free2(6,row,col,ptr,bptr,index,value);
     CHECK(lis_test_oom_live()==base);
+    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
     puts("VBR: six failure paths and success passed");
     return 0;
 }
@@ -232,6 +238,8 @@ static int check_managed_embedding_oom(void)
     return 0;
 #else
     const int32_t p[4]={0,0,0,0},p2[3]={0,0,0};
+    const int32_t q2[3]={0,1,1},j2[1]={1};
+    const double offdiag[1]={-1},rhs2[2]={0,5};
     const int32_t rp[4]={0,1,2,3},idx[3]={0,1,2};
     const double diag[3]={2,3,4};
     const double rhs[3]={2,6,12};
@@ -304,6 +312,36 @@ static int check_managed_embedding_oom(void)
             CHECK(fabs(x[2]-3)<1e-8);
         }
         lis_split_auto_session_destroy(split);split=NULL;
+        CHECK(lis_test_oom_live()==base);
+        CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
+        if(calls<k){CHECK(!err);break;}
+    }
+    CHECK(k<=256);
+
+    /* Same dimension, changed pattern: the actual shared-view rebind
+     * path must keep matrix identity on success and on failure. */
+    for(k=1;k<=256;k++)
+    {
+        CHECK(!lis_split_auto_session_create(&split));
+        CHECK(!lis_split_auto_session_configure_class(split,LIS_AUTO_CLASS_SPD,1e-12,30,3));
+        CHECK(!lis_split_auto_session_bind_i32(split,2,0,p2,NULL,0,diag,NULL,NULL));
+        CHECK(!lis_split_auto_session_get_matrix(split,&old));
+        lis_test_oom_begin(k);
+        err=lis_split_auto_session_bind_i32(split,2,1,q2,j2,0,diag,offdiag,NULL);
+        calls=lis_test_oom_calls();
+        lis_test_oom_end();
+        CHECK(!lis_split_auto_session_get_matrix(split,&now) && now==old);
+        if(err)
+        {
+            CHECK(!lis_split_auto_session_solve(split,rhs,x,2));
+        }
+        else
+        {
+            CHECK(!lis_split_auto_session_solve(split,rhs2,x,2));
+        }
+        CHECK(fabs(x[0]-1)<1e-8 && fabs(x[1]-2)<1e-8);
+        lis_split_auto_session_destroy(split);
+        split=NULL;
         CHECK(lis_test_oom_live()==base);
         CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
         if(calls<k){CHECK(!err);break;}

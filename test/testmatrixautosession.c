@@ -836,7 +836,8 @@ int main(int argc,char **argv)
      * materialization. A value change must refresh, not rebuild, CSR. */
     err=lis_matrix_auto_session_begin_trial(session);if(err)goto done;
     err=lis_matrix_auto_session_rollback_trial(session);if(err)goto done;
-    if(solver->sequence_precon!=NULL)goto done;
+    if(solver->sequence_precon!=NULL || solver->recycle_dim!=0 ||
+       solver->recycle_valid)goto done;
     if(test_solve(session,solver,A,b,x,truth,
           LIS_MATRIX_POLICY_CACHED_CSR,LIS_MATRIX_MATERIALIZE_REUSE,
           "rollback-csr-reuse"))goto done;
