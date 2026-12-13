@@ -2939,3 +2939,320 @@ LIS_INT lis_sparse_auto_session_solve_many_certified(
         session->matrix,rhs,ldb,solution,ldx,length,nrhs,physical_tol,count,
         stages,fallback_budget,reports,completed);
 }
+
+
+/* Managed A/P embedding builds on the existing paired AUTO path. The
+ * current materialization is never passed to the solver as P: only the
+ * independently owned immutable snapshot may be retained by factors. */
+struct LIS_FEA_AP_SESSION_STRUCT
+{
+    LIS_MATRIX_AUTO_SESSION inner;
+    LIS_SPARSE_REAL64_VIEW av,pv;
+    LIS_MATRIX a,p,snapshot;
+    LIS_MATRIX_CSR_CACHE current;
+    LIS_INT max_reuses,max_iterations,age,rebuild_next;
+    LIS_REAL max_drift;
+};
+
+static void fea_ap_drop_snapshot(LIS_FEA_AP_SESSION s)
+{
+    if(s->snapshot)lis_matrix_destroy(s->snapshot);
+    s->snapshot=NULL;s->age=0;s->rebuild_next=0;
+    lis_matrix_csr_cache_destroy(s->current);s->current=NULL;
+}
+
+static LIS_INT fea_ap_invalidate(LIS_FEA_AP_SESSION s)
+{
+    LIS_INT err;
+    s->rebuild_next=LIS_TRUE;
+    err=lis_matrix_auto_session_reset(s->inner);
+    if(!err)fea_ap_drop_snapshot(s);
+    return err;
+}
+
+LIS_INT lis_fea_ap_session_create(LIS_FEA_AP_SESSION *out)
+{
+    if(!out)return LIS_ERR_ILL_ARG;
+    *out=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_FEA_AP_SESSION s;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    s=lis_calloc(sizeof(*s),"managed FEA A/P session");
+    if(!s)return LIS_OUT_OF_MEMORY;
+    err=lis_matrix_auto_session_create(&s->inner);
+    if(err){lis_free(s);return err;}
+    *out=s;return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_fea_ap_session_bind(LIS_FEA_AP_SESSION s,
+    const LIS_SPARSE_REAL64_DESC *a,const LIS_SPARSE_REAL64_DESC *p)
+{
+    LIS_SPARSE_REAL64_VIEW av=NULL,pv=NULL;
+    LIS_MATRIX am=NULL,pm=NULL;
+    LIS_INT err;
+    if(!s || !a || s->inner->trial_active)return LIS_ERR_ILL_ARG;
+    err=lis_sparse_real64_view_create(a,&av,&am);if(err)goto done;
+    if(p){err=lis_sparse_real64_view_create(p,&pv,&pm);if(err)goto done;}
+    if((pm && pm->n!=am->n) || !auto_layout_compatible(s->inner->solver,am->n))
+    {err=LIS_ERR_ILL_ARG;goto done;}
+    err=fea_ap_invalidate(s);if(err)goto done;
+    lis_sparse_real64_view_destroy(s->av);lis_sparse_real64_view_destroy(s->pv);
+    s->av=av;s->pv=pv;s->a=am;s->p=pm;
+    av=pv=NULL;
+done:
+    lis_sparse_real64_view_destroy(av);lis_sparse_real64_view_destroy(pv);
+    return err;
+}
+
+LIS_INT lis_fea_ap_session_get_solver(LIS_FEA_AP_SESSION s,LIS_SOLVER *solver)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_solver(s->inner,solver);
+}
+
+LIS_INT lis_fea_ap_session_update_a(LIS_FEA_AP_SESSION s,
+    const double *values,const double *diagonal,const double *upper)
+{
+    if(!s || !s->av)return LIS_ERR_ILL_ARG;
+    return lis_sparse_real64_view_update(s->av,values,diagonal,upper);
+}
+
+LIS_INT lis_fea_ap_session_update_p(LIS_FEA_AP_SESSION s,
+    const double *values,const double *diagonal,const double *upper)
+{
+    if(!s || !s->pv)return LIS_ERR_ILL_ARG;
+    return lis_sparse_real64_view_update(s->pv,values,diagonal,upper);
+}
+
+LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION s,
+    LIS_INT max_reuses,LIS_REAL max_drift,LIS_INT max_iterations)
+{
+    if(!s || max_reuses<0 || max_iterations<0 ||
+       !isfinite((double)max_drift) || max_drift<0)
+        return LIS_ERR_ILL_ARG;
+    s->max_reuses=max_reuses;s->max_drift=max_drift;s->max_iterations=max_iterations;
+    return LIS_SUCCESS;
+}
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+static int fea_ap_same_pattern(LIS_MATRIX a,LIS_MATRIX p)
+{
+    LIS_INT i;
+    if(!a || !p || a->n!=p->n || a->nnz!=p->nnz)return 0;
+    for(i=0;i<a->n;i++)if(a->ptr[i]!=p->ptr[i])return 0;
+    if(a->ptr[a->n]!=p->ptr[p->n])return 0;
+    for(i=0;i<a->nnz;i++)if(a->index[i]!=p->index[i])return 0;
+    return 1;
+}
+
+static LIS_REAL fea_ap_drift(LIS_MATRIX a,LIS_MATRIX p)
+{
+    LIS_INT i;
+    embedding_norm delta={0,0},ref={0,0};
+    long double d,r,q;
+    for(i=0;i<a->nnz;i++)
+    {
+        if(!isfinite((double)a->value[i]) || !isfinite((double)p->value[i]))
+            return (LIS_REAL)HUGE_VAL;
+        embedding_norm_add(&delta,(long double)a->value[i]-(long double)p->value[i]);
+        embedding_norm_add(&ref,(long double)p->value[i]);
+    }
+    d=embedding_norm_value(&delta);r=embedding_norm_value(&ref);
+    if(!isfinite(d) || !isfinite(r))return (LIS_REAL)HUGE_VAL;
+    q=r>0?d/r:(d==0?0:HUGE_VAL);
+    return isfinite(q) && isfinite((double)q)?(LIS_REAL)q:(LIS_REAL)HUGE_VAL;
+}
+
+static LIS_INT fea_ap_rebuild(LIS_FEA_AP_SESSION s,LIS_MATRIX source)
+{
+    LIS_MATRIX next=NULL;
+    LIS_INT err=lis_matrix_materialize_csr_owned(source,&next);
+    if(err)return err;
+    /* Retire factors before freeing any CSR they might reference. */
+    err=lis_matrix_auto_session_reset(s->inner);
+    if(err){lis_matrix_destroy(next);return err;}
+    if(s->snapshot)lis_matrix_destroy(s->snapshot);
+    s->snapshot=next;s->age=0;s->rebuild_next=0;
+    return LIS_SUCCESS;
+}
+
+static LIS_INT fea_ap_attempt(LIS_FEA_AP_SESSION s,const double *rhs,
+    const double *initial,LIS_INT n,LIS_VECTOR b,LIS_VECTOR x,LIS_VECTOR ax,
+    LIS_REAL tol,LIS_FEA_AP_REPORT *r)
+{
+    LIS_INT err,status;
+    r->diagnostics_available=LIS_FALSE;
+    r->physical_residual=(LIS_REAL)HUGE_VAL;
+    memset(&r->solver,0,sizeof(r->solver));
+    memset(&r->sequence,0,sizeof(r->sequence));
+    err=lis_vector_import_real64(b,rhs,n,1);if(err)return err;
+    err=initial?lis_vector_import_real64(x,initial,n,1):
+                lis_vector_set_all((LIS_SCALAR)0,x);
+    if(err)return err;
+    r->attempts++;
+    err=lis_matrix_auto_session_solve_with_precon_matrix(s->inner,s->a,
+        s->snapshot,b,x,NULL,NULL,NULL,NULL);
+    if(err)return err;
+    if(!lis_solver_get_report(s->inner->solver,&r->solver) &&
+       !lis_solver_get_sequence_diagnostics(s->inner->solver,&r->sequence))
+        r->diagnostics_available=LIS_TRUE;
+    err=lis_solver_get_status(s->inner->solver,&status);if(err)return err;
+    if(status!=LIS_SUCCESS)return status;
+    return auto_certify_physical(s->a,rhs,x,ax,tol,&r->physical_residual);
+}
+#endif
+
+LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
+    const double *rhs,const double *initial,double *solution,LIS_INT n,
+    LIS_REAL tol,LIS_FEA_AP_REPORT *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s;(void)rhs;(void)initial;(void)solution;(void)n;(void)tol;(void)report;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_FEA_AP_REPORT r;
+    LIS_MATRIX source,current=NULL;
+    LIS_VECTOR b=NULL,x=NULL,ax=NULL;
+    LIS_SOLVER solver;
+    LIS_INT err=LIS_ERR_ILL_ARG,reason=0;
+    size_t bytes;
+    uintmax_t slots;
+    int entered=0;
+    if(!report || !rhs || !solution ||
+       lis_matrix_auto_session_array_span(n,1,(size_t)(n>0?n:0),&bytes) ||
+       auto_array_overlap(report,sizeof(*report),rhs,bytes) ||
+       auto_array_overlap(report,sizeof(*report),solution,bytes) ||
+       (initial && auto_array_overlap(report,sizeof(*report),initial,bytes)))
+        return LIS_ERR_ILL_ARG;
+    memset(&r,0,sizeof(r));r.struct_size=(uint32_t)sizeof(r);
+    r.version=LIS_FEA_AP_REPORT_VERSION;r.first_status=LIS_ERR_ILL_ARG;
+    r.physical_residual=r.relative_drift=(LIS_REAL)HUGE_VAL;
+    if(!s || !s->a || s->a->n!=n || s->a->gn!=n ||
+       !isfinite((double)tol) || tol<=0 ||
+       !sparse_finite(rhs,n) || (initial && !sparse_finite(initial,n)))
+        goto done;
+    solver=s->inner->solver;
+    if(sizeof(LIS_SCALAR)!=sizeof(double) || solver->setup ||
+       solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT ||
+       solver->sequence_mfamg_max_age ||
+       solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP ||
+       solver->monitor || solver->convergence)
+    {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+    if(s->a->np<n || s->a->pad<0)goto done;
+    slots=(uintmax_t)s->a->np+(uintmax_t)s->a->pad;
+    if(slots>(sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX) ||
+       slots>SIZE_MAX/sizeof(LIS_SCALAR))goto done;
+    /* Allocate work before disturbing previously certified numerical state. */
+    err=lis_vector_duplicate(s->a,&b);if(err)goto done;
+    err=lis_vector_duplicate(s->a,&x);if(err)goto done;
+    err=lis_vector_duplicate(s->a,&ax);if(err)goto done;
+    source=s->p?s->p:s->a;
+    entered=1;
+    err=lis_matrix_materialize_csr_cached(source,&s->current,&current,NULL);
+    if(err)goto done;
+    if(!s->snapshot)reason=LIS_FEA_AP_REASON_INITIAL;
+    else if(!fea_ap_same_pattern(current,s->snapshot))reason=LIS_FEA_AP_REASON_PATTERN;
+    else
+    {
+        r.relative_drift=fea_ap_drift(current,s->snapshot);
+        if(!s->max_reuses)reason=LIS_FEA_AP_REASON_DISABLED;
+        else if(s->rebuild_next)reason=LIS_FEA_AP_REASON_ITERATIONS;
+        else if(s->age>=s->max_reuses)reason=LIS_FEA_AP_REASON_AGE;
+        else if(!isfinite((double)r.relative_drift) || r.relative_drift>s->max_drift)
+            reason=LIS_FEA_AP_REASON_DRIFT;
+    }
+    r.reason=reason;
+    r.first_action=r.final_action=reason?LIS_FEA_AP_REBUILD:LIS_FEA_AP_REUSE;
+    if(reason){err=fea_ap_rebuild(s,source);if(err)goto done;}
+    err=fea_ap_attempt(s,rhs,initial,n,b,x,ax,tol,&r);
+    r.first_status=err;
+    if(!reason && (err==LIS_MAXITER || err==LIS_BREAKDOWN))
+    {
+        r.reason=LIS_FEA_AP_REASON_RETRY;r.final_action=LIS_FEA_AP_REBUILD;
+        err=fea_ap_rebuild(s,source);if(err)goto done;
+        /* One wrapper retry, from zero. Never publish the rejected trial. */
+        err=fea_ap_attempt(s,rhs,NULL,n,b,x,ax,tol,&r);
+    }
+    if(err)goto done;
+    err=lis_vector_export_real64(x,solution,n,1,LIS_VECTOR_REAL64_REJECT_LOSS);
+    if(err)goto done;
+    r.output_committed=LIS_TRUE;
+    if(r.final_action==LIS_FEA_AP_REUSE)s->age++;
+    s->rebuild_next=s->max_iterations>0 && (!r.diagnostics_available ||
+        r.solver.iterations>s->max_iterations);
+done:
+    if(err && entered)(void)fea_ap_invalidate(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(ax)lis_vector_destroy(ax);
+    if(s){r.snapshot_reuses=s->age;r.rebuild_next=s->rebuild_next;}
+    r.return_code=err;*report=r;
+    return err;
+#endif
+}
+
+LIS_INT lis_fea_ap_session_prepare_geometry(LIS_FEA_AP_SESSION s,
+    const LIS_FEA_GEOMETRY_DESC *g,LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    LIS_INT err;
+    if(!s || !s->a || s->inner->trial_active)return LIS_ERR_ILL_ARG;
+    err=fea_ap_invalidate(s);if(err)return err;
+    return auto_prepare_geometry(s->a,s->inner->solver,g,diagnostics);
+}
+
+LIS_INT lis_fea_ap_session_set_partition(LIS_FEA_AP_SESSION s,
+    int64_t count,uint32_t width,const void *labels)
+{
+    LIS_INT err;
+    if(!s || !s->a || s->inner->trial_active)return LIS_ERR_ILL_ARG;
+    err=auto_set_partition(s->a,s->inner->solver,count,width,labels);
+    if(err)return err;
+    /* Even a repeated explicit partition notification is conservative. */
+    return fea_ap_invalidate(s);
+}
+
+LIS_INT lis_fea_ap_session_clear_layout(LIS_FEA_AP_SESSION s)
+{
+    LIS_INT err;
+    if(!s || s->inner->trial_active)return LIS_ERR_ILL_ARG;
+    err=fea_ap_invalidate(s);if(err)return err;
+    return auto_clear_layout(s->inner);
+}
+
+LIS_INT lis_fea_ap_session_begin_trial(LIS_FEA_AP_SESSION s)
+{
+    if(!s || !s->a)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_begin_trial(s->inner);
+}
+
+LIS_INT lis_fea_ap_session_commit_trial(LIS_FEA_AP_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_commit_trial(s->inner);
+}
+
+LIS_INT lis_fea_ap_session_rollback_trial(LIS_FEA_AP_SESSION s)
+{
+    LIS_INT err;
+    if(!s || !s->inner->trial_active)return LIS_ERR_ILL_ARG;
+    /* Always retire numerical state, even if no solve happened in the
+     * trial. Keep the trial active if retirement fails. */
+    err=fea_ap_invalidate(s);
+    if(!err)s->inner->trial_active=LIS_FALSE;
+    return err;
+}
+
+void lis_fea_ap_session_destroy(LIS_FEA_AP_SESSION s)
+{
+    if(!s)return;
+    lis_matrix_auto_session_destroy(s->inner);
+    fea_ap_drop_snapshot(s);
+    lis_sparse_real64_view_destroy(s->av);lis_sparse_real64_view_destroy(s->pv);
+    lis_free(s);
+}

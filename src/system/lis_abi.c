@@ -94,7 +94,8 @@ int lis_abi_get_feature_mask(uint64_t *features)
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
     if(sizeof(LIS_SCALAR)==sizeof(double))
         f|=LIS_ABI_FEATURE_MANAGED_REAL64 | LIS_ABI_FEATURE_CERTIFIED_SPECTRAL |
-           LIS_ABI_FEATURE_CERTIFIED_MANY | LIS_ABI_FEATURE_METRIC_EXPORT;
+           LIS_ABI_FEATURE_CERTIFIED_MANY | LIS_ABI_FEATURE_METRIC_EXPORT |
+           LIS_ABI_FEATURE_MANAGED_FEA_AP;
 #endif
     *features=f;
     return LIS_ABI_SUCCESS;

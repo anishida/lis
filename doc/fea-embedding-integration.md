@@ -33,3 +33,79 @@ The typed native symmetric Krylov configuration supports B-metric shift-invert (
 See `examples/fea_embedding/README.md` for the installed-library consumer example. Call the ABI and feature-mask queries before creating typed objects. Initial managed real64 support is non-MPI, real-double, default precision, unscaled. Native fallback has additional int32 and CSR restrictions. Use existing FEA profiles if desired; upstream PR #323 is intentionally not duplicated. No autonomous optimizer, complete RSS limit or distributed implementation is claimed.
 
 Run the configured suite, especially testmatrixautosession, testsplitviewreal64, testsplitviewi64, testgesolvepair, testmatrixgeneration, testnullspacecandidates and testabi; enable OOM tests separately. Validate actual CCX workloads (static, nonlinear contact, implicit dynamics, frequency, buckling, multi-RHS, both index widths, allocation errors) separately. No successful full integration run is asserted by this draft.
+
+
+## Managed certified A/P sessions (experimental follow-up)
+
+The separate opt-in A/P wrapper builds on the existing paired AUTO GMRES/FGMRES path.
+It owns the two generic sparse views, an immutable CSR snapshot of the
+preconditioning source, a current CSR materialization for exact drift checks,
+and the existing sequence solver. With a NULL P descriptor, the current A
+provides values for P; an explicit descriptor allows a separate approximate
+operator. Application numerical arrays remain borrowed. Always notify numerical
+updates, even when the addresses do not change. Both descriptors must be
+rebound for topology changes, after clearing metadata if numbering changes.
+The feature mask bit LIS_ABI_FEATURE_MANAGED_FEA_AP indicates the compiled path,
+not that every solver configuration qualifies.
+
+Example (after ABI/feature preflight, initialization and application setup):
+
+    LIS_FEA_AP_SESSION s = NULL;
+    LIS_SOLVER solver = NULL;
+    LIS_FEA_AP_REPORT report;
+    char options[] = "-i fgmres -p jacobi -scale none -restart 40 -maxiter 1000 -tol 1e-10";
+    LIS_INT rc = lis_fea_ap_session_create(&s);
+    if (!rc) rc = lis_fea_ap_session_get_solver(s, &solver);
+    if (!rc) rc = lis_solver_set_option_replace(options, solver);
+    if (!rc) rc = lis_fea_ap_session_bind(s, &physical_desc, NULL);
+    if (!rc) rc = lis_fea_ap_session_set_reuse_policy(s, 4, 0.05, 100);
+    if (!rc) {
+        rc = lis_fea_ap_session_begin_trial(s);
+        if (!rc) {
+            rc = lis_fea_ap_session_solve_certified(s, rhs, NULL, x, n, 1e-9, &report);
+            /* Application decides nonlinear acceptance; rollback does not restore x. */
+            if (!rc && nonlinear_accepted) rc = lis_fea_ap_session_commit_trial(s);
+            else {
+                LIS_INT rollback_rc = lis_fea_ap_session_rollback_trial(s);
+                if (rollback_rc) rc = rollback_rc;
+                /* Restore application data and publish updates before retry. */
+            }
+        }
+    }
+    lis_fea_ap_session_destroy(s);
+
+Reuse is disabled by default (max_reuses=0). With reuse enabled, the wrapper
+compares the complete CSR row/column pattern and the relative Frobenius value
+drift against the **last rebuilt snapshot**, not the previous Newton step.
+It enforces a successful-reuse count and an optional next-call iteration guard.
+A numerical failure or failed physical certificate on a reused snapshot permits
+one fresh-snapshot retry from zero. The underlying native sequence recovery
+remains independently bounded; this is not a two-kernel total iteration cap.
+The report distinguishes the wrapper action from actual native factor rebuilds
+and reports the last attempt's solver diagnostics, drift and physical residual.
+A warm start is caller-supplied (or NULL for zero), and the native AUTO policy
+rejects an inferior guess. Only an independently certified solution of current
+A is exported; failed calls leave the caller's solution unchanged. This check
+is not a forward-error or nonlinear convergence proof.
+
+The snapshot is never modified while a native factor may reference it. Rebind,
+explicit geometry/partition changes and rollback invalidate numerical state.
+Rollback preserves owned sparse topology but does not restore application
+values, output arrays or solver configuration. Restore application state and
+notify updates before retry. Neither bind nor layout changes are permitted
+inside an active trial. The native solver may independently rebuild factors
+because of option changes, age or recovery. A REUSE report therefore describes
+P snapshot reuse, not a claim that factor construction was skipped; use
+the sequence diagnostic rebuild count to measure the latter.
+
+Initial support is non-MPI, real-double, unscaled, default precision with the
+existing paired GMRES/FGMRES restrictions. The native ILUT/MFAMG paths keep
+their existing eligibility rules (including the explicit MFAMG interpolation
+basis); this follow-up does not add FGCRO-DR A/P, new numeric factor refresh,
+distributed ownership, GPU residency, a new AMG hierarchy or automatic contact
+classification. Current CSR materialization plus snapshot and three temporary
+vectors cost additional memory; global tracked payload accounting is not a
+process RSS or device-memory cap. No wall-time speedup is asserted. Measure
+setup time, iteration time, actual factor rebuilds, wrapper retry counts and
+independent residuals on identical physical matrix/RHS sequences before
+selecting drift or age thresholds for a production FEM adapter.

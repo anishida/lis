@@ -529,6 +529,85 @@ LIS_INT lis_sparse_auto_session_solve_many_certified(
     const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
     LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed);
 
+
+/* Managed certified A/P sessions (experimental, real64, single process).
+ * Owns both sparse views, an immutable CSR snapshot of the preconditioning
+ * source and the existing AUTO sequence solver. Numerical arrays are
+ * borrowed until update/bind/destroy. P==NULL at bind uses A as the source
+ * of the snapshot, not as the physical operator during preconditioner setup.
+ * The application must publish every numerical change using update_a/p.
+ * Bind both descriptors on topology changes; clear equation-dependent
+ * metadata before renumbering. No concurrent access. The borrowed solver
+ * may be configured but must not be destroyed or used for other solves.
+ * Initial support follows the existing distinct-A/P GMRES/FGMRES path;
+ * no FGCRO-DR, distributed sessions or new numeric factor-refresh algorithm.
+ */
+typedef struct LIS_FEA_AP_SESSION_STRUCT *LIS_FEA_AP_SESSION;
+#define LIS_FEA_AP_REBUILD 1
+#define LIS_FEA_AP_REUSE 2
+#define LIS_FEA_AP_REASON_NONE 0
+#define LIS_FEA_AP_REASON_INITIAL 1
+#define LIS_FEA_AP_REASON_DISABLED 2
+#define LIS_FEA_AP_REASON_AGE 3
+#define LIS_FEA_AP_REASON_PATTERN 4
+#define LIS_FEA_AP_REASON_DRIFT 5
+#define LIS_FEA_AP_REASON_ITERATIONS 6
+#define LIS_FEA_AP_REASON_RETRY 7
+#define LIS_FEA_AP_REPORT_VERSION 1u
+typedef struct {
+    uint32_t struct_size,version;
+    LIS_INT return_code,first_status,attempts,first_action,final_action,reason;
+    LIS_INT snapshot_reuses,rebuild_next,output_committed,diagnostics_available;
+    LIS_REAL relative_drift,physical_residual;
+    LIS_SOLVE_REPORT solver;
+    LIS_SEQUENCE_DIAGNOSTICS sequence;
+} LIS_FEA_AP_REPORT;
+
+LIS_INT lis_fea_ap_session_create(LIS_FEA_AP_SESSION *session);
+LIS_INT lis_fea_ap_session_bind(LIS_FEA_AP_SESSION session,
+    const LIS_SPARSE_REAL64_DESC *a,const LIS_SPARSE_REAL64_DESC *p);
+LIS_INT lis_fea_ap_session_get_solver(LIS_FEA_AP_SESSION session,LIS_SOLVER *solver);
+LIS_INT lis_fea_ap_session_update_a(LIS_FEA_AP_SESSION session,
+    const double *values,const double *diagonal,const double *upper);
+LIS_INT lis_fea_ap_session_update_p(LIS_FEA_AP_SESSION session,
+    const double *values,const double *diagonal,const double *upper);
+/* max_reuses=0 (default) rebuilds every solve. Otherwise reuse is allowed
+ * for at most max_reuses successful solves after construction, with exact
+ * matching CSR pattern and relative Frobenius value drift <= max_drift.
+ * max_iterations=0 disables the optional iteration guard; exceeding it
+ * after a certified solve requests a rebuild on the next call.
+ * These are snapshot decisions, not a guarantee of native factor reuse.
+ */
+LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION session,
+    LIS_INT max_reuses,LIS_REAL max_drift,LIS_INT max_iterations);
+/* Optional caller-provided initial guess (NULL: zero); existing AUTO decides
+ * whether to keep it. Arrays may alias each other but not the report or
+ * borrowed matrix values. Solution is committed only on independent
+ * certification against current A. A rejected reused snapshot may trigger
+ * one fresh-snapshot retry on MAXITER/BREAKDOWN; native sequence recovery
+ * remains bounded independently. Report covers the last wrapper attempt;
+ * first_status is meaningful when attempts>0 and drift is infinity if not
+ * measured or not representable. Report must be disjoint from all arrays.
+ * The current P CSR cache, owned snapshot and three temporary vectors are
+ * additional memory; global tracked payload limit applies where tracked.
+ */
+LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION session,
+    const double *rhs,const double *initial,double *solution,LIS_INT length,
+    LIS_REAL physical_tol,LIS_FEA_AP_REPORT *report);
+LIS_INT lis_fea_ap_session_prepare_geometry(LIS_FEA_AP_SESSION session,
+    const LIS_FEA_GEOMETRY_DESC *geometry,LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
+LIS_INT lis_fea_ap_session_set_partition(LIS_FEA_AP_SESSION session,
+    int64_t count,uint32_t index_bytes,const void *labels);
+LIS_INT lis_fea_ap_session_clear_layout(LIS_FEA_AP_SESSION session);
+LIS_INT lis_fea_ap_session_begin_trial(LIS_FEA_AP_SESSION session);
+LIS_INT lis_fea_ap_session_commit_trial(LIS_FEA_AP_SESSION session);
+/* Rollback discards all numerical snapshots and factors but preserves bound
+ * sparse topology. Application restores values and calls update_a/p.
+ * No nested trials or bind/layout changes during a trial.
+ */
+LIS_INT lis_fea_ap_session_rollback_trial(LIS_FEA_AP_SESSION session);
+void lis_fea_ap_session_destroy(LIS_FEA_AP_SESSION session);
+
 #ifdef __cplusplus
 }
 #endif

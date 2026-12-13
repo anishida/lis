@@ -744,6 +744,172 @@ done:
 #endif
 }
 
+
+static int check_fea_ap_session(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    LIS_FEA_AP_SESSION s=NULL;
+    return lis_fea_ap_session_create(&s)!=LIS_ERR_NOT_IMPLEMENTED || s!=NULL;
+#else
+    LIS_FEA_AP_SESSION s=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_SPARSE_REAL64_DESC a={0},p={0},bad={0};
+    LIS_FEA_AP_REPORT r;
+    const int32_t ptr[4]={0,1,2,3},idx[3]={0,1,2};
+    const int64_t ptr64[4]={1,2,3,4},idx64[3]={1,2,3};
+    const int32_t labels[3]={1,1,2};
+    const double v[3]={1,1,1},near[3]={1.02,1.04,1.06},far[3]={2,3,4};
+    const double truth[3]={1,2,3},bad_rhs[3]={1,NAN,3};
+    double rhs[3],out[3];
+    size_t reserved,peak,limit,rejections;
+    int restore_limit=0,failed=1;
+    char opts[]="-i fgmres -p jacobi -scale none -restart 3 -maxiter 30 -tol 1e-12";
+#define AP_CHECK(e) do { if(!(e)) { \
+    fprintf(stderr,"FEA A/P line %d: %s\n",__LINE__,#e);goto done; \
+    } } while(0)
+#define AP_RHS(values) do { for(int i=0;i<3;i++){rhs[i]=(values)[i]*truth[i];out[i]=99;} } while(0)
+#define AP_SOLUTION() (r.output_committed && r.physical_residual<=1e-10 && \
+    fabs(out[0]-1)<1e-8 && fabs(out[1]-2)<1e-8 && fabs(out[2]-3)<1e-8)
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+        return lis_fea_ap_session_create(&s)!=LIS_ERR_NOT_IMPLEMENTED || s!=NULL;
+    a.struct_size=sizeof(a);a.version=LIS_SPARSE_REAL64_DESC_VERSION;
+    a.format=LIS_SPARSE_REAL64_CSR;a.index_bytes=4;a.origin=0;
+    a.n=3;a.nnz=3;a.ptr=ptr;a.index=idx;a.values=v;
+    p=a;p.index_bytes=8;p.origin=1;p.ptr=ptr64;p.index=idx64;
+    AP_CHECK(!lis_fea_ap_session_create(&s));
+    AP_CHECK(!lis_fea_ap_session_get_solver(s,&solver));
+    AP_CHECK(!lis_solver_set_option_replace(opts,solver));
+    AP_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
+    AP_CHECK(lis_fea_ap_session_update_p(s,v,NULL,NULL)==LIS_ERR_ILL_ARG);
+    AP_CHECK(lis_fea_ap_session_set_reuse_policy(s,1,NAN,0)==LIS_ERR_ILL_ARG);
+    AP_RHS(v);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REBUILD &&
+        r.reason==LIS_FEA_AP_REASON_INITIAL && r.attempts==1);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_DISABLED);
+    AP_CHECK(!lis_fea_ap_session_set_reuse_policy(s,1,0.10,0));
+    AP_CHECK(!lis_fea_ap_session_update_a(s,near,NULL,NULL));
+    AP_RHS(near);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REUSE &&
+        r.snapshot_reuses==1 && r.relative_drift>0 && r.relative_drift<0.10 &&
+        r.diagnostics_available && r.sequence.precon_rebuilds==0);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,truth,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_AGE &&
+        r.final_action==LIS_FEA_AP_REBUILD && r.sequence.initial_warm_start_kept);
+    AP_CHECK(!lis_fea_ap_session_update_a(s,far,NULL,NULL));
+    AP_RHS(far);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_DRIFT);
+    AP_CHECK(!lis_fea_ap_session_begin_trial(s));
+    AP_CHECK(lis_fea_ap_session_begin_trial(s)==LIS_ERR_ILL_ARG);
+    AP_CHECK(lis_fea_ap_session_bind(s,&a,NULL)==LIS_ERR_ILL_ARG);
+    AP_CHECK(!lis_fea_ap_session_update_a(s,near,NULL,NULL));
+    AP_RHS(near);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(!lis_fea_ap_session_rollback_trial(s));
+    AP_CHECK(!lis_fea_ap_session_update_a(s,far,NULL,NULL));
+    AP_RHS(far);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_INITIAL);
+    AP_CHECK(lis_fea_ap_session_commit_trial(s)==LIS_ERR_ILL_ARG);
+    AP_CHECK(!lis_fea_ap_session_set_partition(s,3,4,labels));
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_INITIAL);
+    AP_CHECK(!lis_fea_ap_session_clear_layout(s));
+
+    /* Explicit P is independent of A. Invalid replacement preserves the pair. */
+    AP_CHECK(!lis_fea_ap_session_bind(s,&a,&p));
+    AP_CHECK(!lis_fea_ap_session_set_reuse_policy(s,8,0.1,0));
+    bad=p;bad.n=2;
+    AP_CHECK(lis_fea_ap_session_bind(s,&a,&bad)!=LIS_SUCCESS);
+    AP_RHS(v);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION());
+    AP_CHECK(!lis_fea_ap_session_update_a(s,far,NULL,NULL));
+    AP_RHS(far);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REUSE && r.relative_drift==0);
+    AP_CHECK(!lis_fea_ap_session_update_p(s,far,NULL,NULL));
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_DRIFT);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,rhs,3,1e-10,&r));
+    AP_CHECK(fabs(rhs[0]-1)<1e-8 && fabs(rhs[1]-2)<1e-8 && fabs(rhs[2]-3)<1e-8);
+    AP_CHECK(!lis_fea_ap_session_begin_trial(s));
+    AP_CHECK(!lis_fea_ap_session_commit_trial(s));
+    AP_RHS(far);
+    AP_CHECK(lis_fea_ap_session_solve_certified(s,bad_rhs,NULL,out,3,1e-10,&r)==LIS_ERR_ILL_ARG);
+    AP_CHECK(!r.output_committed && out[0]==99 && out[1]==99 && out[2]==99);
+    AP_CHECK(lis_fea_ap_session_update_a(s,bad_rhs,NULL,NULL)==LIS_ERR_ILL_ARG);
+    AP_CHECK(!lis_memory_get_payload_stats(&reserved,&peak,&limit,&rejections));
+    AP_CHECK(reserved>0 && !lis_memory_set_payload_limit(reserved));restore_limit=1;
+    AP_CHECK(lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r)==LIS_OUT_OF_MEMORY);
+    AP_CHECK(!r.output_committed && out[0]==99 && out[1]==99 && out[2]==99);
+    AP_CHECK(!lis_memory_set_payload_limit(limit));restore_limit=0;
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION());
+
+    /* Deliberately stale diagonal P cannot solve the three distinct
+     * eigenvalues in one iteration. Rebuilding implicit P makes Jacobi
+     * exact. With explicit unchanged P the same retry must fail safely. */
+    AP_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
+    AP_CHECK(!lis_fea_ap_session_set_reuse_policy(s,8,10,0));
+    AP_RHS(v);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(!lis_solver_set_maxiter(solver,1));
+    AP_CHECK(!lis_fea_ap_session_update_a(s,far,NULL,NULL));
+    AP_RHS(far);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.first_action==LIS_FEA_AP_REUSE &&
+        r.final_action==LIS_FEA_AP_REBUILD && r.reason==LIS_FEA_AP_REASON_RETRY &&
+        r.attempts==2 && r.first_status!=LIS_SUCCESS);
+    AP_CHECK(!lis_fea_ap_session_bind(s,&a,&p));
+    AP_RHS(v);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(!lis_fea_ap_session_update_a(s,far,NULL,NULL));
+    AP_RHS(far);
+    AP_CHECK(lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r)!=LIS_SUCCESS);
+    AP_CHECK(!r.output_committed && r.attempts==2 &&
+        out[0]==99 && out[1]==99 && out[2]==99);
+    AP_CHECK(!lis_solver_set_maxiter(solver,30));
+    AP_CHECK(!lis_fea_ap_session_set_reuse_policy(s,8,10,1));
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.rebuild_next);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_ITERATIONS);
+    /* Native ILUT factor retention on a nontrivial sparse operator. */
+    {
+        static const int32_t rows[4]={0,2,5,7},cols[7]={0,1,0,1,2,1,2};
+        static const double val[7]={4,-1,-1,5,-1,-1,6};
+        static const double val2[7]={4.01,-1,-1,5.02,-1,-1,6.03};
+        char ilut[]="-i fgmres -p ilut -scale none -restart 3 -maxiter 30 -tol 1e-12";
+        a.ptr=rows;a.index=cols;a.nnz=7;a.values=val;
+        AP_CHECK(!lis_solver_set_option_replace(ilut,solver));
+        AP_CHECK(!lis_solver_set_num_threads(solver,1));
+        AP_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
+        AP_CHECK(!lis_fea_ap_session_set_reuse_policy(s,2,0.1,0));
+        rhs[0]=2;rhs[1]=6;rhs[2]=16;
+        AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+        AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REBUILD);
+        AP_CHECK(!lis_fea_ap_session_update_a(s,val2,NULL,NULL));
+        rhs[0]=2.01;rhs[1]=6.04;rhs[2]=16.09;
+        AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+        AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REUSE &&
+            r.diagnostics_available && r.sequence.precon_rebuilds==0);
+    }
+    failed=0;
+done:
+    if(restore_limit)(void)lis_memory_set_payload_limit(limit);
+    lis_fea_ap_session_destroy(s);
+    printf("MANAGED_FEA_AP_SESSION %s\n",failed?"FAIL":"PASS");
+    return failed;
+#undef AP_CHECK
+#undef AP_RHS
+#undef AP_SOLUTION
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -760,7 +926,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays() || check_generic_sparse_view() || check_certified_auto() || check_managed_generic_metadata() || check_managed_public_lifecycle())goto done;
+    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays() || check_generic_sparse_view() || check_certified_auto() || check_managed_generic_metadata() || check_managed_public_lifecycle() || check_fea_ap_session())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;
