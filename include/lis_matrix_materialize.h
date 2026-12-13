@@ -567,6 +567,11 @@ LIS_INT lis_fea_ap_session_create(LIS_FEA_AP_SESSION *session);
 LIS_INT lis_fea_ap_session_bind(LIS_FEA_AP_SESSION session,
     const LIS_SPARSE_REAL64_DESC *a,const LIS_SPARSE_REAL64_DESC *p);
 LIS_INT lis_fea_ap_session_get_solver(LIS_FEA_AP_SESSION session,LIS_SOLVER *solver);
+/* Non-mutating option preflight; may be called before bind, and again
+ * after installing required geometry/basis. NOT_IMPLEMENTED indicates
+ * unsupported build or solver policy; ILL_ARG indicates invalid or missing
+ * required configuration. Solve repeats this check. */
+LIS_INT lis_fea_ap_session_check_config(LIS_FEA_AP_SESSION session);
 LIS_INT lis_fea_ap_session_update_a(LIS_FEA_AP_SESSION session,
     const double *values,const double *diagonal,const double *upper);
 LIS_INT lis_fea_ap_session_update_p(LIS_FEA_AP_SESSION session,
@@ -584,12 +589,16 @@ LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION session,
  * whether to keep it. Arrays may alias each other but not the report or
  * borrowed matrix values. Solution is committed only on independent
  * certification against current A. A rejected reused snapshot may trigger
- * one fresh-snapshot retry on MAXITER/BREAKDOWN; native sequence recovery
- * remains bounded independently. Report covers the last wrapper attempt;
+ * one fresh-snapshot retry only on MAXITER/BREAKDOWN, including those
+ * returned by the independent physical certificate. API/OOM errors do not
+ * retry. Native sequence recovery remains bounded independently.
+ * Report covers the last wrapper attempt;
  * first_status is meaningful when attempts>0 and drift is infinity if not
  * measured or not representable. Report must be disjoint from all arrays.
+ * Both diagnostic records are zeroed if diagnostics_available is false.
  * The current P CSR cache, owned snapshot and three temporary vectors are
- * additional memory; global tracked payload limit applies where tracked.
+ * additional memory; during rebuild old and replacement snapshots coexist.
+ * Global tracked payload limit applies where tracked.
  */
 LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION session,
     const double *rhs,const double *initial,double *solution,LIS_INT length,
@@ -599,6 +608,9 @@ LIS_INT lis_fea_ap_session_prepare_geometry(LIS_FEA_AP_SESSION session,
 LIS_INT lis_fea_ap_session_set_partition(LIS_FEA_AP_SESSION session,
     int64_t count,uint32_t index_bytes,const void *labels);
 LIS_INT lis_fea_ap_session_clear_layout(LIS_FEA_AP_SESSION session);
+/* Begin marks a non-nesting trial; commit clears the marker and retains
+ * the current numerical state, age and iteration guard. Destroy in a trial
+ * releases all owned state without committing/restoring application data. */
 LIS_INT lis_fea_ap_session_begin_trial(LIS_FEA_AP_SESSION session);
 LIS_INT lis_fea_ap_session_commit_trial(LIS_FEA_AP_SESSION session);
 /* Rollback discards all numerical snapshots and factors but preserves bound

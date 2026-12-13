@@ -778,7 +778,13 @@ static int check_fea_ap_session(void)
     p=a;p.index_bytes=8;p.origin=1;p.ptr=ptr64;p.index=idx64;
     AP_CHECK(!lis_fea_ap_session_create(&s));
     AP_CHECK(!lis_fea_ap_session_get_solver(s,&solver));
+    {
+        char unsupported[]="-i cg -p jacobi -scale none";
+        AP_CHECK(!lis_solver_set_option_replace(unsupported,solver));
+        AP_CHECK(lis_fea_ap_session_check_config(s)==LIS_ERR_NOT_IMPLEMENTED);
+    }
     AP_CHECK(!lis_solver_set_option_replace(opts,solver));
+    AP_CHECK(!lis_fea_ap_session_check_config(s));
     AP_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
     AP_CHECK(lis_fea_ap_session_update_p(s,v,NULL,NULL)==LIS_ERR_ILL_ARG);
     AP_CHECK(lis_fea_ap_session_set_reuse_policy(s,1,NAN,0)==LIS_ERR_ILL_ARG);
@@ -837,7 +843,16 @@ static int check_fea_ap_session(void)
     AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,rhs,3,1e-10,&r));
     AP_CHECK(fabs(rhs[0]-1)<1e-8 && fabs(rhs[1]-2)<1e-8 && fabs(rhs[2]-3)<1e-8);
     AP_CHECK(!lis_fea_ap_session_begin_trial(s));
-    AP_CHECK(!lis_fea_ap_session_commit_trial(s));
+    AP_RHS(far);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REUSE);
+    {
+        LIS_INT age=r.snapshot_reuses;
+        AP_CHECK(!lis_fea_ap_session_commit_trial(s));
+        AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+        AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REUSE &&
+            r.snapshot_reuses==age+1);
+    }
     AP_RHS(far);
     AP_CHECK(lis_fea_ap_session_solve_certified(s,bad_rhs,NULL,out,3,1e-10,&r)==LIS_ERR_ILL_ARG);
     AP_CHECK(!r.output_committed && out[0]==99 && out[1]==99 && out[2]==99);
@@ -897,6 +912,38 @@ static int check_fea_ap_session(void)
         AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
         AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REUSE &&
             r.diagnostics_available && r.sequence.precon_rebuilds==0);
+    }
+    /* Unsorted COO, explicit zero, repeated values at the same address.
+     * Both owned and cached materializers must see the identical pattern.
+     * A topology replacement is a conservative INITIAL, not silent reuse. */
+    {
+        static const int64_t rows[4]={3,1,2,1},cols[4]={3,2,2,1};
+        static double values[4]={4,0,3,2};
+        LIS_SPARSE_REAL64_DESC coo=a;
+        coo.format=LIS_SPARSE_REAL64_COO;coo.index_bytes=8;coo.origin=1;
+        coo.nnz=4;coo.ptr=rows;coo.index=cols;coo.values=values;
+        AP_CHECK(!lis_solver_set_option_replace(opts,solver));
+        AP_CHECK(!lis_fea_ap_session_bind(s,&coo,NULL));
+        AP_CHECK(!lis_fea_ap_session_set_reuse_policy(s,4,0.2,0));
+        rhs[0]=2;rhs[1]=6;rhs[2]=12;
+        AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+        AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_INITIAL);
+        values[1]=0.1;rhs[0]=2.2;
+        AP_CHECK(!lis_fea_ap_session_update_a(s,values,NULL,NULL));
+        AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+        AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REUSE &&
+            r.relative_drift>0 && r.relative_drift<0.2);
+        values[1]=0;rhs[0]=2;
+        AP_CHECK(!lis_fea_ap_session_update_a(s,values,NULL,NULL));
+        AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+        AP_CHECK(AP_SOLUTION() && r.final_action==LIS_FEA_AP_REUSE && r.relative_drift==0);
+        a.ptr=ptr;a.index=idx;a.nnz=3;a.values=v;
+        AP_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
+        AP_RHS(v);
+        AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+        AP_CHECK(AP_SOLUTION() && r.reason==LIS_FEA_AP_REASON_INITIAL);
+        AP_CHECK(!lis_fea_ap_session_begin_trial(s));
+        /* Destroy must be legal even with an active trial. */
     }
     failed=0;
 done:

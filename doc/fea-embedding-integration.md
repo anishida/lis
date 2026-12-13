@@ -58,6 +58,7 @@ Example (after ABI/feature preflight, initialization and application setup):
     if (!rc) rc = lis_fea_ap_session_get_solver(s, &solver);
     if (!rc) rc = lis_solver_set_option_replace(options, solver);
     if (!rc) rc = lis_fea_ap_session_bind(s, &physical_desc, NULL);
+    if (!rc) rc = lis_fea_ap_session_check_config(s);
     if (!rc) rc = lis_fea_ap_session_set_reuse_policy(s, 4, 0.05, 100);
     if (!rc) {
         rc = lis_fea_ap_session_begin_trial(s);
@@ -78,18 +79,31 @@ Reuse is disabled by default (max_reuses=0). With reuse enabled, the wrapper
 compares the complete CSR row/column pattern and the relative Frobenius value
 drift against the **last rebuilt snapshot**, not the previous Newton step.
 It enforces a successful-reuse count and an optional next-call iteration guard.
-A numerical failure or failed physical certificate on a reused snapshot permits
-one fresh-snapshot retry from zero. The underlying native sequence recovery
+A MAXITER/BREAKDOWN status on a reused snapshot, including the same statuses
+returned by independent physical certification, permits one fresh-snapshot retry
+from zero. Other API and allocation errors do not retry. The underlying native sequence recovery
 remains independently bounded; this is not a two-kernel total iteration cap.
 The report distinguishes the wrapper action from actual native factor rebuilds
 and reports the last attempt's solver diagnostics, drift and physical residual.
+Both diagnostic records are zeroed if their joint availability flag is false.
 A warm start is caller-supplied (or NULL for zero), and the native AUTO policy
 rejects an inferior guess. Only an independently certified solution of current
 A is exported; failed calls leave the caller's solution unchanged. This check
 is not a forward-error or nonlinear convergence proof.
 
+For explicit P the drift source is P, not A; with implicit P it is A.
+Successful updates to that source mark the current CSR for an exact refresh,
+including in-place value edits. A rebind always retires the snapshot, even
+if the old and new patterns happen to match. The exact pattern check is a
+defensive additional guard, not an invitation to mutate borrowed topology.
+Both cache and snapshot use the same CSR builder. Explicit zero entries are
+part of the stored pattern.
+
 The snapshot is never modified while a native factor may reference it. Rebind,
 explicit geometry/partition changes and rollback invalidate numerical state.
+Begin only marks a non-nesting trial. Commit clears that marker and keeps
+the snapshot, factors, reuse age and iteration guard. Destroy during an active
+trial frees owned resources without committing or restoring application state.
 Rollback preserves owned sparse topology but does not restore application
 values, output arrays or solver configuration. Restore application state and
 notify updates before retry. Neither bind nor layout changes are permitted
@@ -99,13 +113,19 @@ P snapshot reuse, not a claim that factor construction was skipped; use
 the sequence diagnostic rebuild count to measure the latter.
 
 Initial support is non-MPI, real-double, unscaled, default precision with the
-existing paired GMRES/FGMRES restrictions. The native ILUT/MFAMG paths keep
+existing paired GMRES/FGMRES restrictions. Call
+lis_fea_ap_session_check_config after setting options (and required geometry)
+to detect unsupported policies without a solve; the solve repeats this check.
+A solver already prepared by a separate standalone setup is rejected because
+the wrapper owns its sequence lifecycle. The native ILUT/MFAMG paths keep
 their existing eligibility rules (including the explicit MFAMG interpolation
 basis); this follow-up does not add FGCRO-DR A/P, new numeric factor refresh,
 distributed ownership, GPU residency, a new AMG hierarchy or automatic contact
 classification. Current CSR materialization plus snapshot and three temporary
-vectors cost additional memory; global tracked payload accounting is not a
-process RSS or device-memory cap. No wall-time speedup is asserted. Measure
+vectors cost additional memory; during a transactional rebuild both the old
+and replacement snapshots coexist, in addition to the current cache, the
+three vectors and any retained native factors. Global tracked payload
+accounting is not a process RSS or device-memory cap. No wall-time speedup is asserted. Measure
 setup time, iteration time, actual factor rebuilds, wrapper retry counts and
 independent residuals on identical physical matrix/RHS sequences before
 selecting drift or age thresholds for a production FEM adapter.

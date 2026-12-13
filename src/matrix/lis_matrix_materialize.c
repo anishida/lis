@@ -2964,9 +2964,9 @@ static void fea_ap_drop_snapshot(LIS_FEA_AP_SESSION s)
 static LIS_INT fea_ap_invalidate(LIS_FEA_AP_SESSION s)
 {
     LIS_INT err;
-    s->rebuild_next=LIS_TRUE;
     err=lis_matrix_auto_session_reset(s->inner);
-    if(!err)fea_ap_drop_snapshot(s);
+    if(!err)fea_ap_drop_snapshot(s); /* NULL snapshot forces INITIAL. */
+    else s->rebuild_next=LIS_TRUE; /* Do not reuse after failed retirement. */
     return err;
 }
 
@@ -2988,6 +2988,21 @@ LIS_INT lis_fea_ap_session_create(LIS_FEA_AP_SESSION *out)
 #endif
 }
 
+/* Managed views are local, unscaled and equation-ordered. Reject a
+ * mismatched distribution before changing the previously bound pair. */
+static int fea_ap_layout_valid(LIS_MATRIX a)
+{
+    return a && a->n>0 && a->gn==a->n && a->nprocs==1 &&
+        a->is==0 && a->ie==a->n && a->np>=a->n && a->pad>=0 && !a->is_scaled;
+}
+
+static int fea_ap_layout_match(LIS_MATRIX a,LIS_MATRIX p)
+{
+    return fea_ap_layout_valid(a) && fea_ap_layout_valid(p) &&
+        a->n==p->n && a->gn==p->gn && a->np==p->np && a->pad==p->pad &&
+        a->is==p->is && a->ie==p->ie;
+}
+
 LIS_INT lis_fea_ap_session_bind(LIS_FEA_AP_SESSION s,
     const LIS_SPARSE_REAL64_DESC *a,const LIS_SPARSE_REAL64_DESC *p)
 {
@@ -2997,7 +3012,8 @@ LIS_INT lis_fea_ap_session_bind(LIS_FEA_AP_SESSION s,
     if(!s || !a || s->inner->trial_active)return LIS_ERR_ILL_ARG;
     err=lis_sparse_real64_view_create(a,&av,&am);if(err)goto done;
     if(p){err=lis_sparse_real64_view_create(p,&pv,&pm);if(err)goto done;}
-    if((pm && pm->n!=am->n) || !auto_layout_compatible(s->inner->solver,am->n))
+    if(!fea_ap_layout_valid(am) || (pm && !fea_ap_layout_match(am,pm)) ||
+       !auto_layout_compatible(s->inner->solver,am->n))
     {err=LIS_ERR_ILL_ARG;goto done;}
     err=fea_ap_invalidate(s);if(err)goto done;
     lis_sparse_real64_view_destroy(s->av);lis_sparse_real64_view_destroy(s->pv);
@@ -3017,15 +3033,24 @@ LIS_INT lis_fea_ap_session_get_solver(LIS_FEA_AP_SESSION s,LIS_SOLVER *solver)
 LIS_INT lis_fea_ap_session_update_a(LIS_FEA_AP_SESSION s,
     const double *values,const double *diagonal,const double *upper)
 {
+    LIS_INT err;
     if(!s || !s->av)return LIS_ERR_ILL_ARG;
-    return lis_sparse_real64_view_update(s->av,values,diagonal,upper);
+    err=lis_sparse_real64_view_update(s->av,values,diagonal,upper);
+    /* A is the snapshot source only in implicit-P mode. The normal
+     * generation change is sufficient; force_refresh also ensures a full
+     * pattern/value pass for this managed notification. */
+    if(!err && !s->pv && s->current)s->current->force_refresh=LIS_TRUE;
+    return err;
 }
 
 LIS_INT lis_fea_ap_session_update_p(LIS_FEA_AP_SESSION s,
     const double *values,const double *diagonal,const double *upper)
 {
+    LIS_INT err;
     if(!s || !s->pv)return LIS_ERR_ILL_ARG;
-    return lis_sparse_real64_view_update(s->pv,values,diagonal,upper);
+    err=lis_sparse_real64_view_update(s->pv,values,diagonal,upper);
+    if(!err && s->current)s->current->force_refresh=LIS_TRUE;
+    return err;
 }
 
 LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION s,
@@ -3036,6 +3061,57 @@ LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION s,
         return LIS_ERR_ILL_ARG;
     s->max_reuses=max_reuses;s->max_drift=max_drift;s->max_iterations=max_iterations;
     return LIS_SUCCESS;
+}
+
+LIS_INT lis_fea_ap_session_check_config(LIS_FEA_AP_SESSION s)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SOLVER solver;
+    LIS_INT method,kind,threads=1;
+    if(!s || !s->inner || !(solver=s->inner->solver))return LIS_ERR_ILL_ARG;
+    method=solver->options[LIS_OPTIONS_SOLVER];
+    kind=solver->options[LIS_OPTIONS_PRECON];
+#ifdef _OPENMP
+    threads=solver->num_threads>0?solver->num_threads:omp_get_max_threads();
+#endif
+    /* This wrapper owns the sequence lifecycle; a solver already prepared
+     * through the standalone setup path cannot be safely adopted here. */
+    if(sizeof(LIS_SCALAR)!=sizeof(double) || solver->setup ||
+       solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+       (method!=LIS_SOLVER_GMRES && method!=LIS_SOLVER_FGMRES) ||
+       (kind!=LIS_PRECON_TYPE_JACOBI && kind!=LIS_PRECON_TYPE_ILUT &&
+        kind!=LIS_PRECON_TYPE_MFAMG && kind!=LIS_PRECON_TYPE_MFAMG_ILUTP) ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT ||
+       solver->options[LIS_OPTIONS_STORAGE]!=0 ||
+       solver->options[LIS_OPTIONS_ADDS] || solver->options[LIS_OPTIONS_USE_AT] ||
+       solver->nullspace_dim || solver->left_nullspace_dim ||
+       solver->near_nullspace_dim || solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->sequence_mfamg_max_age ||
+       solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP ||
+       solver->monitor || solver->convergence)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(kind==LIS_PRECON_TYPE_MFAMG_ILUTP && method!=LIS_SOLVER_FGMRES)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(kind==LIS_PRECON_TYPE_ILUT || kind==LIS_PRECON_TYPE_MFAMG_ILUTP)
+    {
+        if(solver->ilut_ras_overlap<0)
+        {
+            if(threads!=1 || solver->ilut_schur)return LIS_ERR_NOT_IMPLEMENTED;
+        }
+        else if(solver->ilut_ras_overlap>2 || solver->ilut_ras_domains<2 ||
+                solver->ilut_ras_domains>16 ||
+                (s->a && solver->ilut_ras_domains>s->a->n))
+            return LIS_ERR_ILL_ARG;
+    }
+    if((kind==LIS_PRECON_TYPE_MFAMG || kind==LIS_PRECON_TYPE_MFAMG_ILUTP) &&
+       (solver->amg_coarse_basis_dim<=0 || !solver->amg_coarse_basis))
+        return LIS_ERR_ILL_ARG;
+    return LIS_SUCCESS;
+#endif
 }
 
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
@@ -3100,6 +3176,11 @@ static LIS_INT fea_ap_attempt(LIS_FEA_AP_SESSION s,const double *rhs,
     if(!lis_solver_get_report(s->inner->solver,&r->solver) &&
        !lis_solver_get_sequence_diagnostics(s->inner->solver,&r->sequence))
         r->diagnostics_available=LIS_TRUE;
+    else
+    {
+        memset(&r->solver,0,sizeof(r->solver));
+        memset(&r->sequence,0,sizeof(r->sequence));
+    }
     err=lis_solver_get_status(s->inner->solver,&status);if(err)return err;
     if(status!=LIS_SUCCESS)return status;
     return auto_certify_physical(s->a,rhs,x,ax,tol,&r->physical_residual);
@@ -3117,7 +3198,6 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
     LIS_FEA_AP_REPORT r;
     LIS_MATRIX source,current=NULL;
     LIS_VECTOR b=NULL,x=NULL,ax=NULL;
-    LIS_SOLVER solver;
     LIS_INT err=LIS_ERR_ILL_ARG,reason=0;
     size_t bytes;
     uintmax_t slots;
@@ -3135,16 +3215,10 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
        !isfinite((double)tol) || tol<=0 ||
        !sparse_finite(rhs,n) || (initial && !sparse_finite(initial,n)))
         goto done;
-    solver=s->inner->solver;
-    if(sizeof(LIS_SCALAR)!=sizeof(double) || solver->setup ||
-       solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
-       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
-       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT ||
-       solver->sequence_mfamg_max_age ||
-       solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP ||
-       solver->monitor || solver->convergence)
-    {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
-    if(s->a->np<n || s->a->pad<0)goto done;
+    if(!fea_ap_layout_valid(s->a) || (s->p && !fea_ap_layout_match(s->a,s->p)))
+        goto done;
+    err=lis_fea_ap_session_check_config(s);if(err)goto done;
+    err=LIS_ERR_ILL_ARG;
     slots=(uintmax_t)s->a->np+(uintmax_t)s->a->pad;
     if(slots>(sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX) ||
        slots>SIZE_MAX/sizeof(LIS_SCALAR))goto done;
