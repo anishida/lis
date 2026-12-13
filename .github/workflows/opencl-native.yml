@@ -172,7 +172,7 @@ jobs:
             if test "$policy" = cap; then
               LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=65 /tmp/opencl-cg --isai >/tmp/isai-reject.log 2>&1 || { cat /tmp/isai-reject.log; exit 1; }
             else
-              LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp32 /tmp/opencl-cg --isai >/tmp/isai-reject.log 2>&1 || { cat /tmp/isai-reject.log; exit 1; }
+              LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=invalid /tmp/opencl-cg --isai >/tmp/isai-reject.log 2>&1 || { cat /tmp/isai-reject.log; exit 1; }
             fi
             test "$(grep -c 'NATIVE_ISAI .*certification=0' /tmp/isai-reject.log)" = 12
           done
