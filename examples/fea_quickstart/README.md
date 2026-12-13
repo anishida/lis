@@ -146,6 +146,15 @@ select these two candidates. For unsupported builds/layouts or incomplete
 metadata, the example refuses the requested profile rather than silently
 substituting another.
 
+## Optional symmetric indefinite USERDEF examples
+
+[PAIR_JACOBI.md](PAIR_JACOBI.md) describes the bounded 1x1/2x2 pair-Jacobi
+example. [BLOCK_ILDL.md](BLOCK_ILDL.md) describes sparse threshold ILDL
+and a local Bunch-Kaufman reference kernel. These are experimental,
+application-linked examples for real symmetric CSR; no global direct
+solver or contact profile is introduced. Their public regressions and
+limitations are documented there.
+
 ## Profiles
 
 | Name | Algorithm | Assumptions |
