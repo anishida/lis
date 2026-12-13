@@ -19,6 +19,133 @@ cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o 
 
 See the adjacent reference driver for configuration and sanitizer flags.
 
+## Experimental native FEA selection for nonlinear applications
+
+The opt-in C API `lis_fea_select_profile()` in `lis_solver_options.h`
+centralizes two CPU candidate profiles for applications with validated
+finite-element metadata. It is not a new command-line option and does not
+change any existing solver, preconditioner, quickstart profile, or default.
+It returns a decision and immutable option text, without allocating,
+modifying a solver, changing environment variables, or solving a system.
+
+| Confirmed application problem | Candidate | Fine aggregate factor | V-cycle smoothing |
+| --- | --- | ---: | ---: |
+| Nonlinear structure, no possible contact | FGCRO-DR + MFAMG | 4 | 1 |
+| Nonlinear structure, frictionless potential contact | FGCRO-DR + CA-MFAMG | 3 | 1 |
+
+Both candidates use restart 48, recycle dimension 8, intra-cycle
+recycling, projected-relative residuals, scalar block size 1, and no
+outer scaling. These are experimental starting points, not universally
+optimal parameters. The selection requires a caller-confirmed real FP64
+owned serial CSR operator on CPU (OpenMP is allowed), a symmetric
+positive-semidefinite tangent, at least 48 equations, and a validated
+AMG interpolation basis. CA-MFAMG additionally requires one validated
+partition label per local equation. MPI, complex, long-double and
+64-bit-index builds keep their previous policy. Unknown or unsupported
+analysis/contact/operator classes and explicit application options also
+keep their previous policy.
+
+A host must distinguish **potential contact** from currently active
+constraints. Zero active contact springs in a model with a gap does
+not make it a no-contact analysis. Symmetric storage is not a proof of
+positive semidefiniteness; frictional, large-sliding, indefinite, mixed
+and unclassified systems are not automatically eligible.
+
+Example of selection in a host which has independently established all
+of the following facts (not a recipe for inferring them from a matrix):
+
+```c
+#include "lis_solver_options.h"
+
+LIS_FEA_PROFILE_INPUT input = {0};
+LIS_FEA_PROFILE_DECISION decision;
+LIS_INT err;
+
+/* Populate from verified application metadata. */
+input.struct_size = sizeof(input);
+input.requested = LIS_FEA_PROFILE_AUTO_V2;
+input.analysis = LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+input.contact = LIS_FEA_CONTACT_FRICTIONLESS;
+input.n = 30720;
+input.basis_count = 12;
+input.partition_count = input.n;
+input.symmetric_psd = 1;
+input.cpu_serial_fp64_csr = 1;
+/* Set explicit_options=1 if the user supplied its own option profile. */
+err = lis_fea_select_profile(&input, &decision);
+/* Handle err before reading decision. On success, decision.options
+ * is NULL for KEEP; otherwise decision.options is the candidate text. */
+```
+
+The input size is mandatory, including for OFF; initialize all other fields
+to zero before filling validated metadata. The `LIS_FEA_REASON_*` strings
+are stable diagnostics for this API version. Invalid input leaves the
+output unchanged. The example counts are illustrative, not an operator certificate. At a
+configuration transition, the host may install the candidate using the
+existing transactional option-profile API and bind its actual
+`lis_solver_set_amg_coarse_basis()` vectors,
+`lis_solver_set_mfamg_contact_partition()` labels and applicable
+exact/left/near nullspaces. The returned string is an algorithm
+candidate, **not a complete application option profile**: preserve
+host-owned tolerance, iteration budget, output, initial-guess and
+thread controls. In particular, a full
+`lis_solver_set_option_replace()` resets omitted text options to LIS
+defaults. Do not repeatedly replace the profile at each Newton step
+after restoring typed controls; reuse the current configuration when
+unchanged. Check `lis_solver_check_nullspace_configuration()` and
+the real matrix/basis compatibility before solving.
+
+For an incompatible RHS, the existing explicit projection and
+nullspace-lift APIs retain their original contract. This selector
+neither changes the RHS policy nor computes or applies a lift. A
+projected linear residual is not a certificate of physical equilibrium.
+The host owns the geometry-dependent predictor, acceptance of each
+Newton step, active-set and structural invalidation, resource limits,
+and any fallback policy. No new GPU eligibility or hierarchy refresh
+is implied.
+
+The regression in `testsolveroptionreplace` checks the opt-in policy,
+rejection reasons, invalid input handling, real option parsing and
+preservation of configured exact/left/near/AMG basis and CA partition
+metadata through a profile transition. These tests are not a production
+contact benchmark or qualification of FEA defaults.
+
+### Two opt-in profiles in the existing quickstart catalogue
+
+The same native selector now supplies the options for just two additional
+`fea_bench` names. No solver strings are duplicated in the driver.
+
+```sh
+LIS_OPENCL=0 examples/fea_quickstart/fea_bench A.mtx sequence-mfamg-recycle geometry.txt
+LIS_OPENCL=0 examples/fea_quickstart/fea_bench A.mtx contact-camfamg geometry.txt partition.txt
+```
+
+By choosing either name, the caller asserts a suitable symmetric PSD
+nonlinear structural tangent; the second asserts frictionless potential
+contact. Neither assertion is inferred from Matrix Market symmetry.
+The partition file contains exactly one whitespace-separated integer
+label per equation, in zero-based equation order, each in [0,n-1].
+Only unsigned decimal digits are accepted; leading zeros are allowed.
+Missing, short, extra, malformed or out-of-range labels are rejected.
+Both names require explicit `LIS_OPENCL=0` before LIS initialization;
+missing, empty, auto or other values are rejected, even in a CPU-only build.
+The driver also verifies assembled owned unsplit unscaled CSR storage.
+The first profile does not accept a partition file. Both use the existing
+geometry reader for global translational interpolation candidates; these
+do not establish exact modes or a complete component-wise RBM basis for
+free disconnected bodies. Such models require an application-supplied
+basis and explicit nullspace handling through the native API instead.
+
+Both profiles use the existing three-step manufactured sequence with
+AUTO SAFE sequence policy and independent residual checks. They do not
+enable adaptive hierarchy reuse, change a contact active set, or solve
+a nonlinear load history. Existing profiles, numerical defaults,
+`fea_auto.py` fallback order and contact snapshot driver are unchanged.
+In particular, the generic fallback cannot infer the metadata needed to
+select these two candidates. For unsupported builds/layouts or incomplete
+metadata, the example refuses the requested profile rather than silently
+substituting another.
+
 ## Profiles
 
 | Name | Algorithm | Assumptions |
@@ -31,6 +158,8 @@ See the adjacent reference driver for configuration and sanitizer flags.
 | balanced | CG / balanced Jacobi near-nullspace | SPD and positive coarse energies |
 | sequence | FGMRES / adaptive MFAMG | Geometry; adaptive hierarchy sequence |
 | contact-penalty | FGMRES / MFAMG+ILUTP | Geometry; experimental composite |
+| sequence-mfamg-recycle | FGCRO-DR / MFAMG AGG4 S1 | Explicit PSD structural tangent; geometry; CPU int32 |
+| contact-camfamg | FGCRO-DR / CA-MFAMG AGG3 S1 | Explicit PSD frictionless potential contact; geometry and partition labels; CPU int32 |
 | spd-ssor | CG / SSOR | SPD; symmetric positive preconditioner |
 | spd-amg | FGMRES / MFAMG | Suitable SPD scalar operator, explicit constant basis |
 | symmetric-indefinite | MINRES / identity | Real symmetric, nonsingular; no SPD claim |
@@ -111,9 +240,10 @@ The benchmark copies the candidates into LIS vectors and calls either
 the MFAMG interpolation setter or the balanced near-nullspace setter,
 not both. The native setters own copies, so temporary vectors are freed.
 Scalar AMG profiles explicitly install a constant interpolation vector.
-The geometry-based MFAMG profiles request fine aggregate target 2 times
+The legacy geometry-based MFAMG profiles request fine aggregate target 2 times
 the basis rank via -mfamg_fine_agg_factor 2, rather than the historical
-pairwise target. Coarsening is still not guaranteed for every graph.
+pairwise target. The two opt-in native candidates use factors 4 and 3
+respectively. Coarsening is still not guaranteed for every graph.
 To integrate the helper into an application, use the same procedure
 with your own coordinates and DOF map.
 
@@ -337,8 +467,8 @@ operator; the analysis name alone is not a certificate.
 | Analysis or numerical situation | Candidate profile(s) | Condition / limitation |
 |---|---|---|
 | Linear elastic static, solids, shells, beams | spd-ssor, spd-amg, elasticity, balanced | Confirm SPD for CG; explicit compatible geometry for RBM |
-| Geometric/material nonlinear static | sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle | Fixed pattern in these demos; nonsymmetric tangent use general family |
-| Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty | Condensed operator is not automatically a KKT system; geometry-dependent composite optional |
+| Geometric/material nonlinear static | sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle, sequence-mfamg-recycle (experimental) | New native candidate requires confirmed PSD and no potential contact; fixed pattern in these demos; nonsymmetric tangent use general family |
+| Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty, contact-camfamg (experimental) | CA candidate only for confirmed PSD frictionless potential contact with explicit labels; condensed operator is not automatically a KKT system |
 | Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
 | Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; explicit constant AMG basis |
 | Transient thermal, diffusion, implicit dynamics | dynamic-implicit, dynamic-implicit-jacobi, dynamic-implicit-sequence, sequence-amg, sequence-symbolic | Application assembles effective tangent; confirm SPD for CG; fixed pattern only in demo |
@@ -365,8 +495,8 @@ After building both drivers, run:
 python3 examples/fea_quickstart/test_profiles.py
 ```
 
-This tests all 27 scalar and three typed profile names advertised by
-the drivers, including seven three-step sequences, physical residual
+This tests all 29 scalar and three typed profile names advertised by
+the drivers, including nine three-step sequences, physical residual
 and output contracts, a nonidentity SPD mass pencil with known
 eigenvalues, sorted and unsorted symbolic input, unsupported sparse
 patterns, and invalid input rejection. Tests run with one OpenMP
@@ -377,7 +507,7 @@ application-specific production settings or full FE analysis.
 
 ## Optional native extensions (separate experimental library branches)
 
-The 26 profiles above remain the supported baseline of this quickstart.
+The existing legacy profiles remain the supported baseline of this quickstart.
 The optional `fea_next.c` driver demonstrates additional, separately
 developed native APIs; it is **not** a requirement for building LIS or
 running the baseline catalogue. The corresponding core changes are not

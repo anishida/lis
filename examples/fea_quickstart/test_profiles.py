@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
-ENV = dict(os.environ, OMP_NUM_THREADS="1", OMP_DYNAMIC="FALSE")
+ENV = dict(os.environ, OMP_NUM_THREADS="1", OMP_DYNAMIC="FALSE", LIS_OPENCL="0")
 
 def matrix(path, n, entries, symmetric=True):
     kind = "symmetric" if symmetric else "general"
@@ -35,6 +35,17 @@ class Profiles(unittest.TestCase):
                            [(i,i-1,-1) for i in range(1,32)])
         cls.geo = str(p/"geo.txt")
         (p/"geo.txt").write_text("2 16\n"+"".join(f"{i} 0 {2*i} {2*i+1}\n" for i in range(16)))
+        # Strictly diagonally dominant symmetric tangents with explicit
+        # geometry and a two-part label map. These are manufactured linear
+        # sequences, not a physical nonlinear/contact simulation.
+        n = 64
+        cls.nonlinear = matrix(p/"nonlinear.mtx",n,[(i,i,4) for i in range(n)]+
+                               [(i,i-1,-1) for i in range(1,n)])
+        cls.nonlinear_geo = str(p/"nonlinear_geo.txt")
+        (p/"nonlinear_geo.txt").write_text("2 32\n"+"".join(
+            f"{i} 0 {2*i} {2*i+1}\n" for i in range(n//2)))
+        cls.partition = str(p/"partition.txt")
+        (p/"partition.txt").write_text("\n".join(str(i//32) for i in range(n))+"\n")
         cls.kkt = matrix(p/"kkt.mtx",4,[(0,0,4),(1,1,5),(1,0,-1),
                          (2,0,1),(2,1,-1),(2,2,-0.5),(3,1,1),(3,3,-0.4)])
         cls.general = matrix(p/"general.mtx",4,[(0,0,4),(0,1,-0.5),(1,0,-1),
@@ -52,7 +63,11 @@ class Profiles(unittest.TestCase):
     def invoke(self, tool, *args, expected=0, env=None, diagnostic=None):
         child_env = dict(ENV)
         if env is not None:
-            child_env.update(env)
+            for key, value in env.items():
+                if value is None:
+                    child_env.pop(key,None)
+                else:
+                    child_env[key] = value
         result = subprocess.run([str(HERE/tool),*map(str,args)],
                                 capture_output=True,text=True,env=child_env,timeout=45)
         if expected is None:
@@ -91,6 +106,8 @@ class Profiles(unittest.TestCase):
                         "sequence-symbolic","sequence-symbolic-adaptive"):
             cases[profile] = (self.chain,(),3)
         cases["sequence"] = (self.chain,(self.geo,),3)
+        cases["sequence-mfamg-recycle"] = (self.nonlinear,(self.nonlinear_geo,),3)
+        cases["contact-camfamg"] = (self.nonlinear,(self.nonlinear_geo,self.partition),3)
         names = [l.split("\t")[0] for l in self.invoke("fea_bench","--list").splitlines()]
         self.assertCountEqual(names,cases)
         for profile,(path,extra,count) in cases.items():
@@ -230,6 +247,36 @@ class Profiles(unittest.TestCase):
         self.assertLessEqual(float(row["relative_residual"]),1e-8)
         # Bound from kappa_2(A)*relative residual, plus roundoff margin.
         self.assertLess(float(row["relative_forward_error"]),1e-3)
+
+    def test_native_fea_metadata(self):
+        path = self.nonlinear
+        geo = self.nonlinear_geo
+        self.invoke("fea_bench",path,"contact-camfamg",geo,expected=2)
+        self.invoke("fea_bench",path,"sequence-mfamg-recycle",geo,self.partition,expected=2)
+        self.invoke("fea_bench",self.chain,"sequence-mfamg-recycle",self.geo,
+                    expected=2,diagnostic="native FEA profile unavailable: dimension")
+        for value in (None,"","1","auto"):
+            with self.subTest(opencl=value):
+                self.invoke("fea_bench",path,"contact-camfamg",geo,self.partition,
+                            expected=2,env={"LIS_OPENCL":value},
+                            diagnostic="native FEA profile unavailable: backend-or-layout")
+        # A long run of leading zeros is one valid decimal label, not
+        # several width-limited tokens. Preserve the same two partitions.
+        leading = Path(self.temp.name)/"leading_zero_partition.txt"
+        leading.write_text(" ".join(["0"*128]+["0"]*31+["1"]*32))
+        rows = self.records(self.invoke("fea_bench",path,"contact-camfamg",geo,leading),
+                            "profile,n,nnz,","contact-camfamg",3)
+        for row in rows:
+            self.assertEqual(row["certified"],"1")
+            self.assertLessEqual(float(row["relative_residual"]),1e-8)
+        for i,labels in enumerate(([0]*63,[0]*65,[-1]+[0]*63,
+                                   [64]+[0]*63,["invalid"]+[0]*63,
+                                   ["+0"]+[0]*63,["0\x00x"]+[0]*63,
+                                   ["9"*200]+[0]*63)):
+            bad = Path(self.temp.name)/f"bad_partition_{i}.txt"
+            bad.write_text(" ".join(map(str,labels)))
+            self.invoke("fea_bench",path,"contact-camfamg",geo,bad,
+                        expected=2,diagnostic="invalid contact partition labels")
 
     def test_invalid_args(self):
         for profile,extra in (("balanced",()),("saddle-point",()),
