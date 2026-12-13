@@ -1880,6 +1880,89 @@ static cl_int CL_API_CALL test_cmd_wait_event(cl_uint count,const cl_event *ev)
     ++test_cmd_waits;test_cmd_status=CL_COMPLETE;return CL_SUCCESS;
 }
 
+/* Host-only transfer probe. Simulate both mapping modes and late failures. */
+static double upload_stage,upload_dst;
+static int upload_frees,upload_fault;
+static cl_mem CL_API_CALL upload_alloc(cl_context c,cl_mem_flags f,size_t n,void *p,cl_int *err)
+{
+    (void)c;
+    *err=CL_INVALID_VALUE;
+    if(n!=sizeof(double) || p || !(f&CL_MEM_ALLOC_HOST_PTR))return NULL;
+    *err=CL_SUCCESS;
+    return (cl_mem)&upload_stage;
+}
+static cl_int CL_API_CALL upload_free(cl_mem m)
+{
+    if(m!=(cl_mem)&upload_stage)return CL_INVALID_MEM_OBJECT;
+    ++upload_frees;
+    return CL_SUCCESS;
+}
+static void *CL_API_CALL upload_map(cl_command_queue q,cl_mem m,cl_bool block,
+    cl_map_flags flags,size_t off,size_t n,cl_uint count,const cl_event *wait,
+    cl_event *ev,cl_int *err)
+{
+    (void)q;
+    *err=CL_MAP_FAILURE;
+    if(upload_fault==1 || !block || flags!=CL_MAP_WRITE_INVALIDATE_REGION ||
+       off || n!=sizeof(double) || count || wait || ev)return NULL;
+    *err=CL_SUCCESS;
+    return (void *)m;
+}
+static cl_int CL_API_CALL upload_unmap(cl_command_queue q,cl_mem m,void *p,
+    cl_uint count,const cl_event *wait,cl_event *ev)
+{
+    (void)q;
+    if(p!=(void *)m || count || wait || !ev)return CL_INVALID_VALUE;
+    *ev=(cl_event)m;
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_copy(cl_command_queue q,cl_mem src,cl_mem dst,
+    size_t a,size_t b,size_t n,cl_uint count,const cl_event *wait,cl_event *ev)
+{
+    (void)q;
+    if(upload_fault==2 || a || b || n!=sizeof(double) || count!=1 ||
+       !wait || *wait!=(cl_event)src || !ev)return CL_INVALID_VALUE;
+    memcpy((void *)dst,(void *)src,n);
+    *ev=(cl_event)dst;
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_wait(cl_uint n,const cl_event *ev)
+{
+    if(upload_fault==3)return CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+    return test_cmd_wait_event(n,ev);
+}
+static int test_upload_modes(void)
+{
+    lis_opencl_state s={0};
+    double input=42,shadow;
+    s.sizes[2]=sizeof(input);
+    s.buffers[2]=(cl_mem)&upload_dst;
+    s.shadow[2]=(unsigned char *)&shadow;
+    s.cl.clCreateBuffer=upload_alloc;
+    s.cl.clReleaseMemObject=upload_free;
+    s.cl.clEnqueueMapBuffer=upload_map;
+    s.cl.clEnqueueUnmapMemObject=upload_unmap;
+    s.cl.clEnqueueCopyBuffer=upload_copy;
+    s.cl.clWaitForEvents=upload_wait;
+    s.cl.clGetEventInfo=test_cmd_get_event;
+    s.cl.clReleaseEvent=test_cmd_release_event;
+    for(int stage=0;stage<=1;++stage) {
+        for(upload_fault=0;upload_fault<=3;++upload_fault) {
+            if(!stage && upload_fault==2)continue;
+            int expect=upload_fault==0?1:upload_fault==1?0:-1;
+            s.disabled=upload_frees=test_cmd_releases=0;
+            shadow=upload_stage=upload_dst=0;
+            if(lis_opencl_mapped_upload(&s,2,&input,stage)!=expect ||
+               s.disabled!=(expect<0) || upload_frees!=stage ||
+               test_cmd_releases!=(upload_fault==1?0:upload_fault==2?1:1+stage))
+                return 0;
+            if(expect==1 && (shadow!=input || upload_dst!=input))return 0;
+        }
+    }
+    puts("PASS: CSR map/stage transfers, copy dependency and failure cleanup");
+    return 1;
+}
+
 static int test_ilu_arg_calls;
 static cl_int CL_API_CALL test_ilu_set_arg(cl_kernel k,cl_uint index,size_t bytes,const void *arg)
 {
@@ -4332,6 +4415,8 @@ int main(int argc, char **argv)
     cl_mem buffers[5];
     int rc = 1;
 
+    CHECK(test_upload_modes());
+    if(argc==2 && !strcmp(argv[1],"--upload-test"))return 0;
     CHECK(!lis_opencl_csr_spmv_cached(&s, 0, 0, ptr, idx, val, x, y));
     CHECK(y[0] == 99);
     /* Pure policy tests, including the exact auto threshold. */
