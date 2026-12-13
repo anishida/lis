@@ -52,7 +52,7 @@ def read_result(stdout, stderr, requested, method, tol, returncode):
     resident = bool(re.search(r"LIS OpenCL: resident " + label +
                              r" certified in [0-9]+ iterations", stderr))
     row["actual"] = ("resident-opencl" if resident else "fallback-or-unconfirmed") if requested == "opencl" else "cpu"
-    row["valid"] = valid and (requested == "cpu" or resident)
+    row["valid"] = valid and "LIS OpenCL: adaptive baseline recovered" not in stderr and (requested == "cpu" or resident)
     return row
 
 
