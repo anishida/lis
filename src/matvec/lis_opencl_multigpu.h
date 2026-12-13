@@ -185,4 +185,36 @@ fail:
     lis_opencl_multi_destroy(p);p->disabled=1;
     return 0;
 }
+/* Host-staged FP64 operator for a resident augmented Krylov trial.
+ * The primary context owns vector operations; selected devices own
+ * row slices. Staging arrays and partition state are solve-local. */
+typedef struct {
+    lis_opencl_multi *multi;
+    int n,nnz;
+    const int *ptr,*idx;
+    const double *val;
+    const char *selection;
+    double *x,*y;
+} lis_opencl_multi_adapter;
+static inline int lis_opencl_multi_multiply(void *ctx,lis_opencl_state *s,int n,cl_mem x,cl_mem y)
+{
+    lis_opencl_multi_adapter *a=ctx;
+    size_t bytes;
+    int i;
+    if(!a || !a->multi || n<=0 || n!=a->n || !x || !y || x==y ||
+       (size_t)n>SIZE_MAX/sizeof(double))return 0;
+    bytes=(size_t)n*sizeof(double);
+    if(!a->x) a->x=malloc(bytes);
+    if(!a->y) a->y=malloc(bytes);
+    if(!a->x || !a->y ||
+       s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,bytes,a->x,0,NULL,NULL)!=CL_SUCCESS)return 0;
+    for(i=0;i<n;++i)if(!isfinite(a->x[i]))return 0;
+    if(!lis_opencl_multi_spmv(a->multi,n,a->nnz,a->ptr,a->idx,a->val,a->x,a->y,a->selection))return 0;
+    for(i=0;i<n;++i)if(!isfinite(a->y[i]))return 0;
+    return s->cl.clEnqueueWriteBuffer(s->queue,y,CL_TRUE,0,bytes,a->y,0,NULL,NULL)==CL_SUCCESS;
+}
+static inline void lis_opencl_multi_adapter_drop(lis_opencl_multi_adapter *a)
+{
+    free(a->x);free(a->y);a->x=a->y=NULL;
+}
 #endif

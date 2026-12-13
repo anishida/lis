@@ -71,7 +71,7 @@
 #endif
 #include "lislib.h"
 
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+#if defined(LIS_ENABLE_OPENCL) && \
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_GCRODR_ENABLED
@@ -1468,16 +1468,35 @@ LIS_INT lis_gcrodr(LIS_SOLVER solver)
                                     "lis_gcrodr::hraw");
     bcoef = (LIS_SCALAR *)lis_malloc((size_t)_max(1,kmax)*m*sizeof(LIS_SCALAR),
                                      "lis_gcrodr::bcoef");
+#if defined(LIS_OPENCL_GCRODR_ENABLED) && defined(USE_MPI)
+    /* Do not enter the new collective OpenCL prepare after a rank-local
+     * failure in the native allocations. These allocations are local. */
+    {
+        int ok=h && hraw && bcoef,all=0;
+        if(MPI_Allreduce(&ok,&all,1,MPI_INT,MPI_MIN,solver->A->comm)!=MPI_SUCCESS || !all)
+        {
+            err=LIS_ERR_OUT_OF_MEMORY;goto fail;
+        }
+    }
+#else
     if( h==NULL || hraw==NULL || bcoef==NULL )
     {
         LIS_SETERR_MEM(sizeof(LIS_SCALAR));
         err = LIS_ERR_OUT_OF_MEMORY;
         goto fail;
     }
+#endif
     cs = (m+1)*hld;
     sn = (m+2)*hld;
 
     err = lis_gcrodr_ensure_recycle(solver,kmax);
+#if defined(LIS_OPENCL_GCRODR_ENABLED) && defined(USE_MPI)
+    {
+        int ok=err==LIS_SUCCESS,all=0;
+        if(MPI_Allreduce(&ok,&all,1,MPI_INT,MPI_MIN,solver->A->comm)!=MPI_SUCCESS || !all)
+        { if(!err)err=LIS_ERR_OUT_OF_MEMORY;goto fail; }
+    }
+#endif
     if( err ) goto fail;
 #ifdef LIS_OPENCL_GCRODR_ENABLED
     lis_opencl_gcrodr_prepare(solver);

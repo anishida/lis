@@ -5464,7 +5464,7 @@ cleanup:
 }
 
 
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+#if defined(LIS_ENABLE_OPENCL) && \
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_FGCRODR_ENABLED
@@ -5472,6 +5472,16 @@ extern void lis_opencl_gcrodr_prepare(LIS_SOLVER);
 extern int lis_opencl_recycle_candidate_allowed(LIS_SOLVER,int);
 extern int lis_opencl_try_fgcrodr(LIS_SOLVER,LIS_VECTOR,int,int,
     const double *const *,const double *const *,double **,double **,double **,int *,int *,int *);
+
+static int lis_fgcrodr_opencl_vote(LIS_SOLVER solver,int ok)
+{
+#ifdef USE_MPI
+    int all=0;
+    return MPI_Allreduce(&ok,&all,1,MPI_INT,MPI_MIN,solver->A->comm)==MPI_SUCCESS && all;
+#else
+    (void)solver;return ok;
+#endif
+}
 
 /* Allocate a detached candidate. No persistent state or x is modified
  * unless the device solve and the complete W/Z/C snapshot certify. */
@@ -5482,30 +5492,51 @@ static int lis_fgcrodr_opencl_trial(LIS_SOLVER solver,LIS_VECTOR r)
     LIS_VECTOR *w=NULL,*z=NULL,*c=NULL;
     double *wv[LIMIT],*zv[LIMIT],*cv[LIMIT];
     const double *seed[LIMIT],*seedw[LIMIT];
-    int i,k,old,count=0,updates=0,rejects=0,ok=0;
+    int i,k,old,count=0,updates=0,rejects=0,ok=0,eligible;
     const char *enabled=getenv("LIS_OPENCL_RECYCLE"),*opencl=getenv("LIS_OPENCL");
     LIS_REAL quality=state->quality,qmin=state->quality_min;
     LIS_INT cross=state->cross_action;
-    if(!enabled || strcmp(enabled,"1") || !opencl || strcmp(opencl,"1") ||
-       !state->intra_recycle || !state->update || state->intra_trace || state->projected_relative ||
-       solver->options[LIS_OPTIONS_RESTART]>LIMIT ||
-       (solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_NONE &&
-        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_JACOBI)) return 0;
+    eligible=enabled && !strcmp(enabled,"1") && opencl && !strcmp(opencl,"1") &&
+       state->intra_recycle && state->update && !state->intra_trace && !state->projected_relative &&
+       solver->options[LIS_OPTIONS_RESTART]<=LIMIT &&
+       (solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
+        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI
+#ifndef USE_MPI
+        || solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
+        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT ||
+        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG ||
+        (solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG_ILUTP &&
+         getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI") &&
+         !strcmp(getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI"),"1"))
+#endif
+        );
+#ifdef USE_MPI
+    {const char *mpi=getenv("LIS_OPENCL_MPI_RECYCLE");eligible=eligible && mpi && !strcmp(mpi,"1");}
+#endif
+    /* Do not return on a local disabled flag before the collective: ranks
+     * may have different environments. Every rank must reject together. */
+    if(!lis_fgcrodr_opencl_vote(solver,eligible))return 0;
     k=(int)_min(state->target_dim,solver->options[LIS_OPTIONS_RESTART]-1);
     old=state->valid?state->dim:0;
-    if(k<=0 || k>=solver->A->n || old<0 || old>k ||
-       (old && (!state->w || !state->z)) ||
-       !lis_opencl_recycle_candidate_allowed(solver,k)) return 0;
-    for(i=0;i<old;++i) {
-        if(!state->w[i] || !state->z[i]) return 0;
-        seed[i]=state->z[i]->value;seedw[i]=state->w[i]->value;
+    eligible=k>0 && k<solver->A->gn && old>=0 && old<=k &&
+        (!old || (state->w && state->z));
+    eligible=eligible && lis_opencl_recycle_candidate_allowed(solver,k);
+#ifdef USE_MPI
+    {int config[2]={k,old},root[2]={k,old};
+     if(MPI_Bcast(root,2,MPI_INT,0,solver->A->comm)!=MPI_SUCCESS)return 0;
+     eligible=eligible && root[0]==config[0] && root[1]==config[1];}
+#endif
+    for(i=0;eligible && i<old;++i) {
+        eligible=state->w[i] && state->z[i];
+        if(eligible){seed[i]=state->z[i]->value;seedw[i]=state->w[i]->value;eligible=seed[i] && seedw[i];}
     }
+    if(!lis_fgcrodr_opencl_vote(solver,eligible))return 0;
     w=calloc((size_t)k,sizeof(*w));z=calloc((size_t)k,sizeof(*z));c=calloc((size_t)k,sizeof(*c));
-    if(!w || !z || !c) goto done;
+    if(!lis_fgcrodr_opencl_vote(solver,w && z && c))goto done;
     for(i=0;i<k;++i) {
-        if(lis_vector_duplicate(solver->A,&w[i]) ||
-           lis_vector_duplicate(solver->A,&z[i]) ||
-           lis_vector_duplicate(solver->A,&c[i])) goto done;
+        if(!lis_fgcrodr_opencl_vote(solver,lis_vector_duplicate(solver->A,&w[i])==LIS_SUCCESS) ||
+           !lis_fgcrodr_opencl_vote(solver,lis_vector_duplicate(solver->A,&z[i])==LIS_SUCCESS) ||
+           !lis_fgcrodr_opencl_vote(solver,lis_vector_duplicate(solver->A,&c[i])==LIS_SUCCESS))goto done;
         wv[i]=w[i]->value;zv[i]=z[i]->value;cv[i]=c[i]->value;
     }
     if(!lis_opencl_try_fgcrodr(solver,r,k,old,seed,seedw,wv,zv,cv,&count,&updates,&rejects)) goto done;

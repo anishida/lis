@@ -14,6 +14,7 @@ typedef struct {
     int api_version,c_version;
     lis_opencl_tune_snapshot tune;
     lis_opencl_sell_cache sell;
+    lis_opencl_recycle_cache recycle;
     lis_opencl_isai_cache isai,fsai;
 } lis_opencl_idle_context;
 static lis_opencl_idle_context lis_opencl_idle;
@@ -27,6 +28,7 @@ static inline void lis_opencl_cache_unlock(void)
 static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
 {
     lis_opencl_sell_cache_release(&c->cl,&c->sell);
+    lis_opencl_recycle_cache_release(&c->cl,&c->recycle);
     lis_opencl_isai_cache_release(&c->cl,&c->isai);
     lis_opencl_isai_cache_release(&c->cl,&c->fsai);
     if(c->optional_program) c->cl.clReleaseProgram(c->optional_program);
@@ -67,7 +69,7 @@ static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
     s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
     s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
     s->sell_cache=c.sell;
-    s->isai_cache=c.isai;s->fsai_cache=c.fsai;
+    s->recycle=c.recycle;s->isai_cache=c.isai;s->fsai_cache=c.fsai;
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
     return 1;
 }
@@ -92,8 +94,8 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         if(!s->valid[i] || !s->shadow[i] || s->sizes[i]>128u*1024u*1024u-bytes) save=0;
         else bytes+=s->sizes[i];
     }
-    /* One idle payload budget for inverse, tuning and SELL snapshots.
-     * Retain inverse snapshots first, then tuning, then SELL; release
+    /* One idle payload budget for inverse, recycle, tuning and SELL snapshots.
+     * Retain inverse snapshots first, then recycle, tuning, then SELL; release
      * complete snapshots before locking, with overflow-safe debits. */
     {
         size_t remaining=128u*1024u*1024u;
@@ -104,6 +106,26 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
                p->payload[1]>remaining-p->bytes-p->payload[0])
                 lis_opencl_isai_cache_release(&s->cl,p);
             else remaining-=p->bytes+p->payload[0]+p->payload[1];
+        }
+        /* Account key and every retained vector before multiplying dimensions. */
+        {
+            lis_opencl_recycle_cache *r=&s->recycle;
+            size_t left=remaining,stride=(r->companion?3u:2u)*sizeof(double);
+            int fits=r->bytes<=left && r->count>=0 &&
+                r->count<=LIS_OPENCL_RECYCLE_LIMIT && r->n>=0;
+            if(fits){
+                left-=r->bytes;
+                if(r->count){
+                    if(!r->n || (size_t)r->count>left/stride)fits=0;
+                    else {
+                        stride*=(size_t)r->count;
+                        if((size_t)r->n>left/stride)fits=0;
+                        else left-=(size_t)r->n*stride;
+                    }
+                }
+            }
+            if(fits)remaining=left;
+            else lis_opencl_recycle_cache_release(&s->cl,r);
         }
         if(save){
             if(bytes>remaining)save=0;
@@ -128,6 +150,7 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         }
     }
     c.sell=s->sell_cache;memset(&s->sell_cache,0,sizeof(s->sell_cache));
+    c.recycle=s->recycle;memset(&s->recycle,0,sizeof(s->recycle));
     c.isai=s->isai_cache;memset(&s->isai_cache,0,sizeof(s->isai_cache));
     c.fsai=s->fsai_cache;memset(&s->fsai_cache,0,sizeof(s->fsai_cache));
     old=lis_opencl_idle;lis_opencl_idle=c;
@@ -473,7 +496,8 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->queue && s->cl.clReleaseCommandQueue(s->queue)!=CL_SUCCESS) finished=0;
-    if(finished) lis_opencl_cache_put(s);
+    if(finished && !s->disabled) lis_opencl_cache_put(s);
+    lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
     lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
     lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
     lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);
