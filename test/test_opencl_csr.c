@@ -2384,10 +2384,35 @@ static int test_multi_policy(void)
     return lis_opencl_multi_boundary(INT_MAX,16,16)==INT_MAX;
 }
 
-static int test_multi_runtime(void)
+/* Pure host regression at the real multi-device publication boundary. */
+static int test_multi_publish(void)
+{
+    lis_opencl_state device[2]={{0}};
+    lis_opencl_multi p={0};
+    const int bounds[]={0,2,3};
+    double a[]={1.,-0.},b[]={3.},y[]={-99.,-99.,-99.};
+    const double bad[]={NAN,INFINITY,-INFINITY};
+    size_t i;
+    p.count=2;p.device=device;
+    device[0].result=a;device[0].sizes[4]=sizeof(a);
+    device[1].result=b;device[1].sizes[4]=sizeof(b);
+    for(i=0;i<sizeof(bad)/sizeof(bad[0]);++i) {
+        b[0]=bad[i];
+        if(lis_opencl_multi_publish(&p,bounds,y) ||
+           y[0]!=-99. || y[1]!=-99. || y[2]!=-99.)return 0;
+    }
+    b[0]=3.;a[0]=NAN;
+    if(lis_opencl_multi_publish(&p,bounds,y) ||
+       y[0]!=-99. || y[1]!=-99. || y[2]!=-99.)return 0;
+    a[0]=1.;
+    return lis_opencl_multi_publish(&p,bounds,y) &&
+        y[0]==1. && y[1]==0. && signbit(y[1]) && y[2]==3.;
+}
+
+static int test_multi_runtime(int require_two)
 {
     const int ptr[]={0,2,4,6,8,10},idx[]={0,4,1,3,2,0,3,1,4,2};
-    const double val[]={4,-1,3,2,2,-1,5,1,6,-3};
+    double val[]={4,-1,3,2,2,-1,5,1,6,-3};
     double x[]={1,2,3,4,5},y[]={-99,-99,-99,-99,-99},ref[5];
     lis_opencl_multi p={0};
     lis_cl_api cl={0};
@@ -2406,7 +2431,7 @@ static int test_multi_runtime(void)
     }
     if(!have_two) {
         puts("SKIP: second compatible device absent; multi-device failure leaves output unchanged");
-        ok=1;goto done;
+        ok=!require_two;goto done;
     }
     { const int empty_slice[]={0,0,0,10,10,10};
       if(lis_opencl_multi_spmv(&p,5,10,empty_slice,idx,val,x,y,"0,1") ||
@@ -2424,6 +2449,26 @@ static int test_multi_runtime(void)
         puts("PASS: actual weighted two-device FP64 CSR split 8/2 nnz");
     }
     puts("PASS: actual two-device CSR row partition and matrix reuse");
+    /* A finite matrix and input can still overflow on the last slice.
+     * Both separate and aliased output must remain untouched. */
+    {
+        double alias[5];
+        const double sentinel[]={-99.,-99.,-99.,-99.,-99.};
+        memcpy(alias,x,sizeof(alias));
+        if(!lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,alias,alias,"0,1") ||
+           !matches(alias,ref,5))goto done;
+        val[8]=DBL_MAX;
+        memcpy(y,sentinel,sizeof(y));
+        if(lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,1") ||
+           !p.disabled || p.device || p.count || memcmp(y,sentinel,sizeof(y)))goto done;
+        if(lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,x,y,"0,1") ||
+           memcmp(y,sentinel,sizeof(y)))goto done;
+        lis_opencl_multi_destroy(&p);
+        memcpy(alias,x,sizeof(alias));
+        if(lis_opencl_multi_spmv(&p,5,10,ptr,idx,val,alias,alias,"0,1") ||
+           !p.disabled || p.device || p.count || memcmp(alias,x,sizeof(alias)))goto done;
+    }
+    puts("PASS: FP64 multi-device nonfinite output rejected atomically (including alias)");
     ok=1;
 done:
     lis_opencl_multi_destroy(&p);
@@ -3504,6 +3549,8 @@ int main(int argc, char **argv)
     CHECK(test_isai_rows());
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
+    CHECK(test_multi_publish());
+    puts("PASS: FP64 multi-device publication rejects nonfinite slices (host)");
     CHECK(!lis_opencl_generic_allowed(0,0,NULL,0,0));
     CHECK(!lis_opencl_generic_allowed(0,0,"1",1,0));
     CHECK(!lis_opencl_generic_allowed(1,0,NULL,0,0));
@@ -3546,6 +3593,9 @@ int main(int argc, char **argv)
     puts("PASS: OpenCL language selection policy and binary16 decoding");
     puts("PASS: command-buffer sync chain and event policy (mock)");
     if (argc == 2 && !strcmp(argv[1], "--policy-only")) { rc = 0; goto done; }
+    if(argc==2 && !strcmp(argv[1],"--multi-only")) {
+        CHECK(test_multi_runtime(1));rc=0;goto done;
+    }
 
     if (!lis_cl_load(&s.cl)) {
         CHECK(!lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
@@ -3644,7 +3694,7 @@ int main(int argc, char **argv)
     CHECK(test_amg_sparse_terminal(&s));
     CHECK(test_amg_star_terminal(&s));
     CHECK(test_amg_command_buffer(&s));
-    CHECK(test_multi_runtime());
+    CHECK(test_multi_runtime(0));
     CHECK(test_paired_dot(&s));
     CHECK(test_subgroup_reductions(&s));
     CHECK(test_spmv_group(&s));

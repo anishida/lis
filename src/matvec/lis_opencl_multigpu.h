@@ -58,6 +58,22 @@ static unsigned lis_opencl_multi_auto_weight(const lis_opencl_state *s)
     return (unsigned)(score>1000000u?1000000u:score);
 }
 
+/* All readbacks are staged privately. Check every slice before publishing
+ * even the first row: a late nonfinite result must not alter caller output. */
+static int lis_opencl_multi_publish(lis_opencl_multi *p,const int *bounds,double *y)
+{
+    int i;size_t j;
+    for(i=0;i<p->count;++i) {
+        const lis_opencl_state *s=&p->device[i];
+        for(j=0;j<s->sizes[4]/sizeof(double);++j)
+            if(!isfinite(s->result[j]))return 0;
+    }
+    /* Also safe for x==y: all input uploads and readbacks have finished. */
+    for(i=0;i<p->count;++i)
+        memcpy(y+bounds[i],p->device[i].result,p->device[i].sizes[4]);
+    return 1;
+}
+
 static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
     const int *ptr,const int *idx,const double *val,const double *x,double *y,
     const char *selection)
@@ -154,11 +170,12 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
         if(s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,s->sizes[4],
             s->result,0,NULL,NULL)!=CL_SUCCESS) goto fail;
     }
-    /* Commit only when every device succeeded, including x==y callers. */
-    for(i=0;i<count;++i) {
-        lis_opencl_state *s=&p->device[i];
-        lo=bounds[i];
-        memcpy(y+lo,s->result,s->sizes[4]);
+    if(!lis_opencl_multi_publish(p,bounds,y)) {
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: multi-device CSR SpMV rejected nonfinite result; CPU fallback for current solve\n");
+        /* Avoid repeated offloads after numerical failure in this solve.
+         * The caller owns a fresh multi-device state for each new solve. */
+        goto fail;
     }
     free(row);
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: multi-device CSR SpMV completed devices=%d rows=%d\n",count,n);
