@@ -134,6 +134,52 @@ static int check_retry(void)
     }
     return 1;
 }
+/* Candidate setup must release only its own allocations on rejection. */
+static int check_candidate_retry(void)
+{
+    int counts[N]={0},*idx[N]={0};double *vals[N]={0},d[N];
+    if(unsetenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE") ||
+       setenv("LIS_OPENCL_ISAI_LS","0",1))return 0;
+    for(int i=0;i<N;++i)d[i]=1.;
+    for(int k=1;k<=9;++k){
+        lis_opencl_state s={0};lis_opencl_ilu exact;cl_int err;
+        s.cl.clCreateBuffer=mock_buffer;s.cl.clCreateKernel=mock_kernel;
+        s.cl.clReleaseMemObject=mock_release_mem;s.cl.clReleaseKernel=mock_release_kernel;
+        fail_at=allocs=live=0;
+        s.ilu.n=N;s.ilu.ready=1;
+        s.ilu.diag=mock_buffer(NULL,0,1,NULL,&err);
+        s.ilu.level=mock_kernel(NULL,"exact",&err);
+        for(int i=0;i<2;++i){
+            s.ilu.tri[i].ptr=mock_buffer(NULL,0,1,NULL,&err);
+            s.ilu.tri[i].idx=mock_buffer(NULL,0,1,NULL,&err);
+            s.ilu.tri[i].val=mock_buffer(NULL,0,1,NULL,&err);
+            s.ilu.tri[i].order=mock_buffer(NULL,0,1,NULL,&err);
+            s.ilu.tri[i].offset=calloc(2,sizeof(int));s.ilu.tri[i].levels=1;
+            if(!s.ilu.tri[i].offset){lis_opencl_ilu_destroy(&s);return 0;}
+        }
+        memcpy(&exact,&s.ilu,sizeof(exact));
+        if(setenv("LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP","invalid",1) ||
+           lis_native_isai_prepare_candidate(&s,N,counts,idx,vals,counts,idx,vals,d) ||
+           memcmp(&exact,&s.ilu,sizeof(exact)) ||
+           setenv("LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP","2",1)){
+            lis_opencl_ilu_destroy(&s);return 0;
+        }
+        fail_at=k;allocs=0;
+        if(lis_native_isai_prepare_candidate(&s,N,counts,idx,vals,counts,idx,vals,d) ||
+           live!=10 || s.disabled || memcmp(&exact,&s.ilu,sizeof(exact))){
+            fprintf(stderr,"ISAI_CANDIDATE_RETRY allocation=%d live=%d ready=%d FAIL\n",k,live,s.ilu.ready);
+            lis_opencl_ilu_destroy(&s);return 0;
+        }
+        fail_at=allocs=0;
+        if(!lis_native_isai_prepare_candidate(&s,N,counts,idx,vals,counts,idx,vals,d) || live!=19 ||
+           !lis_opencl_adaptive_isai_drop(&s) || live!=10 || memcmp(&exact,&s.ilu,sizeof(exact))){
+            lis_opencl_ilu_destroy(&s);return 0;
+        }
+        lis_opencl_ilu_destroy(&s);if(live)return 0;
+    }
+    puts("PASS: ISAI candidate nine allocation failures preserve exact ILU and permit retry");
+    return 1;
+}
 int main(void)
 {
     lis_native_isai_ls_candidate rows[]={{.5,4},{2.,3},{2.,1},{.2,0}};
@@ -151,7 +197,7 @@ int main(void)
         float packed[3];int16_t scale[2];
         if(lis_native_isai_pack(2,1,p,j,v,packed,scale))return 1;
     }
-    if(!check_factor(0) || !check_factor(1) || !check_retry())return 1;
+    if(!check_factor(0) || !check_factor(1) || !check_retry() || !check_candidate_retry())return 1;
     puts("PASS: row-scaled FP32 LS storage and zero-diagonal rejection");
     puts("PASS: fixed-pattern ISAI LS independent triangular residual and work rejection");
     return 0;
