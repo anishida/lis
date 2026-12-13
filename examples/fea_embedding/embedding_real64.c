@@ -1,4 +1,4 @@
-/* Standalone installed-LIS consumer: two split-storage solves. */
+/* Standalone installed-LIS consumer: split and managed A/P smoke tests. */
 #include <stdio.h>
 #include <math.h>
 #include <stdint.h>
@@ -36,13 +36,21 @@ static int check_ap_session(void)
        (rc=lis_fea_ap_session_solve_certified(s,rhs,NULL,x,2,1e-10,&report)))
         goto done;
     if(!report.output_committed || report.final_action!=LIS_FEA_AP_REBUILD ||
-       fabs(x[0]-1)>1e-8 || fabs(x[1]-2)>1e-8)goto done;
+       fabs(x[0]-1)>1e-8 || fabs(x[1]-2)>1e-8)
+    {
+        fprintf(stderr,"installed A/P: initial rebuild/solution check failed\n");
+        rc=LIS_ERR_ILL_ARG;goto done;
+    }
     if((rc=lis_fea_ap_session_update_a(s,av2,NULL,NULL)) ||
        (rc=lis_fea_ap_session_solve_certified(s,rhs2,NULL,x,2,1e-10,&report)))
         goto done;
     if(!report.output_committed || report.final_action!=LIS_FEA_AP_REUSE ||
        report.relative_drift!=0 || report.physical_residual>1e-10 ||
-       fabs(x[0]-1)>1e-8 || fabs(x[1]-2)>1e-8)goto done;
+       fabs(x[0]-1)>1e-8 || fabs(x[1]-2)>1e-8)
+    {
+        fprintf(stderr,"installed A/P: unchanged-P reuse/certificate check failed\n");
+        rc=LIS_ERR_ILL_ARG;goto done;
+    }
     if((rc=lis_fea_ap_session_commit_trial(s)))goto done;
     printf("installed A/P reuse, physical residual %.3g\n",(double)report.physical_residual);
     fail=0;
@@ -83,10 +91,14 @@ int main(int argc,char **argv)
        (rc=lis_split_auto_session_solve_certified(session,b2,b2,2,1e-10,0,NULL,0,&report)))
         goto done;
     if(fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8 ||
-       fabs(b2[0]-1)>1e-8 || fabs(b2[1]-2)>1e-8)goto done;
+       fabs(b2[0]-1)>1e-8 || fabs(b2[1]-2)>1e-8)
+    {
+        fprintf(stderr,"installed split: solution check failed\n");
+        rc=LIS_ERR_ILL_ARG;goto done;
+    }
     printf("solution %.12g %.12g, physical residual %.3g\n",b2[0],b2[1],
            (double)report.physical_residual);
-    if(check_ap_session())goto done;
+    if(check_ap_session()){rc=LIS_ERR_ILL_ARG;goto done;}
     fail=0;
 done:
     if(fail)fprintf(stderr,"embedding regression failed rc=%lld\n",(long long)rc);

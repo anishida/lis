@@ -546,6 +546,7 @@ typedef struct LIS_FEA_AP_SESSION_STRUCT *LIS_FEA_AP_SESSION;
 #define LIS_FEA_AP_REBUILD 1
 #define LIS_FEA_AP_REUSE 2
 #define LIS_FEA_AP_REASON_NONE 0
+/* INITIAL also covers rebind, rollback and successful invalidation. */
 #define LIS_FEA_AP_REASON_INITIAL 1
 #define LIS_FEA_AP_REASON_DISABLED 2
 #define LIS_FEA_AP_REASON_AGE 3
@@ -561,6 +562,10 @@ typedef struct {
     LIS_REAL relative_drift,physical_residual;
     LIS_SOLVE_REPORT solver;
     LIS_SEQUENCE_DIAGNOSTICS sequence;
+    /* First and most recent wrapper attempts: status is meaningful only
+     * when the corresponding physical certificate was actually checked. */
+    LIS_INT first_certificate_checked,first_certificate_status;
+    LIS_INT certificate_checked,certificate_status;
 } LIS_FEA_AP_REPORT;
 
 LIS_INT lis_fea_ap_session_create(LIS_FEA_AP_SESSION *session);

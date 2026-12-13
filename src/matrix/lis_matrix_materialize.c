@@ -3162,6 +3162,8 @@ static LIS_INT fea_ap_attempt(LIS_FEA_AP_SESSION s,const double *rhs,
 {
     LIS_INT err,status;
     r->diagnostics_available=LIS_FALSE;
+    r->certificate_checked=LIS_FALSE;
+    r->certificate_status=LIS_ERR_ILL_ARG;
     r->physical_residual=(LIS_REAL)HUGE_VAL;
     memset(&r->solver,0,sizeof(r->solver));
     memset(&r->sequence,0,sizeof(r->sequence));
@@ -3183,7 +3185,9 @@ static LIS_INT fea_ap_attempt(LIS_FEA_AP_SESSION s,const double *rhs,
     }
     err=lis_solver_get_status(s->inner->solver,&status);if(err)return err;
     if(status!=LIS_SUCCESS)return status;
-    return auto_certify_physical(s->a,rhs,x,ax,tol,&r->physical_residual);
+    r->certificate_checked=LIS_TRUE;
+    r->certificate_status=auto_certify_physical(s->a,rhs,x,ax,tol,&r->physical_residual);
+    return r->certificate_status;
 }
 #endif
 
@@ -3210,6 +3214,7 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
         return LIS_ERR_ILL_ARG;
     memset(&r,0,sizeof(r));r.struct_size=(uint32_t)sizeof(r);
     r.version=LIS_FEA_AP_REPORT_VERSION;r.first_status=LIS_ERR_ILL_ARG;
+    r.first_certificate_status=r.certificate_status=LIS_ERR_ILL_ARG;
     r.physical_residual=r.relative_drift=(LIS_REAL)HUGE_VAL;
     if(!s || !s->a || s->a->n!=n || s->a->gn!=n ||
        !isfinite((double)tol) || tol<=0 ||
@@ -3246,6 +3251,8 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
     if(reason){err=fea_ap_rebuild(s,source);if(err)goto done;}
     err=fea_ap_attempt(s,rhs,initial,n,b,x,ax,tol,&r);
     r.first_status=err;
+    r.first_certificate_checked=r.certificate_checked;
+    r.first_certificate_status=r.certificate_status;
     if(!reason && (err==LIS_MAXITER || err==LIS_BREAKDOWN))
     {
         r.reason=LIS_FEA_AP_REASON_RETRY;r.final_action=LIS_FEA_AP_REBUILD;

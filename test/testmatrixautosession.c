@@ -786,6 +786,17 @@ static int check_fea_ap_session(void)
     AP_CHECK(!lis_solver_set_option_replace(opts,solver));
     AP_CHECK(!lis_fea_ap_session_check_config(s));
     AP_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
+    {
+        char scaled[]="-i fgmres -p jacobi -scale jacobi";
+        AP_RHS(v);
+        AP_CHECK(!lis_solver_set_option_replace(scaled,solver));
+        AP_CHECK(lis_fea_ap_session_check_config(s)==LIS_ERR_NOT_IMPLEMENTED);
+        AP_CHECK(lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r)==LIS_ERR_NOT_IMPLEMENTED);
+        AP_CHECK(!r.output_committed && !r.attempts && !r.diagnostics_available &&
+            !r.certificate_checked && out[0]==99 && out[1]==99 && out[2]==99);
+        AP_CHECK(!lis_solver_set_option_replace(opts,solver));
+        AP_CHECK(!lis_fea_ap_session_check_config(s));
+    }
     AP_CHECK(lis_fea_ap_session_update_p(s,v,NULL,NULL)==LIS_ERR_ILL_ARG);
     AP_CHECK(lis_fea_ap_session_set_reuse_policy(s,1,NAN,0)==LIS_ERR_ILL_ARG);
     AP_RHS(v);
@@ -864,6 +875,25 @@ static int check_fea_ap_session(void)
     AP_CHECK(!lis_memory_set_payload_limit(limit));restore_limit=0;
     AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
     AP_CHECK(AP_SOLUTION());
+
+    /* A loose native tolerance accepts the first stale-P solve, but the
+     * independent tighter physical certificate rejects it. A fresh exact
+     * diagonal P converges in one step from zero. Distinguish this case
+     * from native MAXITER using the first-attempt certificate fields. */
+    AP_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
+    AP_CHECK(!lis_fea_ap_session_set_reuse_policy(s,8,0.2,0));
+    AP_RHS(v);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(!lis_solver_set_tolerance(solver,0.1));
+    AP_CHECK(!lis_solver_set_maxiter(solver,1));
+    AP_CHECK(!lis_fea_ap_session_update_a(s,near,NULL,NULL));
+    AP_RHS(near);
+    AP_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,3,1e-10,&r));
+    AP_CHECK(AP_SOLUTION() && r.attempts==2 && r.reason==LIS_FEA_AP_REASON_RETRY &&
+        r.first_certificate_checked && r.first_certificate_status==LIS_MAXITER &&
+        r.certificate_checked && r.certificate_status==LIS_SUCCESS);
+    AP_CHECK(!lis_solver_set_tolerance(solver,1e-12));
+    AP_CHECK(!lis_solver_set_maxiter(solver,30));
 
     /* Deliberately stale diagonal P cannot solve the three distinct
      * eigenvalues in one iteration. Rebuilding implicit P makes Jacobi

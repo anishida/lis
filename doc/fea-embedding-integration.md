@@ -57,8 +57,8 @@ Example (after ABI/feature preflight, initialization and application setup):
     LIS_INT rc = lis_fea_ap_session_create(&s);
     if (!rc) rc = lis_fea_ap_session_get_solver(s, &solver);
     if (!rc) rc = lis_solver_set_option_replace(options, solver);
-    if (!rc) rc = lis_fea_ap_session_bind(s, &physical_desc, NULL);
     if (!rc) rc = lis_fea_ap_session_check_config(s);
+    if (!rc) rc = lis_fea_ap_session_bind(s, &physical_desc, NULL);
     if (!rc) rc = lis_fea_ap_session_set_reuse_policy(s, 4, 0.05, 100);
     if (!rc) {
         rc = lis_fea_ap_session_begin_trial(s);
@@ -86,6 +86,8 @@ remains independently bounded; this is not a two-kernel total iteration cap.
 The report distinguishes the wrapper action from actual native factor rebuilds
 and reports the last attempt's solver diagnostics, drift and physical residual.
 Both diagnostic records are zeroed if their joint availability flag is false.
+The first/last certificate checked/status fields distinguish rejection by
+the independent physical certificate from native solver nonconvergence.
 A warm start is caller-supplied (or NULL for zero), and the native AUTO policy
 rejects an inferior guess. Only an independently certified solution of current
 A is exported; failed calls leave the caller's solution unchanged. This check
@@ -94,7 +96,9 @@ is not a forward-error or nonlinear convergence proof.
 For explicit P the drift source is P, not A; with implicit P it is A.
 Successful updates to that source mark the current CSR for an exact refresh,
 including in-place value edits. A rebind always retires the snapshot, even
-if the old and new patterns happen to match. The exact pattern check is a
+if the old and new patterns happen to match. INITIAL means no retained
+snapshot, including after rebind, rollback or explicit invalidation, not
+necessarily the first call in the session lifetime. The exact pattern check is a
 defensive additional guard, not an invitation to mutate borrowed topology.
 Both cache and snapshot use the same CSR builder. Explicit zero entries are
 part of the stored pattern.
@@ -114,8 +118,10 @@ the sequence diagnostic rebuild count to measure the latter.
 
 Initial support is non-MPI, real-double, unscaled, default precision with the
 existing paired GMRES/FGMRES restrictions. Call
-lis_fea_ap_session_check_config after setting options (and required geometry)
-to detect unsupported policies without a solve; the solve repeats this check.
+lis_fea_ap_session_check_config after setting options, preferably before
+bind for simple Jacobi/ILUT configurations. For geometry-dependent MFAMG
+configurations, bind and install the required basis first, then preflight.
+The solve repeats this check.
 A solver already prepared by a separate standalone setup is rejected because
 the wrapper owns its sequence lifecycle. The native ILUT/MFAMG paths keep
 their existing eligibility rules (including the explicit MFAMG interpolation
