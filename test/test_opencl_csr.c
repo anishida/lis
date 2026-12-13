@@ -3460,6 +3460,10 @@ static int test_spmv_sell_tune(void)
     }
     puts("PASS: actual FP64 SELL tuning at zero, tiny and large scales");
     puts("PASS: measured FP64 CSR/SELL tuning, exact output, reuse and mutation invalidation");ok=1;
+done:
+    lis_opencl_state_destroy(&s);
+    return ok;
+}
 
 static int test_block_cg_checkpoint(void)
 {
