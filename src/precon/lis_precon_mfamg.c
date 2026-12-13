@@ -24,6 +24,7 @@
 #endif
 
 #include "lislib.h"
+#include "lis_matrix_materialize.h"
 
 
 extern uint16_t lis_half_from_double(double value);
@@ -15806,17 +15807,19 @@ fail:
  * the caller MUST destroy the possibly partially refreshed preconditioner.
  */
 LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,
-    LIS_MATRIX old,LIS_INT *refreshed)
+    LIS_MATRIX old,LIS_INT *decision)
 {
-    struct LIS_MFAMG_STRUCT *state;
-    LIS_INT same,err;
-    if(!refreshed)return LIS_ERR_ILL_ARG;
-    *refreshed=LIS_FALSE;
+    if(!decision)return LIS_ERR_ILL_ARG;
+    *decision=LIS_FEA_MFAMG_REFRESH_ERROR;
     if(!solver || !solver->A || !precon || !old)return LIS_ERR_ILL_ARG;
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    *decision=LIS_FEA_MFAMG_REFRESH_HIERARCHY;
     return LIS_SUCCESS;
 #else
-    state=precon->mfamg;
+    struct LIS_MFAMG_STRUCT *state=precon->mfamg;
+    LIS_INT same,err;
+    /* Layer 3 of 3: actual native hierarchy eligibility. The wrapper and
+     * sequence helper have already checked their own policies/identities. */
     if(sizeof(LIS_SCALAR)!=sizeof(double) || precon->precon_type!=LIS_PRECON_TYPE_MFAMG ||
        precon->A!=old || precon->is_copy || !state ||
        state->group_target || state->star || state->sparse_terminal ||
@@ -15830,14 +15833,22 @@ LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,
        state->levels[0].owns_A || !state->coarse || !state->lu || !state->pivots ||
        old->is_scaled || old->is_splited ||
        solver->A->is_scaled || solver->A->is_splited)
+    {
+        *decision=LIS_FEA_MFAMG_REFRESH_HIERARCHY;
         return LIS_SUCCESS;
+    }
     err=lis_mfamg_same_serial_csr_pattern(solver->A,old,&same);
-    if(err || !same)return err;
+    if(err)return err;
+    if(!same)
+    {
+        *decision=LIS_FEA_MFAMG_REFRESH_PATTERN;
+        return LIS_SUCCESS;
+    }
     err=lis_mfamg_refresh_serial_scalar_numeric(solver,state);
     if(err)return err;
     precon->A=solver->A;
     precon->is_copy=LIS_FALSE;
-    *refreshed=LIS_TRUE;
+    *decision=LIS_FEA_MFAMG_REFRESH_ACCEPTED;
     return LIS_SUCCESS;
 #endif
 }

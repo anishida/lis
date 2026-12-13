@@ -547,6 +547,24 @@ typedef struct LIS_FEA_AP_SESSION_STRUCT *LIS_FEA_AP_SESSION;
 #define LIS_FEA_AP_REUSE 2
 /* A new snapshot with preserved scalar MFAMG aggregate maps. */
 #define LIS_FEA_AP_REFRESH 3
+/* First refresh decision in the last preflight-valid solve. These codes
+ * complement the wrapper's REASON and first/final_action. */
+#define LIS_FEA_MFAMG_REFRESH_NOT_REQUESTED 0
+#define LIS_FEA_MFAMG_REFRESH_ACCEPTED 1
+#define LIS_FEA_MFAMG_REFRESH_DISABLED 2
+#define LIS_FEA_MFAMG_REFRESH_REBUILD_TRIGGER 3
+#define LIS_FEA_MFAMG_REFRESH_COUNT_LIMIT 4
+#define LIS_FEA_MFAMG_REFRESH_ZERO_DRIFT 5
+#define LIS_FEA_MFAMG_REFRESH_STEP_DRIFT 6
+#define LIS_FEA_MFAMG_REFRESH_CUMULATIVE_DRIFT 7
+#define LIS_FEA_MFAMG_REFRESH_SOLVER_KIND 8
+#define LIS_FEA_MFAMG_REFRESH_MANAGED_STATE 9
+#define LIS_FEA_MFAMG_REFRESH_SEQUENCE_STATE 10
+#define LIS_FEA_MFAMG_REFRESH_CONFIGURATION 11
+#define LIS_FEA_MFAMG_REFRESH_GENERATION 12
+#define LIS_FEA_MFAMG_REFRESH_HIERARCHY 13
+#define LIS_FEA_MFAMG_REFRESH_PATTERN 14
+#define LIS_FEA_MFAMG_REFRESH_ERROR 15
 #define LIS_FEA_AP_REASON_NONE 0
 /* INITIAL also covers rebind, rollback and successful invalidation. */
 #define LIS_FEA_AP_REASON_INITIAL 1
@@ -597,6 +615,9 @@ LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION session,
 /* Optional frozen-aggregation scalar MFAMG refresh (default disabled).
  * At an age/drift rebuild trigger, nonzero drift within max_drift may
  * qualify, up to max_refreshes since the last wrapper full rebuild.
+ * The same max_drift also caps a conservative accumulated relative
+ * drift estimate from that rebuild (not just successive snapshots).
+ * Zero drift at age expiry still requests a full rebuild.
  * Requires enabled ordinary reuse and the native scalar refresh path.
  * Unsupported cases rebuild; errors in numeric refresh retire state.
  * Policy changes are not allowed in an active trial.
@@ -609,6 +630,15 @@ LIS_INT lis_fea_ap_session_set_mfamg_refresh_policy(LIS_FEA_AP_SESSION session,
  * the ordinary solver report's setup/iteration timing. */
 LIS_INT lis_fea_ap_session_get_mfamg_refresh_info(LIS_FEA_AP_SESSION session,
     LIS_INT *refreshes,double *last_seconds);
+/* Separate diagnostics preserve the existing report ABI. decision records
+ * the first refresh decision, even if a subsequent solve retries with a
+ * full rebuild. retained_bound is the current accumulated drift estimate
+ * (zero after full rebuild/invalidation); candidate_bound is the estimate
+ * evaluated at the last preflight-valid solve, infinity when not evaluated.
+ * Both describe the snapshot/aggregation relation, not the physical A
+ * or forward error. The caller supplies three distinct output pointers. */
+LIS_INT lis_fea_ap_session_get_mfamg_refresh_diagnostics(LIS_FEA_AP_SESSION session,
+    LIS_INT *decision,LIS_REAL *retained_bound,LIS_REAL *candidate_bound);
 /* Optional caller-provided initial guess (NULL: zero); existing AUTO decides
  * whether to keep it. Arrays may alias each other but not the report or
  * borrowed matrix values. Solution is committed only on independent

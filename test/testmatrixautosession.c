@@ -1003,7 +1003,8 @@ static int check_fea_ap_mfamg_refresh(void)
     LIS_PRECON kept_precon=NULL;
     int32_t ptr[N+1],col[NNZ];
     double base[NNZ],av[NNZ],pv[NNZ],rhs[N],out[N],truth[N],seconds;
-    LIS_INT i,k,nnz=0,count;
+    LIS_REAL bound,candidate;
+    LIS_INT i,k,nnz=0,count,decision;
     int failed=1;
     char opts[]="-i fgmres -p mfamg -scale none -restart 24 -maxiter 150 -tol 1e-12 -mfamg_block_size 1";
 #define MF_CHECK(e) do { if(!(e)) { \
@@ -1021,6 +1022,10 @@ static int check_fea_ap_mfamg_refresh(void)
     for(i=0;i<N;i++)MF_CHECK(fabs(out[i]-truth[i])<1e-7); \
     MF_CHECK(!lis_fea_ap_session_get_mfamg_refresh_info(s,&count,&seconds) && \
              count==(nrefresh) && isfinite(seconds) && seconds>=0); \
+    } while(0)
+#define MF_DECISION(expected) do { \
+    MF_CHECK(!lis_fea_ap_session_get_mfamg_refresh_diagnostics(s,&decision,&bound,&candidate)); \
+    MF_CHECK(decision==(expected)); \
     } while(0)
     if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
     for(i=0;i<N;i++)
@@ -1054,6 +1059,7 @@ static int check_fea_ap_mfamg_refresh(void)
     MF_CHECK(!lis_fea_ap_session_set_mfamg_refresh_policy(s,2,0.2));
 
     MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_NOT_REQUESTED);MF_CHECK(bound==0);
     MF_CHECK(solver->sequence_precon && solver->sequence_precon->mfamg);
     kept_precon=solver->sequence_precon;kept=kept_precon->mfamg;
     MF_SCALE(av,1.01);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
@@ -1064,15 +1070,43 @@ static int check_fea_ap_mfamg_refresh(void)
     MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REFRESH,1);
     MF_CHECK(r.reason==LIS_FEA_AP_REASON_AGE && solver->sequence_precon==kept_precon &&
         solver->sequence_precon->mfamg==kept);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_ACCEPTED);
+    MF_CHECK(bound>=0.0149 && bound<0.0151 && bound==candidate);
     /* Moderate drift triggers real numerical refresh, not reaggregation. */
     MF_SCALE(av,1.1);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
     MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REFRESH,2);
     MF_CHECK(r.reason==LIS_FEA_AP_REASON_DRIFT && solver->sequence_precon==kept_precon &&
         solver->sequence_precon->mfamg==kept);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_ACCEPTED);
+    MF_CHECK(bound>=0.0999 && bound<0.1001);
     MF_SCALE(av,1.2);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
     MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0); /* refresh count exhausted */
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_COUNT_LIMIT);MF_CHECK(bound==0);
     MF_SCALE(av,2.0);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
     MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0); /* drift too large */
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_STEP_DRIFT);MF_CHECK(bound==0);
+
+    /* Each step is admissible alone; the accumulated estimate relative
+     * to the last full rebuild exceeds the budget at the second step. */
+    MF_SCALE(av,1.0);
+    MF_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
+    MF_CHECK(!lis_fea_ap_session_set_mfamg_refresh_policy(s,8,0.15));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    MF_SCALE(av,1.08);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REFRESH,1);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_ACCEPTED);
+    MF_CHECK(bound>0.0799 && bound<0.0801);
+    MF_SCALE(av,1.16);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_CUMULATIVE_DRIFT);
+    MF_CHECK(r.relative_drift<0.15 && candidate>0.15 && candidate<0.1601 && bound==0);
+    /* Unchanged snapshot: ordinary reuse, then age-driven full rebuild. */
+    MF_SOLVE(LIS_FEA_AP_REUSE,0);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_NOT_REQUESTED);
+    MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_ZERO_DRIFT);
+    MF_CHECK(bound==0);
+    MF_CHECK(!lis_fea_ap_session_set_mfamg_refresh_policy(s,2,0.2));
 
     /* Explicit P controls drift independently of physical A. */
     MF_SCALE(av,1.0);MF_SCALE(pv,1.0);
@@ -1093,6 +1127,7 @@ static int check_fea_ap_mfamg_refresh(void)
     MF_CHECK(!r.output_committed && r.attempts==0 && !solver->sequence_precon);
     for(i=0;i<N;i++)MF_CHECK(out[i]==99);
     MF_CHECK(!lis_fea_ap_session_get_mfamg_refresh_info(s,&count,&seconds) && count==0);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_ERROR);MF_CHECK(bound==0);
     MF_SCALE(pv,1.1);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
     MF_SOLVE(LIS_FEA_AP_REBUILD,0);MF_CHECK(r.reason==LIS_FEA_AP_REASON_INITIAL);
 
@@ -1109,10 +1144,12 @@ static int check_fea_ap_mfamg_refresh(void)
     MF_CHECK(!lis_solver_set_maxiter(solver,160));
     MF_SCALE(pv,1.2);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
     MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_CONFIGURATION);MF_CHECK(bound==0);
     /* Disabled refresh preserves the parent PR's rebuild policy. */
     MF_CHECK(!lis_fea_ap_session_set_mfamg_refresh_policy(s,0,0));
     MF_SCALE(pv,1.3);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
     MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    MF_DECISION(LIS_FEA_MFAMG_REFRESH_DISABLED);
     failed=0;
 done:
     lis_fea_ap_session_destroy(s);
@@ -1123,6 +1160,7 @@ done:
 #undef MF_SCALE
 #undef MF_RHS
 #undef MF_SOLVE
+#undef MF_DECISION
 #endif
 }
 

@@ -2954,6 +2954,8 @@ struct LIS_FEA_AP_SESSION_STRUCT
     LIS_REAL max_drift;
     LIS_INT mfamg_max_refreshes,mfamg_refreshes;
     LIS_REAL mfamg_refresh_max_drift;
+    LIS_REAL mfamg_retained_bound,mfamg_candidate_bound;
+    LIS_INT mfamg_refresh_decision;
     double mfamg_refresh_seconds;
 };
 
@@ -2961,6 +2963,7 @@ static void fea_ap_drop_snapshot(LIS_FEA_AP_SESSION s)
 {
     if(s->snapshot)lis_matrix_destroy(s->snapshot);
     s->snapshot=NULL;s->age=0;s->rebuild_next=0;s->mfamg_refreshes=0;
+    s->mfamg_retained_bound=0;
     lis_matrix_csr_cache_destroy(s->current);s->current=NULL;
 }
 
@@ -2987,6 +2990,7 @@ LIS_INT lis_fea_ap_session_create(LIS_FEA_AP_SESSION *out)
     if(!s)return LIS_OUT_OF_MEMORY;
     err=lis_matrix_auto_session_create(&s->inner);
     if(err){lis_free(s);return err;}
+    s->mfamg_candidate_bound=(LIS_REAL)HUGE_VAL;
     *out=s;return LIS_SUCCESS;
 #endif
 }
@@ -3087,6 +3091,17 @@ LIS_INT lis_fea_ap_session_get_mfamg_refresh_info(LIS_FEA_AP_SESSION s,
     return LIS_SUCCESS;
 }
 
+LIS_INT lis_fea_ap_session_get_mfamg_refresh_diagnostics(LIS_FEA_AP_SESSION s,
+    LIS_INT *decision,LIS_REAL *retained_bound,LIS_REAL *candidate_bound)
+{
+    if(!s || !decision || !retained_bound || !candidate_bound ||
+       retained_bound==candidate_bound)return LIS_ERR_ILL_ARG;
+    *decision=s->mfamg_refresh_decision;
+    *retained_bound=s->mfamg_retained_bound;
+    *candidate_bound=s->mfamg_candidate_bound;
+    return LIS_SUCCESS;
+}
+
 LIS_INT lis_fea_ap_session_check_config(LIS_FEA_AP_SESSION s)
 {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
@@ -3167,6 +3182,56 @@ static LIS_REAL fea_ap_drift(LIS_MATRIX a,LIS_MATRIX p)
     return isfinite(q) && isfinite((double)q)?(LIS_REAL)q:(LIS_REAL)HUGE_VAL;
 }
 
+/* In exact arithmetic, if B bounds ||P-P0||/||P0||, and d is
+ * ||Pnext-P||/||P||, the triangle inequality gives B+(1+B)*d.
+ * Track this conservative estimate rather than another CSR snapshot.
+ * Use extended intermediates and round the stored estimate upward;
+ * nonrepresentable estimates fail the drift gate. This is a numerical
+ * policy estimate, not a certified floating-point error bound. */
+static LIS_REAL fea_ap_mfamg_accumulated_drift(LIS_REAL bound,LIS_REAL step)
+{
+    long double b=(long double)bound,d,q;
+    if(!isfinite((double)bound) || !isfinite((double)step) ||
+       bound<0 || step<0)return (LIS_REAL)HUGE_VAL;
+    if(step==0)return bound;
+    d=(long double)nextafter((double)step,HUGE_VAL);
+    q=b+(1+b)*d;
+    if(!isfinite(q) || !isfinite((double)q))return (LIS_REAL)HUGE_VAL;
+    return (LIS_REAL)nextafter((double)q,HUGE_VAL);
+}
+
+/* Layer 1 of 3: decide managed drift/budget admission. The solver and
+ * preconditioner helpers separately validate native state and hierarchy. */
+static LIS_INT fea_ap_mfamg_refresh_decision(LIS_FEA_AP_SESSION s,
+    LIS_INT reason,LIS_REAL drift)
+{
+    if(!reason || reason==LIS_FEA_AP_REASON_INITIAL)
+        return LIS_FEA_MFAMG_REFRESH_NOT_REQUESTED;
+    if(!s->max_reuses || !s->mfamg_max_refreshes)
+        return LIS_FEA_MFAMG_REFRESH_DISABLED;
+    if(reason==LIS_FEA_AP_REASON_PATTERN)
+        return LIS_FEA_MFAMG_REFRESH_PATTERN;
+    if(s->rebuild_next ||
+       (reason!=LIS_FEA_AP_REASON_AGE && reason!=LIS_FEA_AP_REASON_DRIFT))
+        return LIS_FEA_MFAMG_REFRESH_REBUILD_TRIGGER;
+    if(s->inner->solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+       s->inner->solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES)
+        return LIS_FEA_MFAMG_REFRESH_SOLVER_KIND;
+    if(s->mfamg_refreshes>=s->mfamg_max_refreshes)
+        return LIS_FEA_MFAMG_REFRESH_COUNT_LIMIT;
+    if(drift==0)return LIS_FEA_MFAMG_REFRESH_ZERO_DRIFT;
+    if(!isfinite((double)drift) || drift<0 ||
+       drift>s->mfamg_refresh_max_drift)
+        return LIS_FEA_MFAMG_REFRESH_STEP_DRIFT;
+    s->mfamg_candidate_bound=fea_ap_mfamg_accumulated_drift(
+        s->mfamg_retained_bound,drift);
+    if(!isfinite((double)s->mfamg_candidate_bound) ||
+       s->mfamg_candidate_bound>s->mfamg_refresh_max_drift)
+        return LIS_FEA_MFAMG_REFRESH_CUMULATIVE_DRIFT;
+    /* Internal admission only; the native helper must confirm success. */
+    return LIS_FEA_MFAMG_REFRESH_ACCEPTED;
+}
+
 /* Keep both immutable CSR snapshots alive until the hierarchy has been
  * transferred or retired. The existing native scalar updater replaces
  * coarse matrices, refreshes smoothers and refactors the dense terminal,
@@ -3177,28 +3242,33 @@ static LIS_INT fea_ap_replace_snapshot(LIS_FEA_AP_SESSION s,LIS_MATRIX source,
 {
     LIS_MATRIX next=NULL,old=s->snapshot;
     LIS_MATRIX_AUTO_SESSION inner=s->inner;
-    LIS_INT err,refreshed=LIS_FALSE;
+    LIS_INT err;
     uint64_t as,av,ps,pv;
     double start;
     *action=LIS_FEA_AP_REBUILD;
     err=lis_matrix_materialize_csr_owned(source,&next);
-    if(err)return err;
+    if(err)
+    {
+        if(try_refresh)s->mfamg_refresh_decision=LIS_FEA_MFAMG_REFRESH_ERROR;
+        return err;
+    }
+    if(try_refresh)s->mfamg_refresh_decision=LIS_FEA_MFAMG_REFRESH_MANAGED_STATE;
     if(try_refresh && old && inner->paired && inner->has_selection &&
        inner->source==s->a && inner->precon_source==old &&
        inner->selected_policy==LIS_MATRIX_POLICY_DIRECT)
     {
         err=lis_matrix_materialize_source_stamp(s->a,&as,&av,0);
-        if(err)goto fail;
+        if(err){s->mfamg_refresh_decision=LIS_FEA_MFAMG_REFRESH_ERROR;goto fail;}
         if(as==inner->structure_stamp)
         {
             err=lis_matrix_materialize_source_stamp(next,&ps,&pv,0);
-            if(err)goto fail;
+            if(err){s->mfamg_refresh_decision=LIS_FEA_MFAMG_REFRESH_ERROR;goto fail;}
             start=lis_wtime();
             err=lis_solver_sequence_refresh_mfamg_snapshot(inner->solver,
-                old,next,&refreshed);
+                old,next,&s->mfamg_refresh_decision);
             s->mfamg_refresh_seconds+=lis_wtime()-start;
             if(err)goto fail; /* helper retired partial state */
-            if(refreshed)
+            if(s->mfamg_refresh_decision==LIS_FEA_MFAMG_REFRESH_ACCEPTED)
             {
                 /* Native sequence metadata already points to next.
                  * Synchronize the managed paired selection, otherwise the
@@ -3206,8 +3276,11 @@ static LIS_INT fea_ap_replace_snapshot(LIS_FEA_AP_SESSION s,LIS_MATRIX source,
                 inner->precon_source=next;
                 inner->precon_structure_stamp=ps;
                 inner->precon_value_stamp=pv;
+                /* DIRECT borrows the owned CSR, not a materialized cache
+                 * entry. Its cache epoch is therefore zero. */
                 inner->precon_csr_epoch=0;
                 s->snapshot=next;s->age=0;s->rebuild_next=0;
+                s->mfamg_retained_bound=s->mfamg_candidate_bound;
                 s->mfamg_refreshes++;
                 lis_matrix_destroy(old);
                 *action=LIS_FEA_AP_REFRESH;
@@ -3219,6 +3292,7 @@ static LIS_INT fea_ap_replace_snapshot(LIS_FEA_AP_SESSION s,LIS_MATRIX source,
     if(err)goto fail;
     if(old)lis_matrix_destroy(old);
     s->snapshot=next;s->age=0;s->rebuild_next=0;s->mfamg_refreshes=0;
+    s->mfamg_retained_bound=0;
     return LIS_SUCCESS;
 fail:
     /* A failed native update has already retired its sequence precon.
@@ -3295,6 +3369,8 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
         goto done;
     err=lis_fea_ap_session_check_config(s);if(err)goto done;
     s->mfamg_refresh_seconds=0;
+    s->mfamg_refresh_decision=LIS_FEA_MFAMG_REFRESH_NOT_REQUESTED;
+    s->mfamg_candidate_bound=(LIS_REAL)HUGE_VAL;
     err=LIS_ERR_ILL_ARG;
     slots=(uintmax_t)s->a->np+(uintmax_t)s->a->pad;
     if(slots>(sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX) ||
@@ -3320,16 +3396,8 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
     }
     r.reason=reason;
     r.first_action=r.final_action=reason?LIS_FEA_AP_REBUILD:LIS_FEA_AP_REUSE;
-    /* Only moderate nonzero drift or a reuse-age expiry can trigger a
-     * frozen-aggregation refresh. Iteration deterioration, changed
-     * topology, disabled reuse and an exhausted refresh budget rebuild. */
-    if((reason==LIS_FEA_AP_REASON_AGE || reason==LIS_FEA_AP_REASON_DRIFT) &&
-       !s->rebuild_next && s->max_reuses>0 &&
-       s->mfamg_refreshes<s->mfamg_max_refreshes &&
-       isfinite((double)r.relative_drift) && r.relative_drift>0 &&
-       r.relative_drift<=s->mfamg_refresh_max_drift &&
-       s->inner->solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG)
-        try_refresh=LIS_TRUE;
+    s->mfamg_refresh_decision=fea_ap_mfamg_refresh_decision(s,reason,r.relative_drift);
+    try_refresh=(s->mfamg_refresh_decision==LIS_FEA_MFAMG_REFRESH_ACCEPTED);
     if(reason)
     {
         err=fea_ap_replace_snapshot(s,source,try_refresh,&r.final_action);

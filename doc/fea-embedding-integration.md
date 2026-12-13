@@ -161,9 +161,20 @@ At most two such refreshes are permitted before the next wrapper full rebuild.
 Both thresholds are application choices, not recommended universal values.
 At a reuse-age expiry with nonzero moderate drift the same refresh is eligible.
 Zero max_refreshes disables the extension; default behavior is unchanged.
-The drift is measured against the most recent accepted snapshot, not against
-the original hierarchy; the refresh count bounds the number of such transfers.
-A full rebuild resets the count; rollback or layout changes invalidate it.
+The step drift is measured against the most recent snapshot. The same
+max_drift additionally caps an accumulated relative drift estimate from the
+last wrapper full rebuild. If B is the previous estimate and d is the step
+drift, the triangle inequality gives B_next = B + (1+B)*d in exact arithmetic.
+The implementation uses extended intermediates and upward rounding of the
+stored estimate; it is a conservative numerical policy estimate, not a
+certified floating-point error bound. Nonfinite estimates reject refresh.
+This bounds the cumulative drift without retaining a third CSR; reversals
+can overestimate net drift and conservatively cause an earlier rebuild.
+A full rebuild resets the count and accumulated estimate; rollback or layout
+changes invalidate both. At an age expiry with exactly zero drift, the
+wrapper deliberately rebuilds (rather than spending a refresh on unchanged
+data). Changing the policy does not reset history; new thresholds apply
+to subsequent refresh decisions.
 Configuration or basis changes still use the existing native invalidation.
 The policy setter cannot be called inside a trial.
 
@@ -195,6 +206,17 @@ solve. Check native sequence diagnostics for recovery. The optional
 lis_fea_ap_session_get_mfamg_refresh_info returns the count since the last
 wrapper full rebuild/invalidation and wall time in the native refresh helper
 for the last preflight-valid solve (including a declined/failed helper call).
-This time is separate from the solver report. The report structure layout
-is unchanged. There is no claim of a speedup without measurements on
+This time is separate from the solver report. The additional
+lis_fea_ap_session_get_mfamg_refresh_diagnostics getter reports the first
+refresh decision of the last preflight-valid solve (even after a later
+full-rebuild retry), the current retained accumulated estimate, and the
+candidate estimate used by the cumulative gate (infinity if not evaluated).
+The LIS_FEA_MFAMG_REFRESH_* decision codes distinguish disabled policy,
+non-refresh rebuild triggers, count/zero/step/cumulative drift limits,
+solver kind, managed/sequence state, configuration, generation, hierarchy,
+pattern, and refresh errors. The wrapper report still records the first
+and final solve actions. The retained estimate resets on full rebuild or
+invalidation; the last-decision diagnostics remain available until the
+next preflight-valid solve. These separate getters leave the report
+structure layout unchanged. There is no claim of a speedup without measurements on
 representative FEM sequences; multivector/CA refresh remains future work.

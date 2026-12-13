@@ -44,8 +44,9 @@ extern "C"
 	extern LIS_INT lis_solver_work_destroy(LIS_SOLVER solver);
 	extern LIS_INT lis_solver_sequence_prepare_precon(LIS_MATRIX A, LIS_SOLVER solver, LIS_PRECON *precon);
 	extern LIS_INT lis_solver_sequence_precon_destroy(LIS_SOLVER solver);
-	/* Internal managed A/P transfer; old and next remain caller owned. */
-	extern LIS_INT lis_solver_sequence_refresh_mfamg_snapshot(LIS_SOLVER solver,LIS_MATRIX old,LIS_MATRIX next,LIS_INT *refreshed);
+	/* Internal managed A/P transfer; old and next remain caller owned.
+	 * Decision codes are defined in lis_matrix_materialize.h. */
+	extern LIS_INT lis_solver_sequence_refresh_mfamg_snapshot(LIS_SOLVER solver,LIS_MATRIX old,LIS_MATRIX next,LIS_INT *decision);
 	extern LIS_INT lis_solver_compute_true_residual(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_REAL *residual_norm, LIS_REAL *rhs_norm);
 	extern LIS_INT lis_solver_work_vector_compatible(LIS_VECTOR v, LIS_MATRIX A, LIS_INT precision);
 	extern LIS_INT lis_solver_work_compatible(LIS_SOLVER solver);

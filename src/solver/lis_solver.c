@@ -53,6 +53,7 @@
 #endif
 #include "lislib.h"
 #include "lis_solver_capabilities.h"
+#include "lis_matrix_materialize.h"
 
 /************************************************
  * lis_solver_init
@@ -3638,42 +3639,57 @@ static void lis_solver_thread_scope_end(
  * On error retire all factors before the session may free either CSR.
  */
 LIS_INT lis_solver_sequence_refresh_mfamg_snapshot(LIS_SOLVER solver,
-    LIS_MATRIX old,LIS_MATRIX next,LIS_INT *refreshed)
+    LIS_MATRIX old,LIS_MATRIX next,LIS_INT *decision)
 {
     LIS_UNSIGNED_INT os,ov,ns,nv;
     LIS_INT err,threads,changed;
     LIS_MATRIX saved;
-    if(!refreshed)return LIS_ERR_ILL_ARG;
-    *refreshed=LIS_FALSE;
+    if(!decision)return LIS_ERR_ILL_ARG;
+    *decision=LIS_FEA_MFAMG_REFRESH_ERROR;
     if(!solver || !old || !next || old==next)return LIS_ERR_ILL_ARG;
+    /* Layer 2 of 3: wrapper owns drift/budgets, here check the native
+     * sequence identity/configuration; precon owns hierarchy eligibility. */
     if(!solver->sequence_precon || solver->sequence_precon_matrix!=old ||
-       solver->sequence_precon_type!=LIS_PRECON_TYPE_MFAMG ||
-       solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+       solver->sequence_precon_type!=LIS_PRECON_TYPE_MFAMG)
+    {
+        *decision=LIS_FEA_MFAMG_REFRESH_SEQUENCE_STATE;
+        return LIS_SUCCESS;
+    }
+    if(solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
        solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
        solver->sequence_mfamg_max_age || solver->sequence_precon_age ||
        solver->amg_coarse_basis_dim!=1 ||
        !lis_solver_sequence_precon_config_matches(solver))
+    {
+        *decision=LIS_FEA_MFAMG_REFRESH_CONFIGURATION;
         return LIS_SUCCESS;
+    }
     err=lis_matrix_get_generation(old,&os,&ov);if(err)return err;
     if(os!=solver->sequence_precon_structure_generation ||
        ov!=solver->sequence_precon_value_generation ||
        old->matrix_type!=solver->sequence_precon_matrix_type ||
        old->is_scaled!=solver->sequence_precon_is_scaled)
+    {
+        *decision=LIS_FEA_MFAMG_REFRESH_GENERATION;
         return LIS_SUCCESS;
+    }
     err=lis_matrix_get_generation(next,&ns,&nv);if(err)return err;
     err=lis_solver_thread_scope_begin(solver,&threads,&changed);if(err)return err;
     saved=solver->A;
     solver->A=next;
-    err=lis_precon_mfamg_refresh_snapshot(solver,solver->sequence_precon,old,refreshed);
+    /* From this point there is exactly one exit: restore the borrowed A
+     * reference and thread scope even on partial refresh failure. */
+    err=lis_precon_mfamg_refresh_snapshot(solver,solver->sequence_precon,old,decision);
     if(err)
     {
         /* Direct numeric refresh does not destroy on failure, unlike the
          * generic PSD dispatcher. Dispose exactly once, with both matrices
          * still alive. The caller must invalidate its session afterward. */
         (void)lis_solver_sequence_precon_destroy(solver);
+        *decision=LIS_FEA_MFAMG_REFRESH_ERROR;
     }
-    else if(*refreshed)
+    else if(*decision==LIS_FEA_MFAMG_REFRESH_ACCEPTED)
     {
         solver->sequence_precon_matrix=next;
         solver->sequence_precon_structure_generation=ns;
@@ -3684,7 +3700,7 @@ LIS_INT lis_solver_sequence_refresh_mfamg_snapshot(LIS_SOLVER solver,
         lis_solver_sequence_precon_snapshot(solver);
         solver->precon=solver->sequence_precon;
     }
-    solver->A=(*refreshed && saved==old)?next:saved;
+    solver->A=(*decision==LIS_FEA_MFAMG_REFRESH_ACCEPTED && saved==old)?next:saved;
     lis_solver_thread_scope_end(threads,changed);
     return err;
 }
