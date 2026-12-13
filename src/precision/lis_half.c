@@ -1619,11 +1619,12 @@ lis_half_ilu_psolve(
 
 #ifdef _OPENMP
 
-	nprocs = omp_get_max_threads();
+	nprocs = precon->L && precon->L->factor_blocks>0 ?
+		precon->L->factor_blocks : omp_get_max_threads();
 
-	#pragma omp parallel private(i,j,jj,is,ie,my_rank,direct_scale,scale_factor)
+	#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,direct_scale,scale_factor)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank = omp_get_thread_num();
 
 		LIS_GET_ISIE(
 			my_rank,
@@ -1864,11 +1865,12 @@ lis_half_ilu_psolveh(
 
 #ifdef _OPENMP
 
-	nprocs = omp_get_max_threads();
+	nprocs = precon->L && precon->L->factor_blocks>0 ?
+		precon->L->factor_blocks : omp_get_max_threads();
 
-	#pragma omp parallel private(i,j,jj,is,ie,my_rank,direct_scale,scale_factor)
+	#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,direct_scale,scale_factor)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank = omp_get_thread_num();
 
 		LIS_GET_ISIE(
 			my_rank,

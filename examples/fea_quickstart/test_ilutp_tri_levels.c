@@ -158,7 +158,14 @@ done:
 int main(int argc,char **argv){
     int fail,capacity;
     omp_set_dynamic(0);
-    if(sizeof(LIS_SCALAR)!=sizeof(double))return 77;
+    /* Symbolic ILUTP reuse modes 3/4 require INT32 in the existing
+     * production admission guard. Do not expect successful setup for
+     * an explicitly unsupported integer width. Other INT64 ILUTP
+     * regressions still run normally. */
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=sizeof(double)){
+        puts("SKIP: symbolic ILUTP triangular levels require INT32/FP64");
+        return 77;
+    }
     if(lis_initialize(&argc,&argv))return 1;
     capacity=omp_get_max_threads();
     if(capacity>omp_get_num_procs())capacity=omp_get_num_procs();

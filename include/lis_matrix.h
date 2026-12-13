@@ -27,6 +27,7 @@
 
 #ifndef __LIS_MATRIX_H__
 #define __LIS_MATRIX_H__
+#include <stddef.h>
 
 
 #define LIS_MATRIX_CSR_STR "csr"
@@ -341,6 +342,34 @@ extern LIS_MATRIX_USER_GET_ROWS_BATCH lis_matrix_user_batch_lookup(LIS_MATRIX A)
 /* ILU             */
 /*******************/
 
+	/* Internal append-only scalar-factor allocator. Each cursor is owned
+	 * by one factor-building thread, rows must be disjoint, and the same
+	 * factor may not mix arena and per-row storage. Destroy after joining.
+	 * Default mode attaches immediately. With deferred=1 the cursor owns
+	 * its private chain until finish; finish every cursor (also on failure)
+	 * before destroying or publishing the factor. Never reuse a finished
+	 * cursor without initialization. */
+	typedef struct {
+		size_t target,capacity,used;
+		LIS_SCALAR *values;
+		LIS_INT *indices;
+		void *head,*tail;
+		LIS_MATRIX_ILU owner;
+		int deferred;
+	} LIS_ILU_ARENA_CURSOR;
+	extern void lis_matrix_ilu_arena_finish(LIS_ILU_ARENA_CURSOR *cursor);
+	extern LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
+	    LIS_ILU_ARENA_CURSOR *cursor,LIS_INT row,LIS_INT count);
+	/* Owned compact snapshot; row order is preserved, not re-sorted.
+	 * Output must be zero initialized; use destroy on every successful export. */
+	typedef struct {
+		LIS_INT n,nnz;
+		LIS_INT *ptr,*index;
+		LIS_SCALAR *value;
+	} LIS_ILU_CSR_EXPORT;
+	extern LIS_INT lis_matrix_ilu_export_csr(LIS_MATRIX_ILU A,int upper,
+	    LIS_ILU_CSR_EXPORT *out);
+	extern void lis_matrix_ilu_export_destroy(LIS_ILU_CSR_EXPORT *out);
 	extern LIS_INT lis_matrix_ilu_create(LIS_INT n, LIS_INT bs, LIS_MATRIX_ILU *A);
 	extern LIS_INT lis_matrix_ilu_setCR(LIS_MATRIX_ILU A);
 	extern LIS_INT lis_matrix_ilu_setVR(LIS_MATRIX_ILU A);
