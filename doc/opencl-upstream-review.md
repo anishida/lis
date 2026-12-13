@@ -140,3 +140,8 @@ retuning is skipped. Its measurements cover SpMV, not the cost of lost
 fusion or total solve time. Benchmark the complete solve on the target
 physical device before enabling this policy for production workloads.
 No default, solver tolerance or preconditioner policy is changed.
+
+The distribution gate provisions Autoconf 2.72 and Automake 1.18.1 with pinned release SHA-256 digests, preserves the tracked aclocal and Libtool 2.4.6 macro bundle, and regenerates only project-owned outputs. Tracked changes and non-ignored untracked outputs fail the regeneration check; the tracked patch and full status are retained for review. The gate intentionally does not run aclocal: adding or changing macro dependencies requires a separate refresh and review of the tracked aclocal/Libtool bundle.
+
+The archive is created with maintainer mode disabled and Autotools generator commands blocked. The archive job checks that tracked files remain unchanged, compares all distributed generated build templates byte-for-byte against Git HEAD, and verifies their checksums again after building the extracted source. It does not use autoreconf. Push validation runs on integration branches (develop, main and master); review branches are covered by pull requests or manual workflow dispatch.
+
