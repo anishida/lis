@@ -74,3 +74,28 @@ int lis_abi_is_layout_compatible(const LIS_ABI_INFO *linked,size_t linked_size,
            linked->solver_struct_bytes==client->solver_struct_bytes &&
            linked->esolver_struct_bytes==client->esolver_struct_bytes;
 }
+
+int lis_abi_get_feature_mask(uint64_t *features)
+{
+    uint64_t f=LIS_ABI_FEATURE_REAL64_TRANSFER |
+        LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I32 |
+        LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I64 | LIS_ABI_FEATURE_TRACKED_PAYLOAD;
+    if(!features)return LIS_ABI_ERR_ARGUMENT;
+#ifndef USE_MPI
+    f|=LIS_ABI_FEATURE_SPLIT_CSR_REAL64;
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8)
+        f|=LIS_ABI_FEATURE_NATIVE_AFFINE_CSR |
+           LIS_ABI_FEATURE_NATIVE_RUIZ_CSR |
+           LIS_ABI_FEATURE_NATIVE_FALLBACK_CSR |
+           LIS_ABI_FEATURE_STRUCTURAL_REUSE;
+#endif
+#endif
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+    if(sizeof(LIS_SCALAR)==sizeof(double))
+        f|=LIS_ABI_FEATURE_MANAGED_REAL64 | LIS_ABI_FEATURE_CERTIFIED_SPECTRAL |
+           LIS_ABI_FEATURE_CERTIFIED_MANY | LIS_ABI_FEATURE_METRIC_EXPORT;
+#endif
+    *features=f;
+    return LIS_ABI_SUCCESS;
+}

@@ -15,6 +15,8 @@
 #include <limits.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #ifdef USE_MPI
 #include <mpi.h>
 #endif
@@ -24,6 +26,7 @@
 
 #include "lislib.h"
 #include "lis_matrix_materialize.h"
+#include "lis_matrix_operator.h"
 #include "lis_solver_capabilities.h"
 
 #undef __FUNC__
@@ -35,7 +38,7 @@ struct LIS_MATRIX_CSR_CACHE_STRUCT
     LIS_MATRIX csr;
     uint64_t structure_stamp;
     uint64_t value_stamp;
-    LIS_INT valid;
+    LIS_INT valid,force_refresh;
     /* Monotonic CSR object revision; refresh of values is not a rebuild. */
     uint64_t epoch;
 };
@@ -684,7 +687,7 @@ lis_matrix_materialize_csr_cached_impl(
         return LIS_SUCCESS;
     }
 
-    if(cache->valid && cache->source==source &&
+    if(cache->valid && !cache->force_refresh && cache->source==source &&
        cache->structure_stamp==structure_stamp &&
        cache->value_stamp==value_stamp)
     {
@@ -717,6 +720,7 @@ lis_matrix_materialize_csr_cached_impl(
             if(err) return err;
 
             cache->value_stamp=value_stamp;
+            cache->force_refresh=LIS_FALSE;
             cache->valid=LIS_TRUE;
             *csr=cache->csr;
             if(action) *action=LIS_MATRIX_MATERIALIZE_VALUES;
@@ -734,6 +738,7 @@ lis_matrix_materialize_csr_cached_impl(
     cache->structure_stamp=structure_stamp;
     cache->value_stamp=value_stamp;
     cache->valid=LIS_TRUE;
+    cache->force_refresh=LIS_FALSE;
     cache->epoch++;
 
     *csr=fresh;
@@ -985,6 +990,10 @@ struct LIS_MATRIX_AUTO_SESSION_STRUCT
     uint64_t precon_structure_stamp,precon_value_stamp;
     uint64_t precon_csr_epoch;
     LIS_INT paired;
+    LIS_VECTOR array_b, array_x; /* owned by the session */
+    size_t array_bytes,array_limit;
+    LIS_INT array_has_report,trial_active;
+    LIS_AUTO_REAL64_REPORT array_report;
 };
 
 #undef __FUNC__
@@ -1245,6 +1254,261 @@ fail:
     session->source=NULL;
     if(reset_err) return reset_err;
     return err;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_auto_session_solve_real64"
+LIS_INT
+lis_matrix_auto_session_solve_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,double *solution,LIS_INT length,
+    LIS_INT *policy,LIS_INT *action)
+{
+    LIS_AUTO_REAL64_REPORT *r;
+    LIS_INT err;
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_INT status,chosen_policy,chosen_action;
+    LIS_SOLVER solver;
+    size_t need;
+    uintmax_t slots;
+#endif
+
+    if(!session || !session->solver)return LIS_ERR_ILL_ARG;
+    r=&session->array_report;
+    memset(r,0,sizeof(*r));
+    r->struct_size=(uint32_t)sizeof(*r);
+    r->version=LIS_AUTO_REAL64_REPORT_VERSION;
+    r->stage=LIS_AUTO_REAL64_STAGE_PREFLIGHT;
+    r->policy=r->action=-2;
+    session->array_has_report=LIS_TRUE;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)source; (void)rhs; (void)solution;
+    (void)length; (void)policy; (void)action;
+    err=LIS_ERR_NOT_IMPLEMENTED;
+#else
+    err=LIS_ERR_ILL_ARG;
+    if(!source || !rhs || !solution ||
+       source->label!=LIS_LABEL_MATRIX || length<=0 ||
+       source->n!=length || source->gn!=length ||
+       source->np<length || source->pad<0)
+        goto done;
+    solver=session->solver;
+    if(sizeof(LIS_SCALAR)!=sizeof(double) || source->nprocs!=1 ||
+       source->is_scaled || solver->setup ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT)
+    {
+        err=LIS_ERR_NOT_IMPLEMENTED;
+        goto done;
+    }
+
+    /* Duplicate() allocates np+pad default-precision slots per vector. */
+    slots=(uintmax_t)source->np+(uintmax_t)source->pad;
+    if(slots>(sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX) ||
+       slots>(SIZE_MAX/2-sizeof(struct LIS_VECTOR_STRUCT))/sizeof(LIS_SCALAR))
+        goto done;
+    need=2*(sizeof(struct LIS_VECTOR_STRUCT)+(size_t)slots*sizeof(LIS_SCALAR));
+    r->stage=LIS_AUTO_REAL64_STAGE_PREPARE;
+    if(!session->array_b || !session->array_x ||
+       session->array_b->n!=length || session->array_x->n!=length ||
+       session->array_b->np!=source->np || session->array_x->np!=source->np ||
+       session->array_b->pad!=source->pad || session->array_x->pad!=source->pad)
+    {
+        if(session->array_limit &&
+           (need>session->array_limit ||
+            session->array_bytes>session->array_limit-need))
+        {
+            err=LIS_OUT_OF_MEMORY;
+            goto done;
+        }
+        err=lis_vector_duplicate(source,&b);
+        if(err) goto done;
+        err=lis_vector_duplicate(source,&x);
+        if(err) goto done;
+        if(session->array_b || session->array_x)
+        {
+            err=lis_matrix_auto_session_reset(session);
+            if(err) goto done;
+        }
+        if(session->array_b) lis_vector_destroy(session->array_b);
+        if(session->array_x) lis_vector_destroy(session->array_x);
+        session->array_b=b;
+        session->array_x=x;
+        session->array_bytes=need;
+        b=x=NULL;
+    }
+
+    err=lis_vector_import_real64(session->array_b,rhs,length,1);
+    if(err) goto done;
+    err=lis_vector_set_all((LIS_SCALAR)0,session->array_x);
+    if(err) goto done;
+    r->stage=LIS_AUTO_REAL64_STAGE_SOLVE;
+    r->solver_called=LIS_TRUE;
+    err=lis_matrix_auto_session_solve(session,source,
+        session->array_b,session->array_x,&chosen_policy,&chosen_action);
+    r->api_return=err;
+    if(err) goto done;
+    r->policy=chosen_policy;r->action=chosen_action;
+    if(!lis_solver_get_report(solver,&r->solver) &&
+       !lis_solver_get_sequence_diagnostics(solver,&r->sequence))
+        r->diagnostics_available=LIS_TRUE;
+    err=lis_solver_get_status(solver,&status);
+    if(err) goto done;
+    if(status!=LIS_SUCCESS){err=status;goto done;}
+    r->stage=LIS_AUTO_REAL64_STAGE_EXPORT;
+    err=lis_vector_export_real64(session->array_x,solution,length,1,
+        LIS_VECTOR_REAL64_REJECT_LOSS);
+    if(err) goto done;
+    if(policy) *policy=chosen_policy;
+    if(action) *action=chosen_action;
+    r->stage=LIS_AUTO_REAL64_STAGE_COMPLETE;
+    r->output_committed=LIS_TRUE;
+done:
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+#endif
+    r->return_code=err;
+    return err;
+}
+
+LIS_INT lis_matrix_auto_session_get_real64_report(
+    LIS_MATRIX_AUTO_SESSION s,LIS_AUTO_REAL64_REPORT *report,size_t size)
+{
+    if(!s || !s->array_has_report || !report || size<LIS_AUTO_REAL64_REPORT_V1_SIZE)
+        return LIS_ERR_ILL_ARG;
+    if(size>sizeof(*report))size=sizeof(*report);
+    memcpy(report,&s->array_report,size);
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_set_array_workspace_limit(
+    LIS_MATRIX_AUTO_SESSION s,size_t bytes)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    if(bytes && bytes<s->array_bytes)return LIS_OUT_OF_MEMORY;
+    s->array_limit=bytes;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_get_array_workspace(
+    LIS_MATRIX_AUTO_SESSION s,size_t *owned_bytes,size_t *limit_bytes)
+{
+    if(!s || (!owned_bytes && !limit_bytes))return LIS_ERR_ILL_ARG;
+    if(owned_bytes)*owned_bytes=s->array_bytes;
+    if(limit_bytes)*limit_bytes=s->array_limit;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_begin_trial(LIS_MATRIX_AUTO_SESSION s)
+{
+    if(!s || s->trial_active)return LIS_ERR_ILL_ARG;
+    s->trial_active=LIS_TRUE;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_commit_trial(LIS_MATRIX_AUTO_SESSION s)
+{
+    if(!s || !s->trial_active)return LIS_ERR_ILL_ARG;
+    s->trial_active=LIS_FALSE;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION s)
+{
+    LIS_INT err;
+    if(!s || !s->trial_active)return LIS_ERR_ILL_ARG;
+    if(s->paired)
+        err=lis_matrix_auto_session_reset(s);
+    else
+    {
+        /* Retire all numerical state before any future cache refresh.
+         * The materializer will verify source identity and generations
+         * again, reusing valid row structure on a value-only change. */
+        err=lis_solver_reset_sequence(s->solver);
+        if(!err)
+        {
+            s->has_selection=LIS_FALSE;
+            s->source=NULL;
+            s->selected_csr_epoch=0;
+            /* A cutback may restore borrowed values in-place. Verify the
+             * complete pattern and refresh numeric CSR once, even when
+             * the generation is unchanged. No sampled checksum. */
+            if(s->cache)s->cache->force_refresh=LIS_TRUE;
+        }
+    }
+    if(!err)s->trial_active=LIS_FALSE;
+    return err;
+}
+
+/* Checked byte extent including leading-dimension padding. */
+static LIS_INT
+lis_matrix_auto_session_array_span(
+    LIS_INT length,LIS_INT nrhs,size_t ld,size_t *bytes)
+{
+    size_t n,k,limit=SIZE_MAX/sizeof(double);
+    if(length<=0 || nrhs<=0 ||
+       (uintmax_t)length>(uintmax_t)limit ||
+       (uintmax_t)(nrhs-1)>(uintmax_t)SIZE_MAX)
+        return LIS_ERR_ILL_ARG;
+    n=(size_t)length;
+    k=(size_t)(nrhs-1);
+    if(ld<n || (k && ld>(limit-n)/k))
+        return LIS_ERR_ILL_ARG;
+    *bytes=(k*ld+n)*sizeof(double);
+    return LIS_SUCCESS;
+}
+
+/* A checked address range; overlap is conservative across padding. */
+static int auto_array_overlap(const void *a,size_t na,const void *b,size_t nb)
+{
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    if(!na || !nb)return 0;
+    if((uintmax_t)na>UINTPTR_MAX-x || (uintmax_t)nb>UINTPTR_MAX-y)return 1;
+    return x<=y ? y-x<na : x-y<nb;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_auto_session_solve_many_real64"
+LIS_INT
+lis_matrix_auto_session_solve_many_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_INT *completed)
+{
+    size_t nb,nx;
+    uintptr_t baddr,xaddr;
+    LIS_INT i,err;
+
+    if(!session || !source || !rhs || !solution || !completed ||
+       lis_matrix_auto_session_array_span(length,nrhs,ldb,&nb) ||
+       lis_matrix_auto_session_array_span(length,nrhs,ldx,&nx))
+        return LIS_ERR_ILL_ARG;
+
+    baddr=(uintptr_t)rhs;
+    xaddr=(uintptr_t)solution;
+    if((uintmax_t)nb>UINTPTR_MAX-baddr ||
+       (uintmax_t)nx>UINTPTR_MAX-xaddr)
+        return LIS_ERR_ILL_ARG;
+    if(rhs==solution)
+    {
+        if(ldb!=ldx) return LIS_ERR_ILL_ARG;
+    }
+    else if(baddr<xaddr ? xaddr-baddr<nb : baddr-xaddr<nx)
+        return LIS_ERR_ILL_ARG;
+
+    if(auto_array_overlap(completed,sizeof(*completed),rhs,nb) ||
+       auto_array_overlap(completed,sizeof(*completed),solution,nx))
+        return LIS_ERR_ILL_ARG;
+    *completed=0;
+    for(i=0;i<nrhs;i++)
+    {
+        err=lis_matrix_auto_session_solve_real64(session,source,
+            rhs+(size_t)i*ldb,solution+(size_t)i*ldx,length,NULL,NULL);
+        if(err) return err;
+        *completed=i+1;
+    }
+    return LIS_SUCCESS;
 }
 
 #undef __FUNC__
@@ -1587,8 +1851,1091 @@ lis_matrix_auto_session_destroy(LIS_MATRIX_AUTO_SESSION session)
     /* Always destroy solver/preconditioner state before cache-owned CSR. */
     if(session->solver)
         lis_solver_destroy(session->solver);
+    if(session->array_b) lis_vector_destroy(session->array_b);
+    if(session->array_x) lis_vector_destroy(session->array_x);
     lis_matrix_csr_cache_destroy(session->cache);
     lis_matrix_csr_cache_destroy(session->precon_cache);
     memset(session,0,sizeof(*session));
     lis_free(session);
+}
+/* Owned affine operator with the existing AUTO representation policy. */
+struct LIS_MATRIX_AFFINE2_SESSION_STRUCT
+{
+    LIS_MATRIX_AUTO_SESSION inner;
+    LIS_MATRIX op;
+    LIS_MATRIX a,b;
+    double alpha,beta;
+};
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_affine2_session_create"
+LIS_INT lis_matrix_affine2_session_create(LIS_MATRIX_AFFINE2_SESSION *out)
+{
+    if(!out) return LIS_ERR_ILL_ARG;
+    *out=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX_AFFINE2_SESSION s;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    s=lis_malloc(sizeof(*s),"affine2 session");
+    if(!s)return LIS_OUT_OF_MEMORY;
+    memset(s,0,sizeof(*s));
+    err=lis_matrix_auto_session_create(&s->inner);
+    if(err){lis_free(s);return err;}
+    *out=s;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_matrix_affine2_session_get_solver(LIS_MATRIX_AFFINE2_SESSION s,
+    LIS_SOLVER *solver)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_solver(s->inner,solver);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_affine2_session_bind"
+LIS_INT lis_matrix_affine2_session_bind(LIS_MATRIX_AFFINE2_SESSION s,
+    double alpha,LIS_MATRIX A,double beta,LIS_MATRIX B)
+{
+    LIS_MATRIX next=NULL;
+    LIS_INT err;
+    LIS_UNSIGNED_INT vg;
+    if(!s || !A || !B || !isfinite(alpha) || !isfinite(beta))
+        return LIS_ERR_ILL_ARG;
+    if(s->op && s->a==A && s->b==B)
+    {
+        if(alpha==s->alpha && beta==s->beta)return LIS_SUCCESS;
+        err=lis_matrix_get_generation(s->op,NULL,&vg);
+        if(err)return err;
+        if(vg==(LIS_UNSIGNED_INT)-1)return LIS_ERR_ILL_ARG;
+        err=lis_matrix_operator_set_coefficients(s->op,
+            (LIS_SCALAR)alpha,(LIS_SCALAR)beta);
+        if(err)return err;
+    }
+    else
+    {
+        err=lis_matrix_create_operator((LIS_SCALAR)alpha,A,
+            (LIS_SCALAR)beta,B,&next);
+        if(err)return err;
+        err=lis_matrix_auto_session_reset(s->inner);
+        if(err){lis_matrix_destroy(next);return err;}
+        if(s->op)lis_matrix_destroy(s->op);
+        s->op=next;
+        s->a=A;s->b=B;
+    }
+    s->alpha=alpha;s->beta=beta;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_affine2_session_solve_real64(LIS_MATRIX_AFFINE2_SESSION s,
+    const double *rhs,double *solution,LIS_INT length,LIS_INT *policy,LIS_INT *action)
+{
+    if(!s || !s->op)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_real64(s->inner,s->op,
+        rhs,solution,length,policy,action);
+}
+
+LIS_INT lis_matrix_affine2_session_reset(LIS_MATRIX_AFFINE2_SESSION s)
+{
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_auto_session_reset(s->inner);
+    if(err)return err;
+    if(s->op)lis_matrix_destroy(s->op);
+    s->op=s->a=s->b=NULL;
+    return LIS_SUCCESS;
+}
+
+void lis_matrix_affine2_session_destroy(LIS_MATRIX_AFFINE2_SESSION s)
+{
+    if(!s)return;
+    lis_matrix_auto_session_destroy(s->inner);
+    if(s->op)lis_matrix_destroy(s->op);
+    lis_free(s);
+}
+
+/* Configuration vectors are independent of sequence state and survive
+ * reset. Do not silently carry incompatible dimensions into a new matrix.
+ * Same-size renumbering still requires explicit application invalidation. */
+static LIS_INT auto_layout_compatible(LIS_SOLVER solver,LIS_INT n)
+{
+    if(!solver)return LIS_FALSE;
+    if((solver->nullspace_dim && solver->nullspace[0]->n!=n) ||
+       (solver->left_nullspace_dim && solver->left_nullspace[0]->n!=n) ||
+       (solver->near_nullspace_dim && solver->near_nullspace[0]->n!=n) ||
+       (solver->amg_coarse_basis_dim && solver->amg_coarse_basis[0]->n!=n) ||
+       (solver->mfamg_contact_partition_n && solver->mfamg_contact_partition_n!=n))
+        return LIS_FALSE;
+    return LIS_TRUE;
+}
+
+/* High-level split-storage session for embedding applications. */
+static int sparse_finite(const double *p,LIS_INT n)
+{
+    LIS_INT i;
+    if(n && !p)return 0;
+    for(i=0;i<n;i++)if(!isfinite(p[i]))return 0;
+    return 1;
+}
+
+struct LIS_SPLIT_AUTO_SESSION_STRUCT
+{
+    LIS_MATRIX_AUTO_SESSION inner;
+    LIS_MATRIX matrix;
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology;
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW view;
+    LIS_INT symmetric,nnz;
+};
+
+LIS_INT lis_split_auto_session_create(LIS_SPLIT_AUTO_SESSION *out)
+{
+    if(!out)return LIS_ERR_ILL_ARG;
+    *out=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SPLIT_AUTO_SESSION s;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    s=lis_malloc(sizeof(*s),"managed split AUTO session");
+    if(!s)return LIS_OUT_OF_MEMORY;
+    memset(s,0,sizeof(*s));
+    err=lis_matrix_auto_session_create(&s->inner);
+    if(err){lis_free(s);return err;}
+    *out=s;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_split_auto_session_get_solver(LIS_SPLIT_AUTO_SESSION s,LIS_SOLVER *solver)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_solver(s->inner,solver);
+}
+
+static void split_auto_drop_matrix(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(s->matrix)lis_matrix_destroy(s->matrix);
+    lis_matrix_split_triangular_shared_view_destroy(s->view);
+    lis_matrix_split_triangular_topology_destroy(s->topology);
+    s->matrix=NULL;s->view=NULL;s->topology=NULL;
+}
+
+/* On success the session takes the caller's topology reference. */
+static LIS_INT split_auto_bind_topology(LIS_SPLIT_AUTO_SESSION s,LIS_INT n,LIS_INT nnz,
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_MATRIX A=NULL;
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW v=NULL;
+    LIS_INT err;
+    if(!auto_layout_compatible(s->inner->solver,n) || !sparse_finite(diag,n) ||
+       !sparse_finite(lower,nnz) || (upper && !sparse_finite(upper,nnz)))
+        return LIS_ERR_ILL_ARG;
+    if(s->matrix && s->matrix->n==n)
+    {
+        err=lis_matrix_split_triangular_shared_view_rebind_real64(
+            s->view,topology,diag,lower,upper);
+        if(err)return err;
+        lis_matrix_split_triangular_topology_destroy(s->topology);
+    }
+    else
+    {
+        err=lis_matrix_create_split_triangular_shared_view_real64(
+            LIS_COMM_WORLD,topology,diag,lower,upper,&A,&v);
+        if(err)return err;
+        err=lis_matrix_auto_session_reset(s->inner);
+        if(err)
+        {
+            lis_matrix_destroy(A);
+            lis_matrix_split_triangular_shared_view_destroy(v);
+            return err;
+        }
+        split_auto_drop_matrix(s);
+        s->matrix=A;s->view=v;
+    }
+    s->topology=topology;
+    s->nnz=nnz;
+    s->symmetric=upper==NULL;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_split_auto_session_bind_i32(LIS_SPLIT_AUTO_SESSION s,
+    int32_t n,int32_t nnz,const int32_t *ptr,const int32_t *index,int32_t origin,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology=NULL;
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_create_split_triangular_topology_i32(n,nnz,ptr,index,origin,&topology);
+    if(err)return err;
+    err=split_auto_bind_topology(s,(LIS_INT)n,(LIS_INT)nnz,topology,diag,lower,upper);
+    if(err)lis_matrix_split_triangular_topology_destroy(topology);
+    return err;
+}
+
+LIS_INT lis_split_auto_session_bind_i64(LIS_SPLIT_AUTO_SESSION s,
+    int64_t n,int64_t nnz,const int64_t *ptr,const int64_t *index,int64_t origin,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology=NULL;
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_create_split_triangular_topology_i64(n,nnz,ptr,index,origin,&topology);
+    if(err)return err;
+    err=split_auto_bind_topology(s,(LIS_INT)n,(LIS_INT)nnz,topology,diag,lower,upper);
+    if(err)lis_matrix_split_triangular_topology_destroy(topology);
+    return err;
+}
+
+LIS_INT lis_split_auto_session_update(LIS_SPLIT_AUTO_SESSION s,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_INT err;
+    LIS_UNSIGNED_INT vg;
+    if(!s || !s->view || !sparse_finite(diag,s->matrix->n) ||
+       !sparse_finite(lower,s->nnz) || (upper && !sparse_finite(upper,s->nnz)))
+        return LIS_ERR_ILL_ARG;
+    if(s->symmetric!=(upper==NULL))
+    {
+        err=lis_matrix_split_triangular_shared_view_rebind_real64(
+            s->view,s->topology,diag,lower,upper);
+        if(!err)s->symmetric=upper==NULL;
+        return err;
+    }
+    err=lis_matrix_get_generation(s->matrix,NULL,&vg);
+    if(err)return err;
+    if(vg==(LIS_UNSIGNED_INT)-1)return LIS_ERR_ILL_ARG;
+    return lis_matrix_split_triangular_shared_view_set_values_real64(
+        s->view,diag,lower,upper);
+}
+
+LIS_INT lis_split_auto_session_solve(LIS_SPLIT_AUTO_SESSION s,
+    const double *rhs,double *solution,LIS_INT length)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_real64(s->inner,s->matrix,rhs,solution,length,NULL,NULL);
+}
+
+LIS_INT lis_split_auto_session_solve_many(LIS_SPLIT_AUTO_SESSION s,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_INT *completed)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_many_real64(s->inner,s->matrix,
+        rhs,ldb,solution,ldx,length,nrhs,completed);
+}
+
+LIS_INT lis_split_auto_session_get_report(LIS_SPLIT_AUTO_SESSION s,
+    LIS_AUTO_REAL64_REPORT *report,size_t size)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_real64_report(s->inner,report,size);
+}
+
+LIS_INT lis_split_auto_session_set_workspace_limit(LIS_SPLIT_AUTO_SESSION s,size_t bytes)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_set_array_workspace_limit(s->inner,bytes);
+}
+
+LIS_INT lis_split_auto_session_begin_trial(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_begin_trial(s->inner);
+}
+
+LIS_INT lis_split_auto_session_commit_trial(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_commit_trial(s->inner);
+}
+
+LIS_INT lis_split_auto_session_rollback_trial(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_rollback_trial(s->inner);
+}
+
+LIS_INT lis_split_auto_session_reset(LIS_SPLIT_AUTO_SESSION s)
+{
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_auto_session_reset(s->inner);
+    if(err)return err;
+    split_auto_drop_matrix(s);
+    return LIS_SUCCESS;
+}
+
+void lis_split_auto_session_destroy(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return;
+    lis_matrix_auto_session_destroy(s->inner);
+    split_auto_drop_matrix(s);
+    lis_free(s);
+}
+
+/* General row topology for borrowed real64 sparse input. */
+struct LIS_SPARSE_REAL64_VIEW_STRUCT
+{
+    LIS_MATRIX matrix;
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW split;
+    LIS_INT n,nnz;
+    LIS_INT *ptr,*col,*source;
+    const double *values;
+    uint32_t format;
+};
+typedef struct { LIS_INT row,col,source; } lis_sparse_entry;
+
+static int64_t sparse_index(const void *p,size_t i,uint32_t width)
+{
+    if(width==4)
+    {
+        int32_t x;
+        memcpy(&x,(const unsigned char *)p+i*4,4);
+        return x;
+    }
+    else
+    {
+        int64_t x;
+        memcpy(&x,(const unsigned char *)p+i*8,8);
+        return x;
+    }
+}
+
+static int sparse_entry_compare(const void *a,const void *b)
+{
+    const lis_sparse_entry *x=a,*y=b;
+    if(x->row!=y->row)return x->row<y->row?-1:1;
+    if(x->col!=y->col)return x->col<y->col?-1:1;
+    return 0;
+}
+
+static LIS_INT sparse_real64_row(void *data,LIS_INT row,LIS_INT *nnz,
+    LIS_INT *cols,LIS_SCALAR *vals)
+{
+    LIS_SPARSE_REAL64_VIEW v=data;
+    LIS_INT start,count,k;
+    if(!v || !nnz || row<0 || row>=v->n)return LIS_ERR_ILL_ARG;
+    start=v->ptr[row];count=v->ptr[row+1]-start;
+    if(!cols && !vals){*nnz=count;return LIS_SUCCESS;}
+    if(!cols || !vals || *nnz<count){*nnz=count;return LIS_ERR_ILL_ARG;}
+    for(k=0;k<count;k++)
+    {
+        cols[k]=v->col[start+k];
+        vals[k]=(LIS_SCALAR)v->values[v->source?v->source[start+k]:start+k];
+    }
+    *nnz=count;
+    return LIS_SUCCESS;
+}
+
+static LIS_INT sparse_real64_matvec(void *data,const LIS_SCALAR *x,LIS_SCALAR *y)
+{
+    LIS_SPARSE_REAL64_VIEW v=data;
+    LIS_INT i,k;
+    if(!v || !x || !y || x==y)return LIS_ERR_ILL_ARG;
+#ifdef _OPENMP
+#pragma omp parallel for private(k) schedule(static)
+#endif
+    for(i=0;i<v->n;i++)
+    {
+        LIS_SCALAR sum=0;
+        if(v->source)
+        {
+            for(k=v->ptr[i];k<v->ptr[i+1];k++)
+                sum+=(LIS_SCALAR)v->values[v->source[k]]*x[v->col[k]];
+        }
+        else
+        {
+            for(k=v->ptr[i];k<v->ptr[i+1];k++)
+                sum+=(LIS_SCALAR)v->values[k]*x[v->col[k]];
+        }
+        y[i]=sum;
+    }
+    return LIS_SUCCESS;
+}
+
+static LIS_INT sparse_real64_matvech(void *data,const LIS_SCALAR *x,LIS_SCALAR *y)
+{
+    LIS_SPARSE_REAL64_VIEW v=data;
+    LIS_INT i,k;
+    if(!v || !x || !y || x==y)return LIS_ERR_ILL_ARG;
+    /* Serial scatter: no per-thread n-vector allocation. */
+    for(i=0;i<v->n;i++)y[i]=0;
+    for(i=0;i<v->n;i++)
+        for(k=v->ptr[i];k<v->ptr[i+1];k++)
+            y[v->col[k]]+=(LIS_SCALAR)v->values[v->source?v->source[k]:k]*x[i];
+    return LIS_SUCCESS;
+}
+
+static LIS_INT sparse_real64_diagonal(void *data,LIS_SCALAR *diag)
+{
+    LIS_SPARSE_REAL64_VIEW v=data;
+    LIS_INT i,k;
+    if(!v || !diag)return LIS_ERR_ILL_ARG;
+    for(i=0;i<v->n;i++)
+    {
+        diag[i]=0;
+        for(k=v->ptr[i];k<v->ptr[i+1];k++)
+            if(v->col[k]==i)
+            {
+                diag[i]=(LIS_SCALAR)v->values[v->source?v->source[k]:k];
+                break;
+            }
+    }
+    return LIS_SUCCESS;
+}
+
+
+void lis_sparse_real64_view_destroy(LIS_SPARSE_REAL64_VIEW v)
+{
+    if(!v)return;
+    if(v->matrix)lis_matrix_destroy(v->matrix);
+    if(v->split)lis_matrix_split_triangular_shared_view_destroy(v->split);
+    lis_free(v->ptr);lis_free(v->col);lis_free(v->source);
+    lis_free(v);
+}
+
+LIS_INT lis_sparse_real64_view_create(const LIS_SPARSE_REAL64_DESC *d,
+    LIS_SPARSE_REAL64_VIEW *out,LIS_MATRIX *matrix)
+{
+    if(!out || !matrix)return LIS_ERR_ILL_ARG;
+    *out=NULL;*matrix=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)d;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SPARSE_REAL64_VIEW v=NULL;
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology=NULL;
+    lis_sparse_entry *e=NULL;
+    LIS_INT i,k,start,end,n,nnz,err=LIS_ERR_ILL_ARG;
+    int identity=1;
+    int64_t a,b,lo,hi,base;
+    uintmax_t maxint=sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    if(!d || d->struct_size<LIS_SPARSE_REAL64_DESC_V1_SIZE ||
+       d->version!=LIS_SPARSE_REAL64_DESC_VERSION || d->reserved ||
+       d->format<LIS_SPARSE_REAL64_CSR || d->format>LIS_SPARSE_REAL64_SPLIT ||
+       (d->index_bytes!=4 && d->index_bytes!=8) || d->origin>1 ||
+       d->n<=0 || d->nnz<0 || (uintmax_t)d->n>=maxint ||
+       (uintmax_t)d->nnz>=maxint ||
+       (uintmax_t)d->n+1>SIZE_MAX/sizeof(LIS_INT) ||
+       (uintmax_t)d->n+1>SIZE_MAX/d->index_bytes ||
+       (uintmax_t)d->nnz>SIZE_MAX/d->index_bytes ||
+       (uintmax_t)d->nnz>SIZE_MAX/sizeof(*e) ||
+       (uintmax_t)d->nnz>SIZE_MAX/sizeof(double) ||
+       (uintmax_t)d->nnz>SIZE_MAX/sizeof(LIS_INT) ||
+       (uintmax_t)d->n>SIZE_MAX/sizeof(double) ||
+       (d->nnz && (!d->index || !d->ptr)) ||
+       (d->format!=LIS_SPARSE_REAL64_COO && !d->ptr))
+        return LIS_ERR_ILL_ARG;
+    n=(LIS_INT)d->n;nnz=(LIS_INT)d->nnz;base=d->origin;
+    if(!sparse_finite(d->values,nnz))return LIS_ERR_ILL_ARG;
+    if(d->format==LIS_SPARSE_REAL64_SPLIT)
+    {
+        if(!sparse_finite(d->diagonal,n) ||
+           (d->upper && !sparse_finite(d->upper,nnz)))
+            return LIS_ERR_ILL_ARG;
+        if(d->index_bytes==4 && (d->n>INT32_MAX || d->nnz>INT32_MAX))
+            return LIS_ERR_ILL_ARG;
+    }
+    else if(d->diagonal || d->upper)return LIS_ERR_ILL_ARG;
+    v=lis_calloc(sizeof(*v),"generic sparse view");
+    if(!v)return LIS_OUT_OF_MEMORY;
+    v->n=n;v->nnz=nnz;v->values=d->values;v->format=d->format;
+    if(d->format==LIS_SPARSE_REAL64_SPLIT)
+    {
+        if(d->index_bytes==4)
+            err=lis_matrix_create_split_triangular_topology_i32(
+                (int32_t)n,(int32_t)nnz,d->ptr,d->index,(int32_t)base,&topology);
+        else
+            err=lis_matrix_create_split_triangular_topology_i64(
+                d->n,d->nnz,d->ptr,d->index,base,&topology);
+        if(err)goto done;
+        err=lis_matrix_create_split_triangular_shared_view_real64(
+            LIS_COMM_WORLD,topology,d->diagonal,d->values,d->upper,&v->matrix,&v->split);
+        if(err)goto done;
+    }
+    else
+    {
+        if(nnz)
+        {
+            e=lis_malloc((size_t)nnz*sizeof(*e),"generic sparse topology sort");
+            if(!e){err=LIS_OUT_OF_MEMORY;goto done;}
+        }
+        if(d->format==LIS_SPARSE_REAL64_COO)
+        {
+            for(k=0;k<nnz;k++)
+            {
+                a=sparse_index(d->ptr,k,d->index_bytes);
+                b=sparse_index(d->index,k,d->index_bytes);
+                if(a<base || b<base || a-base>=n || b-base>=n)goto invalid;
+                e[k].row=(LIS_INT)(a-base);e[k].col=(LIS_INT)(b-base);e[k].source=k;
+            }
+        }
+        else
+        {
+            lo=sparse_index(d->ptr,0,d->index_bytes);
+            if(lo!=base || sparse_index(d->ptr,n,d->index_bytes)!=d->nnz+base)
+                goto invalid;
+            for(i=0;i<n;i++)
+            {
+                hi=sparse_index(d->ptr,(size_t)i+1,d->index_bytes);
+                if(hi<lo || hi-base>nnz)goto invalid;
+                start=(LIS_INT)(lo-base);end=(LIS_INT)(hi-base);
+                for(k=start;k<end;k++)
+                {
+                    b=sparse_index(d->index,k,d->index_bytes);
+                    if(b<base || b-base>=n)goto invalid;
+                    e[k].row=d->format==LIS_SPARSE_REAL64_CSR?i:(LIS_INT)(b-base);
+                    e[k].col=d->format==LIS_SPARSE_REAL64_CSR?(LIS_INT)(b-base):i;
+                    e[k].source=k;
+                }
+                lo=hi;
+            }
+        }
+        if(nnz>1)qsort(e,(size_t)nnz,sizeof(*e),sparse_entry_compare);
+        for(k=1;k<nnz;k++)
+            if(e[k].row==e[k-1].row && e[k].col==e[k-1].col)goto invalid;
+        v->ptr=lis_calloc(((size_t)n+1)*sizeof(*v->ptr),"generic sparse row pointer");
+        if(!v->ptr){err=LIS_OUT_OF_MEMORY;goto done;}
+        if(nnz)
+        {
+            v->col=lis_malloc((size_t)nnz*sizeof(*v->col),"generic sparse column");
+            v->source=lis_malloc((size_t)nnz*sizeof(*v->source),"generic sparse mapping");
+            if(!v->col || !v->source){err=LIS_OUT_OF_MEMORY;goto done;}
+        }
+        for(k=0;k<nnz;k++)
+        {
+            v->ptr[e[k].row+1]++;
+            v->col[k]=e[k].col;
+            v->source[k]=e[k].source;
+            if(e[k].source!=k)identity=0;
+        }
+        if(identity)
+        {
+            lis_free(v->source);
+            v->source=NULL;
+        }
+        for(i=0;i<n;i++)v->ptr[i+1]+=v->ptr[i];
+        err=lis_matrix_create(LIS_COMM_WORLD,&v->matrix);if(err)goto done;
+        err=lis_matrix_set_size(v->matrix,0,n);if(err)goto done;
+        err=lis_matrix_set_user(v->matrix,v,sparse_real64_matvec,sparse_real64_matvech);if(err)goto done;
+        err=lis_matrix_set_user_row(v->matrix,sparse_real64_row);if(err)goto done;
+        err=lis_matrix_set_user_row_thread_safe(v->matrix,LIS_TRUE);if(err)goto done;
+        err=lis_matrix_set_user_diagonal(v->matrix,sparse_real64_diagonal);if(err)goto done;
+    }
+    *out=v;*matrix=v->matrix;v=NULL;err=LIS_SUCCESS;
+    goto done;
+invalid:
+    err=LIS_ERR_ILL_ARG;
+done:
+    lis_free(e);
+    lis_matrix_split_triangular_topology_destroy(topology);
+    lis_sparse_real64_view_destroy(v);
+    return err;
+#endif
+}
+
+LIS_INT lis_sparse_real64_view_update(LIS_SPARSE_REAL64_VIEW v,
+    const double *values,const double *diagonal,const double *upper)
+{
+    LIS_UNSIGNED_INT vg;
+    LIS_INT err;
+    if(!v || !sparse_finite(values,v->nnz))return LIS_ERR_ILL_ARG;
+    err=lis_matrix_get_generation(v->matrix,NULL,&vg);if(err)return err;
+    if(vg==(LIS_UNSIGNED_INT)-1)return LIS_ERR_ILL_ARG;
+    if(v->split)
+    {
+        if(!sparse_finite(diagonal,v->n) ||
+           (upper && !sparse_finite(upper,v->nnz)))return LIS_ERR_ILL_ARG;
+        return lis_matrix_split_triangular_shared_view_set_values_real64(
+            v->split,diagonal,values,upper);
+    }
+    if(diagonal || upper)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_mark_values_changed(v->matrix);if(err)return err;
+    v->values=values;
+    return LIS_SUCCESS;
+}
+/* Typed conservative profile selection, without guessing matrix properties. */
+LIS_INT lis_matrix_auto_session_configure_class(LIS_MATRIX_AUTO_SESSION s,
+    LIS_INT matrix_class,LIS_REAL tolerance,LIS_INT maxiter,LIS_INT restart)
+{
+    char options[256];
+    const char *method,*pc;
+    int n;
+    if(!s || !s->solver || maxiter<=0 || restart<=0 ||
+       !isfinite((double)tolerance) || tolerance<=0)
+        return LIS_ERR_ILL_ARG;
+    switch(matrix_class)
+    {
+    case LIS_AUTO_CLASS_GENERAL: method="fgmres";pc="none";break;
+    case LIS_AUTO_CLASS_SPD: method="cg";pc="jacobi";break;
+    case LIS_AUTO_CLASS_SYMMETRIC_INDEFINITE: method="minres";pc="none";break;
+    default:return LIS_ERR_ILL_ARG;
+    }
+    n=snprintf(options,sizeof(options),
+        "-i %s -p %s -scale none -tol %.17g -maxiter %lld -restart %lld",
+        method,pc,(double)tolerance,(long long)maxiter,(long long)restart);
+    if(n<0 || (size_t)n>=sizeof(options))return LIS_ERR_ILL_ARG;
+    return lis_solver_set_option_replace_if_changed(options,s->solver,NULL);
+}
+
+LIS_INT lis_split_auto_session_configure_class(LIS_SPLIT_AUTO_SESSION s,
+    LIS_INT matrix_class,LIS_REAL tolerance,LIS_INT maxiter,LIS_INT restart)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_configure_class(s->inner,matrix_class,
+        tolerance,maxiter,restart);
+}
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+#include "lis_embedding_norm_private.h"
+
+static LIS_INT auto_certify_physical(LIS_MATRIX A,const double *rhs,
+    LIS_VECTOR trial,LIS_VECTOR ax,LIS_REAL tol,LIS_REAL *relative)
+{
+    LIS_INT i,err;
+    embedding_norm rnorm={0,0},bnorm={0,0};
+    long double rn,bn,q;
+    *relative=(LIS_REAL)HUGE_VAL;
+    err=lis_matvec(A,trial,ax);if(err)return err;
+    for(i=0;i<A->n;i++)
+    {
+        if(!isfinite((double)trial->value[i]) ||
+           !isfinite((double)ax->value[i]) || !isfinite(rhs[i]))
+            return LIS_BREAKDOWN;
+        embedding_norm_add(&rnorm,(long double)rhs[i]-(long double)ax->value[i]);
+        embedding_norm_add(&bnorm,(long double)rhs[i]);
+    }
+    rn=embedding_norm_value(&rnorm);
+    bn=embedding_norm_value(&bnorm);
+    if(!isfinite(rn) || !isfinite(bn))return LIS_BREAKDOWN;
+    q=bn>0?rn/bn:rn;
+    if(!isfinite(q) || !isfinite((double)q))return LIS_BREAKDOWN;
+    *relative=(LIS_REAL)q;
+    return q<=tol?LIS_SUCCESS:LIS_MAXITER;
+}
+#endif
+
+LIS_INT lis_matrix_auto_session_solve_certified_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,double *solution,LIS_INT length,
+    LIS_REAL physical_tol,LIS_INT count,const LIS_FALLBACK_STAGE *stages,
+    LIS_INT fallback_budget,LIS_AUTO_CERTIFIED_REPORT *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)session;(void)source;(void)rhs;(void)solution;(void)length;
+    (void)physical_tol;(void)count;(void)stages;(void)fallback_budget;(void)report;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_AUTO_CERTIFIED_REPORT r;
+    LIS_VECTOR trial=NULL,ax=NULL;
+    LIS_MATRIX csr=NULL;
+    LIS_MATRIX_CSR_CACHE cache=NULL;
+    LIS_SOLVER solver;
+    LIS_INT err=LIS_ERR_ILL_ARG,i;
+    int entered_primary=0;
+    if(!report)return LIS_ERR_ILL_ARG;
+    memset(&r,0,sizeof(r));
+    r.struct_size=(uint32_t)sizeof(r);r.version=LIS_AUTO_CERTIFIED_REPORT_VERSION;
+    r.primary_status=r.primary_certificate=r.fallback_status=LIS_ERR_ILL_ARG;
+    r.fallback.accepted_stage=-1;
+    r.physical_residual=(LIS_REAL)HUGE_VAL;
+    if(!session || !(solver=session->solver) || !source || !rhs || !solution ||
+       source->label!=LIS_LABEL_MATRIX || length<=0 || source->n!=length ||
+       source->gn!=length || source->nprocs!=1 || source->is_scaled ||
+       source->np<length || source->pad<0 ||
+       (uintmax_t)source->np+(uintmax_t)source->pad >
+           (uintmax_t)(sizeof(LIS_INT)==4?INT_MAX:LLONG_MAX) ||
+       (uintmax_t)source->np+(uintmax_t)source->pad>SIZE_MAX/sizeof(LIS_SCALAR) ||
+       !isfinite((double)physical_tol) || physical_tol<=0 ||
+       count<0 || count>LIS_FALLBACK_MAX_STAGES ||
+       (count>0 && (!stages || fallback_budget<=0)) ||
+       (count==0 && fallback_budget!=0))
+        goto done;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+    {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+    for(i=0;i<length;i++)if(!isfinite(rhs[i]))goto done;
+    if(count)
+    {
+        if(sizeof(LIS_INT)!=4 || !lis_matrix_policy_has_row_access(source,0) ||
+           solver->nullspace_dim || solver->left_nullspace_dim ||
+           solver->near_nullspace_dim || solver->monitor || solver->convergence)
+        {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+        for(i=0;i<count;i++)if(stages[i].maxiter<=0)goto done;
+    }
+    err=lis_vector_duplicate(source,&trial);if(err)goto done;
+    err=lis_vector_duplicate(source,&ax);if(err)goto done;
+    entered_primary=1;
+    err=lis_matrix_auto_session_solve_real64(session,source,rhs,
+        (double *)trial->value,length,NULL,NULL);
+    r.primary_status=err;
+    if(!err)
+    {
+        err=auto_certify_physical(source,rhs,trial,ax,physical_tol,&r.physical_residual);
+        r.primary_certificate=err;
+        if(!err){r.accepted_path=LIS_AUTO_CERTIFIED_PRIMARY;goto publish;}
+    }
+    if(err!=LIS_MAXITER && err!=LIS_BREAKDOWN)goto done;
+    /* Retire unsuccessful primary state even if the caller disabled fallback. */
+    {
+        LIS_INT reset=lis_matrix_auto_session_reset(session);
+        if(reset){err=reset;goto done;}
+    }
+    if(!count)goto done;
+    err=lis_matrix_materialize_csr_cached(source,&cache,&csr,NULL);
+    if(err)goto done;
+    r.fallback_called=LIS_TRUE;
+    err=lis_solve_fallback_real64(csr,rhs,(double *)trial->value,length,
+        count,stages,fallback_budget,physical_tol,&r.fallback);
+    r.fallback_status=err;
+    if(err)goto done;
+    err=auto_certify_physical(source,rhs,trial,ax,physical_tol,&r.physical_residual);
+    if(err)goto done;
+    r.accepted_path=LIS_AUTO_CERTIFIED_FALLBACK;
+publish:
+    err=lis_vector_export_real64(trial,solution,length,1,LIS_VECTOR_REAL64_REJECT_LOSS);
+    if(err)r.accepted_path=LIS_AUTO_CERTIFIED_NONE;
+done:
+    /* If the independent check itself fails with an API error, retire
+     * the now-untrusted sequence as well. Preserve the actual error. */
+    if(err && entered_primary && session && session->has_selection)
+        (void)lis_matrix_auto_session_reset(session);
+    if(ax)lis_vector_destroy(ax);
+    if(trial)lis_vector_destroy(trial);
+    lis_matrix_csr_cache_destroy(cache);
+    r.return_code=err;*report=r;
+    return err;
+#endif
+}
+
+LIS_INT lis_split_auto_session_solve_certified(
+    LIS_SPLIT_AUTO_SESSION s,const double *rhs,double *solution,
+    LIS_INT length,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *report)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_certified_real64(s->inner,s->matrix,
+        rhs,solution,length,physical_tol,count,stages,fallback_budget,report);
+}
+
+/* Managed generic format embedding session. */
+struct LIS_SPARSE_AUTO_SESSION_STRUCT
+{
+    LIS_MATRIX_AUTO_SESSION inner;
+    LIS_SPARSE_REAL64_VIEW view;
+    LIS_MATRIX matrix;
+};
+
+LIS_INT lis_sparse_auto_session_create(LIS_SPARSE_AUTO_SESSION *out)
+{
+    if(!out)return LIS_ERR_ILL_ARG;
+    *out=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SPARSE_AUTO_SESSION s;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    s=lis_calloc(sizeof(*s),"managed sparse AUTO session");
+    if(!s)return LIS_OUT_OF_MEMORY;
+    err=lis_matrix_auto_session_create(&s->inner);
+    if(err){lis_free(s);return err;}
+    *out=s;return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_sparse_auto_session_bind(LIS_SPARSE_AUTO_SESSION s,
+    const LIS_SPARSE_REAL64_DESC *desc)
+{
+    LIS_SPARSE_REAL64_VIEW view=NULL;
+    LIS_MATRIX matrix=NULL;
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_sparse_real64_view_create(desc,&view,&matrix);if(err)return err;
+    if(!auto_layout_compatible(s->inner->solver,matrix->n))
+    {lis_sparse_real64_view_destroy(view);return LIS_ERR_ILL_ARG;}
+    err=lis_matrix_auto_session_reset(s->inner);
+    if(err){lis_sparse_real64_view_destroy(view);return err;}
+    lis_sparse_real64_view_destroy(s->view);
+    s->view=view;s->matrix=matrix;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_sparse_auto_session_update(LIS_SPARSE_AUTO_SESSION s,
+    const double *values,const double *diagonal,const double *upper)
+{
+    if(!s || !s->view)return LIS_ERR_ILL_ARG;
+    return lis_sparse_real64_view_update(s->view,values,diagonal,upper);
+}
+
+LIS_INT lis_sparse_auto_session_get_matrix(LIS_SPARSE_AUTO_SESSION s,LIS_MATRIX *matrix)
+{
+    if(!s || !s->matrix || !matrix)return LIS_ERR_ILL_ARG;
+    *matrix=s->matrix;return LIS_SUCCESS;
+}
+
+LIS_INT lis_split_auto_session_get_matrix(LIS_SPLIT_AUTO_SESSION s,LIS_MATRIX *matrix)
+{
+    if(!s || !s->matrix || !matrix)return LIS_ERR_ILL_ARG;
+    *matrix=s->matrix;return LIS_SUCCESS;
+}
+
+LIS_INT lis_sparse_auto_session_get_solver(LIS_SPARSE_AUTO_SESSION s,LIS_SOLVER *solver)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_solver(s->inner,solver);
+}
+
+LIS_INT lis_sparse_auto_session_configure_class(LIS_SPARSE_AUTO_SESSION s,
+    LIS_INT matrix_class,LIS_REAL tolerance,LIS_INT maxiter,LIS_INT restart)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_configure_class(s->inner,matrix_class,tolerance,maxiter,restart);
+}
+
+LIS_INT lis_sparse_auto_session_solve(LIS_SPARSE_AUTO_SESSION s,
+    const double *rhs,double *solution,LIS_INT length)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_real64(s->inner,s->matrix,rhs,solution,length,NULL,NULL);
+}
+
+LIS_INT lis_sparse_auto_session_solve_many(LIS_SPARSE_AUTO_SESSION s,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_INT *completed)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_many_real64(s->inner,s->matrix,
+        rhs,ldb,solution,ldx,length,nrhs,completed);
+}
+
+LIS_INT lis_sparse_auto_session_solve_certified(LIS_SPARSE_AUTO_SESSION s,
+    const double *rhs,double *solution,LIS_INT length,LIS_REAL physical_tol,
+    LIS_INT count,const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *report)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_certified_real64(s->inner,s->matrix,
+        rhs,solution,length,physical_tol,count,stages,fallback_budget,report);
+}
+
+LIS_INT lis_sparse_auto_session_get_report(LIS_SPARSE_AUTO_SESSION s,
+    LIS_AUTO_REAL64_REPORT *report,size_t size)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_real64_report(s->inner,report,size);
+}
+
+LIS_INT lis_sparse_auto_session_set_workspace_limit(LIS_SPARSE_AUTO_SESSION s,size_t bytes)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_set_array_workspace_limit(s->inner,bytes);
+}
+
+LIS_INT lis_sparse_auto_session_begin_trial(LIS_SPARSE_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_begin_trial(s->inner);
+}
+
+LIS_INT lis_sparse_auto_session_commit_trial(LIS_SPARSE_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_commit_trial(s->inner);
+}
+
+LIS_INT lis_sparse_auto_session_rollback_trial(LIS_SPARSE_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_rollback_trial(s->inner);
+}
+
+LIS_INT lis_sparse_auto_session_reset(LIS_SPARSE_AUTO_SESSION s)
+{
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_auto_session_reset(s->inner);if(err)return err;
+    lis_sparse_real64_view_destroy(s->view);
+    s->view=NULL;s->matrix=NULL;
+    return LIS_SUCCESS;
+}
+
+void lis_sparse_auto_session_destroy(LIS_SPARSE_AUTO_SESSION s)
+{
+    if(!s)return;
+    lis_matrix_auto_session_destroy(s->inner);
+    lis_sparse_real64_view_destroy(s->view);
+    lis_free(s);
+}
+
+static LIS_INT auto_prepare_geometry(LIS_MATRIX A,LIS_SOLVER solver,
+    const LIS_FEA_GEOMETRY_DESC *g,LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    int64_t *map=NULL;
+    LIS_INT i,err;
+    if(!A || !solver || !g || g->struct_size<LIS_FEA_GEOMETRY_DESC_V1_SIZE ||
+       g->version!=LIS_FEA_GEOMETRY_DESC_VERSION || g->reserved ||
+       g->equation_count!=A->n || !g->equation_node ||
+       (g->index_bytes!=4 && g->index_bytes!=8) ||
+       (uintmax_t)A->n>SIZE_MAX/sizeof(*map))
+        return LIS_ERR_ILL_ARG;
+    map=lis_malloc((size_t)A->n*sizeof(*map),"FEA geometry equation map");
+    if(!map)return LIS_OUT_OF_MEMORY;
+    for(i=0;i<A->n;i++)map[i]=sparse_index(g->equation_node,i,g->index_bytes);
+    err=lis_solver_prepare_amg_rigid_body_basis(A,solver,g->node_count,g->xyz,
+        map,g->dof_class,g->reference_xyz,g->relative_tolerance,diagnostics);
+    lis_free(map);return err;
+}
+
+LIS_INT lis_sparse_auto_session_prepare_geometry(LIS_SPARSE_AUTO_SESSION s,
+    const LIS_FEA_GEOMETRY_DESC *g,LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return auto_prepare_geometry(s->matrix,s->inner->solver,g,diagnostics);
+}
+
+LIS_INT lis_split_auto_session_prepare_geometry(LIS_SPLIT_AUTO_SESSION s,
+    const LIS_FEA_GEOMETRY_DESC *g,LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return auto_prepare_geometry(s->matrix,s->inner->solver,g,diagnostics);
+}
+
+static LIS_INT auto_set_partition(LIS_MATRIX A,LIS_SOLVER solver,
+    int64_t count,uint32_t width,const void *labels)
+{
+    LIS_INT *p=NULL,i,err,equal;
+    int64_t x;
+    if(!solver || count<0 || (count==0 && labels) ||
+       (count>0 && (!A || count!=A->n || !labels ||
+        (width!=4 && width!=8) || (uintmax_t)count>SIZE_MAX/sizeof(*p) ||
+        (uintmax_t)count>SIZE_MAX/width)))
+        return LIS_ERR_ILL_ARG;
+    if(count)
+    {
+        p=lis_malloc((size_t)count*sizeof(*p),"FEA contact partition");
+        if(!p)return LIS_OUT_OF_MEMORY;
+        for(i=0;i<(LIS_INT)count;i++)
+        {
+            x=sparse_index(labels,i,width);
+            if(sizeof(LIS_INT)==4 && (x<INT_MIN || x>INT_MAX))
+            {lis_free(p);return LIS_ERR_ILL_ARG;}
+            p[i]=(LIS_INT)x;
+        }
+    }
+    err=lis_solver_compare_mfamg_contact_partition(solver,(LIS_INT)count,p,&equal);
+    if(!err && !equal)err=lis_solver_set_mfamg_contact_partition(solver,(LIS_INT)count,p);
+    lis_free(p);return err;
+}
+
+LIS_INT lis_sparse_auto_session_set_partition(LIS_SPARSE_AUTO_SESSION s,
+    int64_t count,uint32_t width,const void *labels)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return auto_set_partition(s->matrix,s->inner->solver,count,width,labels);
+}
+
+LIS_INT lis_split_auto_session_set_partition(LIS_SPLIT_AUTO_SESSION s,
+    int64_t count,uint32_t width,const void *labels)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return auto_set_partition(s->matrix,s->inner->solver,count,width,labels);
+}
+
+static LIS_INT auto_clear_layout(LIS_MATRIX_AUTO_SESSION s)
+{
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_auto_session_reset(s);if(err)return err;
+    if((err=lis_solver_clear_nullspace(s->solver)) ||
+       (err=lis_solver_clear_left_nullspace(s->solver)) ||
+       (err=lis_solver_clear_near_nullspace(s->solver)) ||
+       (err=lis_solver_clear_amg_coarse_basis(s->solver)))return err;
+    return lis_solver_set_mfamg_contact_partition(s->solver,0,NULL);
+}
+
+LIS_INT lis_sparse_auto_session_clear_layout(LIS_SPARSE_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return auto_clear_layout(s->inner);
+}
+
+LIS_INT lis_split_auto_session_clear_layout(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return auto_clear_layout(s->inner);
+}
+
+LIS_INT lis_matrix_auto_session_solve_many_certified_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed)
+{
+    size_t nb,nx,nr=0;
+    LIS_INT i,err;
+    LIS_AUTO_CERTIFIED_REPORT tmp;
+    if(!session || !source || !rhs || !solution || !completed ||
+       lis_matrix_auto_session_array_span(length,nrhs,ldb,&nb) ||
+       lis_matrix_auto_session_array_span(length,nrhs,ldx,&nx) ||
+       (reports && (uintmax_t)nrhs>SIZE_MAX/sizeof(*reports)))
+        return LIS_ERR_ILL_ARG;
+    if((uintmax_t)nb>UINTPTR_MAX-(uintptr_t)rhs ||
+       (uintmax_t)nx>UINTPTR_MAX-(uintptr_t)solution ||
+       (rhs==solution ? ldb!=ldx : auto_array_overlap(rhs,nb,solution,nx)) ||
+       auto_array_overlap(completed,sizeof(*completed),rhs,nb) ||
+       auto_array_overlap(completed,sizeof(*completed),solution,nx))
+        return LIS_ERR_ILL_ARG;
+    if(reports)
+    {
+        nr=(size_t)nrhs*sizeof(*reports);
+        if(auto_array_overlap(reports,nr,rhs,nb) ||
+           auto_array_overlap(reports,nr,solution,nx) ||
+           auto_array_overlap(reports,nr,completed,sizeof(*completed)))
+            return LIS_ERR_ILL_ARG;
+    }
+    *completed=0;
+    for(i=0;i<nrhs;i++)
+    {
+        err=lis_matrix_auto_session_solve_certified_real64(session,source,
+            rhs+(size_t)i*ldb,solution+(size_t)i*ldx,length,physical_tol,
+            count,stages,fallback_budget,reports?&reports[i]:&tmp);
+        if(err)return err;
+        *completed=i+1;
+    }
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_split_auto_session_solve_many_certified(
+    LIS_SPLIT_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed)
+{
+    if(!session || !session->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_many_certified_real64(session->inner,
+        session->matrix,rhs,ldb,solution,ldx,length,nrhs,physical_tol,count,
+        stages,fallback_budget,reports,completed);
+}
+
+LIS_INT lis_sparse_auto_session_solve_many_certified(
+    LIS_SPARSE_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed)
+{
+    if(!session || !session->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_many_certified_real64(session->inner,
+        session->matrix,rhs,ldb,solution,ldx,length,nrhs,physical_tol,count,
+        stages,fallback_budget,reports,completed);
 }

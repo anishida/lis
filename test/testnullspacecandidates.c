@@ -76,6 +76,47 @@ done:
     return failed;
 }
 
+static int check_rigid_body_metadata(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_AMG_BASIS_DIAGNOSTICS d;
+    const double xyz[9]={0,0,0,1,0,0,0,1,0};
+    const double center[3]={0.25,0.25,0};
+    int64_t nodes[9]={0,0,0,1,1,1,2,2,2};
+    int32_t axes[9]={0,1,2,0,1,2,0,1,2};
+    LIS_INT i,dim;
+    int failed=1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,9))goto done;
+    if(A->nprocs!=1){failed=0;goto done;}
+    for(i=0;i<9;i++)
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(LIS_SCALAR)1,A))goto done;
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_solver_create(&solver))goto done;
+    if(lis_solver_prepare_amg_rigid_body_basis(A,solver,3,xyz,nodes,axes,
+         center,(LIS_REAL)1e-12,&d) || d.input_count!=6 || d.accepted_count!=6 ||
+       lis_solver_get_amg_coarse_basis_dim(solver,&dim) || dim!=6)goto done;
+    nodes[8]=3;
+    if(lis_solver_prepare_amg_rigid_body_basis(A,solver,3,xyz,nodes,axes,
+         NULL,(LIS_REAL)1e-12,&d)!=LIS_ERR_ILL_ARG ||
+       lis_solver_get_amg_coarse_basis_dim(solver,&dim) || dim!=6)goto done;
+    nodes[8]=2;
+    /* Restrict to two nodes on the x axis: rotation around x vanishes. */
+    axes[6]=axes[7]=axes[8]=LIS_AMG_DOF_EXCLUDED;
+    if(lis_solver_prepare_amg_rigid_body_basis(A,solver,3,xyz,nodes,axes,
+         NULL,(LIS_REAL)1e-12,&d) || d.accepted_count!=5 || d.zero_count!=1)goto done;
+    for(i=0;i<9;i++)axes[i]=LIS_AMG_DOF_EXCLUDED;
+    if(lis_solver_prepare_amg_rigid_body_basis(A,solver,3,xyz,nodes,axes,
+         NULL,(LIS_REAL)1e-12,&d)!=LIS_BREAKDOWN ||
+       lis_solver_get_amg_coarse_basis_dim(solver,&dim) || dim!=5)goto done;
+    failed=0;
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(A)lis_matrix_destroy(A);
+    printf("AMG_RIGID_BODY_METADATA %s\n",failed?"FAILED":"PASSED");
+    return failed;
+}
+
 int main(int argc, char *argv[])
 {
     LIS_MATRIX A = NULL;
@@ -88,6 +129,7 @@ int main(int argc, char *argv[])
 
     err = lis_initialize(&argc,&argv);
     if(err) return fail("lis_initialize",err);
+    if(check_rigid_body_metadata()){lis_finalize();return 1;}
 
     err = lis_matrix_create(LIS_COMM_WORLD,&A);
     if(err) return fail("matrix_create",err);
