@@ -3630,6 +3630,65 @@ static void lis_solver_thread_scope_end(
 }
 
 
+
+/* Internal A/P snapshot transfer. This is intentionally outside ordinary
+ * sequence policy: the managed session owns the old and new matrices.
+ * Check the same configuration/generation guards as native sequence
+ * preparation before entering the non-transactional numeric updater.
+ * On error retire all factors before the session may free either CSR.
+ */
+LIS_INT lis_solver_sequence_refresh_mfamg_snapshot(LIS_SOLVER solver,
+    LIS_MATRIX old,LIS_MATRIX next,LIS_INT *refreshed)
+{
+    LIS_UNSIGNED_INT os,ov,ns,nv;
+    LIS_INT err,threads,changed;
+    LIS_MATRIX saved;
+    if(!refreshed)return LIS_ERR_ILL_ARG;
+    *refreshed=LIS_FALSE;
+    if(!solver || !old || !next || old==next)return LIS_ERR_ILL_ARG;
+    if(!solver->sequence_precon || solver->sequence_precon_matrix!=old ||
+       solver->sequence_precon_type!=LIS_PRECON_TYPE_MFAMG ||
+       solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+       solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+       solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+       solver->sequence_mfamg_max_age || solver->sequence_precon_age ||
+       solver->amg_coarse_basis_dim!=1 ||
+       !lis_solver_sequence_precon_config_matches(solver))
+        return LIS_SUCCESS;
+    err=lis_matrix_get_generation(old,&os,&ov);if(err)return err;
+    if(os!=solver->sequence_precon_structure_generation ||
+       ov!=solver->sequence_precon_value_generation ||
+       old->matrix_type!=solver->sequence_precon_matrix_type ||
+       old->is_scaled!=solver->sequence_precon_is_scaled)
+        return LIS_SUCCESS;
+    err=lis_matrix_get_generation(next,&ns,&nv);if(err)return err;
+    err=lis_solver_thread_scope_begin(solver,&threads,&changed);if(err)return err;
+    saved=solver->A;
+    solver->A=next;
+    err=lis_precon_mfamg_refresh_snapshot(solver,solver->sequence_precon,old,refreshed);
+    if(err)
+    {
+        /* Direct numeric refresh does not destroy on failure, unlike the
+         * generic PSD dispatcher. Dispose exactly once, with both matrices
+         * still alive. The caller must invalidate its session afterward. */
+        (void)lis_solver_sequence_precon_destroy(solver);
+    }
+    else if(*refreshed)
+    {
+        solver->sequence_precon_matrix=next;
+        solver->sequence_precon_structure_generation=ns;
+        solver->sequence_precon_value_generation=nv;
+        solver->sequence_precon_matrix_type=next->matrix_type;
+        solver->sequence_precon_is_scaled=next->is_scaled;
+        solver->sequence_precon_age=0;
+        lis_solver_sequence_precon_snapshot(solver);
+        solver->precon=solver->sequence_precon;
+    }
+    solver->A=(*refreshed && saved==old)?next:saved;
+    lis_solver_thread_scope_end(threads,changed);
+    return err;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solve"
 LIS_INT lis_solve(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver)

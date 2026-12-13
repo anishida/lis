@@ -987,6 +987,145 @@ done:
 #endif
 }
 
+
+static int check_fea_ap_mfamg_refresh(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0; /* ABI and managed-session unsupported path tested separately. */
+#else
+    enum { N=24, NNZ=3*N-2 };
+    LIS_FEA_AP_SESSION s=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_VECTOR z=NULL;
+    LIS_SPARSE_REAL64_DESC a={0},p={0};
+    LIS_FEA_AP_REPORT r;
+    struct LIS_MFAMG_STRUCT *kept=NULL;
+    LIS_PRECON kept_precon=NULL;
+    int32_t ptr[N+1],col[NNZ];
+    double base[NNZ],av[NNZ],pv[NNZ],rhs[N],out[N],truth[N],seconds;
+    LIS_INT i,k,nnz=0,count;
+    int failed=1;
+    char opts[]="-i fgmres -p mfamg -scale none -restart 24 -maxiter 150 -tol 1e-12 -mfamg_block_size 1";
+#define MF_CHECK(e) do { if(!(e)) { \
+    fprintf(stderr,"FEA MFAMG refresh line %d: %s\n",__LINE__,#e);goto done; \
+    } } while(0)
+#define MF_SCALE(values,scale) do { for(k=0;k<NNZ;k++)(values)[k]=base[k]*(scale); } while(0)
+#define MF_RHS(values) do { for(i=0;i<N;i++){ \
+    rhs[i]=0;out[i]=99;for(k=ptr[i];k<ptr[i+1];k++)rhs[i]+=(values)[k]*truth[col[k]]; \
+    } } while(0)
+#define MF_SOLVE(action,nrefresh) do { \
+    MF_CHECK(!lis_fea_ap_session_solve_certified(s,rhs,NULL,out,N,1e-9,&r)); \
+    MF_CHECK(r.output_committed && r.certificate_checked && r.certificate_status==LIS_SUCCESS && \
+             r.physical_residual<=1e-9 && r.first_action==(action) && r.final_action==(action) && \
+             r.attempts==1 && r.diagnostics_available && r.sequence.precon_rebuilds==0); \
+    for(i=0;i<N;i++)MF_CHECK(fabs(out[i]-truth[i])<1e-7); \
+    MF_CHECK(!lis_fea_ap_session_get_mfamg_refresh_info(s,&count,&seconds) && \
+             count==(nrefresh) && isfinite(seconds) && seconds>=0); \
+    } while(0)
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    for(i=0;i<N;i++)
+    {
+        truth[i]=1+(i%5);
+        ptr[i]=(int32_t)nnz;
+        if(i>0){col[nnz]=(int32_t)(i-1);base[nnz++]=-1;}
+        col[nnz]=(int32_t)i;base[nnz++]=2.5;
+        if(i+1<N){col[nnz]=(int32_t)(i+1);base[nnz++]=-1;}
+    }
+    ptr[N]=(int32_t)nnz;
+    MF_CHECK(nnz==NNZ);
+    MF_SCALE(av,1.0);MF_SCALE(pv,1.0);
+    a.struct_size=sizeof(a);a.version=LIS_SPARSE_REAL64_DESC_VERSION;
+    a.format=LIS_SPARSE_REAL64_CSR;a.index_bytes=4;a.n=N;a.nnz=NNZ;
+    a.ptr=ptr;a.index=col;a.values=av;
+    p=a;p.values=pv;
+    MF_CHECK(!lis_fea_ap_session_create(&s));
+    MF_CHECK(!lis_fea_ap_session_get_solver(s,&solver));
+    MF_CHECK(!lis_solver_set_option_replace(opts,solver));
+    MF_CHECK(!lis_solver_set_num_threads(solver,1));
+    MF_CHECK(!lis_vector_create(LIS_COMM_WORLD,&z));
+    MF_CHECK(!lis_vector_set_size(z,0,N));
+    MF_CHECK(!lis_vector_set_all((LIS_SCALAR)1,z));
+    MF_CHECK(!lis_solver_set_amg_coarse_basis(solver,1,&z));
+    MF_CHECK(!lis_fea_ap_session_check_config(s));
+    MF_CHECK(!lis_fea_ap_session_bind(s,&a,NULL));
+    MF_CHECK(!lis_fea_ap_session_set_reuse_policy(s,1,0.02,0));
+    MF_CHECK(lis_fea_ap_session_set_mfamg_refresh_policy(s,-1,0.2)==LIS_ERR_ILL_ARG);
+    MF_CHECK(lis_fea_ap_session_set_mfamg_refresh_policy(s,1,NAN)==LIS_ERR_ILL_ARG);
+    MF_CHECK(!lis_fea_ap_session_set_mfamg_refresh_policy(s,2,0.2));
+
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    MF_CHECK(solver->sequence_precon && solver->sequence_precon->mfamg);
+    kept_precon=solver->sequence_precon;kept=kept_precon->mfamg;
+    MF_SCALE(av,1.01);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REUSE,0);
+    MF_CHECK(solver->sequence_precon==kept_precon);
+    /* Age triggers refresh even below the ordinary drift threshold. */
+    MF_SCALE(av,1.015);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REFRESH,1);
+    MF_CHECK(r.reason==LIS_FEA_AP_REASON_AGE && solver->sequence_precon==kept_precon &&
+        solver->sequence_precon->mfamg==kept);
+    /* Moderate drift triggers real numerical refresh, not reaggregation. */
+    MF_SCALE(av,1.1);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REFRESH,2);
+    MF_CHECK(r.reason==LIS_FEA_AP_REASON_DRIFT && solver->sequence_precon==kept_precon &&
+        solver->sequence_precon->mfamg==kept);
+    MF_SCALE(av,1.2);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0); /* refresh count exhausted */
+    MF_SCALE(av,2.0);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0); /* drift too large */
+
+    /* Explicit P controls drift independently of physical A. */
+    MF_SCALE(av,1.0);MF_SCALE(pv,1.0);
+    MF_CHECK(!lis_fea_ap_session_bind(s,&a,&p));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    MF_SCALE(av,1.1);MF_CHECK(!lis_fea_ap_session_update_a(s,av,NULL,NULL));
+    MF_RHS(av);MF_SOLVE(LIS_FEA_AP_REUSE,0);MF_CHECK(r.relative_drift==0);
+    MF_SCALE(pv,1.1);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
+    MF_SOLVE(LIS_FEA_AP_REFRESH,1);
+
+    /* Fail inside numeric refresh after level 0 adopts the new CSR:
+     * all-zero explicit P retains its exact pattern but has invalid
+     * smoother/coarse numerics. Physical A and output remain valid. */
+    MF_CHECK(!lis_fea_ap_session_set_mfamg_refresh_policy(s,2,2.0));
+    MF_SCALE(pv,0);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
+    MF_RHS(av);
+    MF_CHECK(lis_fea_ap_session_solve_certified(s,rhs,NULL,out,N,1e-9,&r)!=LIS_SUCCESS);
+    MF_CHECK(!r.output_committed && r.attempts==0 && !solver->sequence_precon);
+    for(i=0;i<N;i++)MF_CHECK(out[i]==99);
+    MF_CHECK(!lis_fea_ap_session_get_mfamg_refresh_info(s,&count,&seconds) && count==0);
+    MF_SCALE(pv,1.1);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
+    MF_SOLVE(LIS_FEA_AP_REBUILD,0);MF_CHECK(r.reason==LIS_FEA_AP_REASON_INITIAL);
+
+    /* Rollback retires a refreshed hierarchy; policy cannot change in trial. */
+    MF_CHECK(!lis_fea_ap_session_begin_trial(s));
+    MF_CHECK(lis_fea_ap_session_set_mfamg_refresh_policy(s,0,0)==LIS_ERR_ILL_ARG);
+    MF_SCALE(pv,1.2);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
+    MF_SOLVE(LIS_FEA_AP_REFRESH,1);
+    MF_CHECK(!lis_fea_ap_session_rollback_trial(s));
+    MF_SCALE(pv,1.1);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
+    MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    /* Different native configuration disallows transfer even if the
+     * same pattern and drift would otherwise admit it. */
+    MF_CHECK(!lis_solver_set_maxiter(solver,160));
+    MF_SCALE(pv,1.2);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
+    MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    /* Disabled refresh preserves the parent PR's rebuild policy. */
+    MF_CHECK(!lis_fea_ap_session_set_mfamg_refresh_policy(s,0,0));
+    MF_SCALE(pv,1.3);MF_CHECK(!lis_fea_ap_session_update_p(s,pv,NULL,NULL));
+    MF_SOLVE(LIS_FEA_AP_REBUILD,0);
+    failed=0;
+done:
+    lis_fea_ap_session_destroy(s);
+    if(z)lis_vector_destroy(z);
+    printf("MANAGED_FEA_MFAMG_REFRESH %s\n",failed?"FAIL":"PASS");
+    return failed;
+#undef MF_CHECK
+#undef MF_SCALE
+#undef MF_RHS
+#undef MF_SOLVE
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -1003,7 +1142,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays() || check_generic_sparse_view() || check_certified_auto() || check_managed_generic_metadata() || check_managed_public_lifecycle() || check_fea_ap_session())goto done;
+    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays() || check_generic_sparse_view() || check_certified_auto() || check_managed_generic_metadata() || check_managed_public_lifecycle() || check_fea_ap_session() || check_fea_ap_mfamg_refresh())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;

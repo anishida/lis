@@ -545,6 +545,8 @@ LIS_INT lis_sparse_auto_session_solve_many_certified(
 typedef struct LIS_FEA_AP_SESSION_STRUCT *LIS_FEA_AP_SESSION;
 #define LIS_FEA_AP_REBUILD 1
 #define LIS_FEA_AP_REUSE 2
+/* A new snapshot with preserved scalar MFAMG aggregate maps. */
+#define LIS_FEA_AP_REFRESH 3
 #define LIS_FEA_AP_REASON_NONE 0
 /* INITIAL also covers rebind, rollback and successful invalidation. */
 #define LIS_FEA_AP_REASON_INITIAL 1
@@ -592,11 +594,26 @@ LIS_INT lis_fea_ap_session_update_p(LIS_FEA_AP_SESSION session,
  */
 LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION session,
     LIS_INT max_reuses,LIS_REAL max_drift,LIS_INT max_iterations);
+/* Optional frozen-aggregation scalar MFAMG refresh (default disabled).
+ * At an age/drift rebuild trigger, nonzero drift within max_drift may
+ * qualify, up to max_refreshes since the last wrapper full rebuild.
+ * Requires enabled ordinary reuse and the native scalar refresh path.
+ * Unsupported cases rebuild; errors in numeric refresh retire state.
+ * Policy changes are not allowed in an active trial.
+ */
+LIS_INT lis_fea_ap_session_set_mfamg_refresh_policy(LIS_FEA_AP_SESSION session,
+    LIS_INT max_refreshes,LIS_REAL max_drift);
+/* Completed refreshes since last wrapper full rebuild/invalidation, plus
+ * wall seconds in the native refresh helper on the last preflight-valid
+ * solve (including declined/failed checks). The latter is not included in
+ * the ordinary solver report's setup/iteration timing. */
+LIS_INT lis_fea_ap_session_get_mfamg_refresh_info(LIS_FEA_AP_SESSION session,
+    LIS_INT *refreshes,double *last_seconds);
 /* Optional caller-provided initial guess (NULL: zero); existing AUTO decides
  * whether to keep it. Arrays may alias each other but not the report or
  * borrowed matrix values. Solution is committed only on independent
- * certification against current A. A rejected reused snapshot may trigger
- * one fresh-snapshot retry only on MAXITER/BREAKDOWN, including those
+ * certification against current A. A rejected reused or refreshed snapshot
+ * may trigger one full-rebuild retry only on MAXITER/BREAKDOWN, including those
  * returned by the independent physical certificate. API/OOM errors do not
  * retry. Native sequence recovery remains bounded independently.
  * Report covers the last wrapper attempt; first_status is meaningful

@@ -2952,12 +2952,15 @@ struct LIS_FEA_AP_SESSION_STRUCT
     LIS_MATRIX_CSR_CACHE current;
     LIS_INT max_reuses,max_iterations,age,rebuild_next;
     LIS_REAL max_drift;
+    LIS_INT mfamg_max_refreshes,mfamg_refreshes;
+    LIS_REAL mfamg_refresh_max_drift;
+    double mfamg_refresh_seconds;
 };
 
 static void fea_ap_drop_snapshot(LIS_FEA_AP_SESSION s)
 {
     if(s->snapshot)lis_matrix_destroy(s->snapshot);
-    s->snapshot=NULL;s->age=0;s->rebuild_next=0;
+    s->snapshot=NULL;s->age=0;s->rebuild_next=0;s->mfamg_refreshes=0;
     lis_matrix_csr_cache_destroy(s->current);s->current=NULL;
 }
 
@@ -3063,6 +3066,27 @@ LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION s,
     return LIS_SUCCESS;
 }
 
+LIS_INT lis_fea_ap_session_set_mfamg_refresh_policy(LIS_FEA_AP_SESSION s,
+    LIS_INT max_refreshes,LIS_REAL max_drift)
+{
+    if(!s || max_refreshes<0 || !isfinite((double)max_drift) ||
+       max_drift<0 || (max_refreshes>0 && max_drift<=0))
+        return LIS_ERR_ILL_ARG;
+    if(s->inner->trial_active)return LIS_ERR_ILL_ARG;
+    s->mfamg_max_refreshes=max_refreshes;
+    s->mfamg_refresh_max_drift=max_drift;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_fea_ap_session_get_mfamg_refresh_info(LIS_FEA_AP_SESSION s,
+    LIS_INT *refreshes,double *last_seconds)
+{
+    if(!s || !refreshes || !last_seconds)return LIS_ERR_ILL_ARG;
+    *refreshes=s->mfamg_refreshes;
+    *last_seconds=s->mfamg_refresh_seconds;
+    return LIS_SUCCESS;
+}
+
 LIS_INT lis_fea_ap_session_check_config(LIS_FEA_AP_SESSION s)
 {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
@@ -3143,17 +3167,64 @@ static LIS_REAL fea_ap_drift(LIS_MATRIX a,LIS_MATRIX p)
     return isfinite(q) && isfinite((double)q)?(LIS_REAL)q:(LIS_REAL)HUGE_VAL;
 }
 
-static LIS_INT fea_ap_rebuild(LIS_FEA_AP_SESSION s,LIS_MATRIX source)
+/* Keep both immutable CSR snapshots alive until the hierarchy has been
+ * transferred or retired. The existing native scalar updater replaces
+ * coarse matrices, refreshes smoothers and refactors the dense terminal,
+ * but retains the aggregate maps. An ineligible refresh uses the same
+ * newly materialized CSR for a normal full rebuild. */
+static LIS_INT fea_ap_replace_snapshot(LIS_FEA_AP_SESSION s,LIS_MATRIX source,
+    LIS_INT try_refresh,LIS_INT *action)
 {
-    LIS_MATRIX next=NULL;
-    LIS_INT err=lis_matrix_materialize_csr_owned(source,&next);
+    LIS_MATRIX next=NULL,old=s->snapshot;
+    LIS_MATRIX_AUTO_SESSION inner=s->inner;
+    LIS_INT err,refreshed=LIS_FALSE;
+    uint64_t as,av,ps,pv;
+    double start;
+    *action=LIS_FEA_AP_REBUILD;
+    err=lis_matrix_materialize_csr_owned(source,&next);
     if(err)return err;
-    /* Retire factors before freeing any CSR they might reference. */
-    err=lis_matrix_auto_session_reset(s->inner);
-    if(err){lis_matrix_destroy(next);return err;}
-    if(s->snapshot)lis_matrix_destroy(s->snapshot);
-    s->snapshot=next;s->age=0;s->rebuild_next=0;
+    if(try_refresh && old && inner->paired && inner->has_selection &&
+       inner->source==s->a && inner->precon_source==old &&
+       inner->selected_policy==LIS_MATRIX_POLICY_DIRECT)
+    {
+        err=lis_matrix_materialize_source_stamp(s->a,&as,&av,0);
+        if(err)goto fail;
+        if(as==inner->structure_stamp)
+        {
+            err=lis_matrix_materialize_source_stamp(next,&ps,&pv,0);
+            if(err)goto fail;
+            start=lis_wtime();
+            err=lis_solver_sequence_refresh_mfamg_snapshot(inner->solver,
+                old,next,&refreshed);
+            s->mfamg_refresh_seconds+=lis_wtime()-start;
+            if(err)goto fail; /* helper retired partial state */
+            if(refreshed)
+            {
+                /* Native sequence metadata already points to next.
+                 * Synchronize the managed paired selection, otherwise the
+                 * next paired solve would discard the refreshed hierarchy. */
+                inner->precon_source=next;
+                inner->precon_structure_stamp=ps;
+                inner->precon_value_stamp=pv;
+                inner->precon_csr_epoch=0;
+                s->snapshot=next;s->age=0;s->rebuild_next=0;
+                s->mfamg_refreshes++;
+                lis_matrix_destroy(old);
+                *action=LIS_FEA_AP_REFRESH;
+                return LIS_SUCCESS;
+            }
+        }
+    }
+    err=lis_matrix_auto_session_reset(inner);
+    if(err)goto fail;
+    if(old)lis_matrix_destroy(old);
+    s->snapshot=next;s->age=0;s->rebuild_next=0;s->mfamg_refreshes=0;
     return LIS_SUCCESS;
+fail:
+    /* A failed native update has already retired its sequence precon.
+     * Earlier failures cannot have transferred any references to next. */
+    lis_matrix_destroy(next);
+    return err;
 }
 
 static LIS_INT fea_ap_attempt(LIS_FEA_AP_SESSION s,const double *rhs,
@@ -3202,7 +3273,7 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
     LIS_FEA_AP_REPORT r;
     LIS_MATRIX source,current=NULL;
     LIS_VECTOR b=NULL,x=NULL,ax=NULL;
-    LIS_INT err=LIS_ERR_ILL_ARG,reason=0;
+    LIS_INT err=LIS_ERR_ILL_ARG,reason=0,try_refresh=LIS_FALSE;
     size_t bytes;
     uintmax_t slots;
     int entered=0;
@@ -3223,6 +3294,7 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
     if(!fea_ap_layout_valid(s->a) || (s->p && !fea_ap_layout_match(s->a,s->p)))
         goto done;
     err=lis_fea_ap_session_check_config(s);if(err)goto done;
+    s->mfamg_refresh_seconds=0;
     err=LIS_ERR_ILL_ARG;
     slots=(uintmax_t)s->a->np+(uintmax_t)s->a->pad;
     if(slots>(sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX) ||
@@ -3248,15 +3320,32 @@ LIS_INT lis_fea_ap_session_solve_certified(LIS_FEA_AP_SESSION s,
     }
     r.reason=reason;
     r.first_action=r.final_action=reason?LIS_FEA_AP_REBUILD:LIS_FEA_AP_REUSE;
-    if(reason){err=fea_ap_rebuild(s,source);if(err)goto done;}
+    /* Only moderate nonzero drift or a reuse-age expiry can trigger a
+     * frozen-aggregation refresh. Iteration deterioration, changed
+     * topology, disabled reuse and an exhausted refresh budget rebuild. */
+    if((reason==LIS_FEA_AP_REASON_AGE || reason==LIS_FEA_AP_REASON_DRIFT) &&
+       !s->rebuild_next && s->max_reuses>0 &&
+       s->mfamg_refreshes<s->mfamg_max_refreshes &&
+       isfinite((double)r.relative_drift) && r.relative_drift>0 &&
+       r.relative_drift<=s->mfamg_refresh_max_drift &&
+       s->inner->solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG)
+        try_refresh=LIS_TRUE;
+    if(reason)
+    {
+        err=fea_ap_replace_snapshot(s,source,try_refresh,&r.final_action);
+        r.first_action=r.final_action;
+        if(err)goto done;
+    }
     err=fea_ap_attempt(s,rhs,initial,n,b,x,ax,tol,&r);
     r.first_status=err;
     r.first_certificate_checked=r.certificate_checked;
     r.first_certificate_status=r.certificate_status;
-    if(!reason && (err==LIS_MAXITER || err==LIS_BREAKDOWN))
+    if((r.first_action==LIS_FEA_AP_REUSE || r.first_action==LIS_FEA_AP_REFRESH) &&
+       (err==LIS_MAXITER || err==LIS_BREAKDOWN))
     {
-        r.reason=LIS_FEA_AP_REASON_RETRY;r.final_action=LIS_FEA_AP_REBUILD;
-        err=fea_ap_rebuild(s,source);if(err)goto done;
+        r.reason=LIS_FEA_AP_REASON_RETRY;
+        err=fea_ap_replace_snapshot(s,source,LIS_FALSE,&r.final_action);
+        if(err)goto done;
         /* One wrapper retry, from zero. Never publish the rejected trial. */
         err=fea_ap_attempt(s,rhs,NULL,n,b,x,ax,tol,&r);
     }

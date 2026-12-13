@@ -15798,6 +15798,50 @@ fail:
     return err;
 }
 
+
+/* Internal managed A/P path: use only the genuinely frozen-aggregation
+ * numeric refresh, never the transactional full-build fallback in the
+ * general PSD updater. Both CSR objects remain alive until the caller
+ * retires or successfully transfers the hierarchy. On error after entry
+ * the caller MUST destroy the possibly partially refreshed preconditioner.
+ */
+LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,
+    LIS_MATRIX old,LIS_INT *refreshed)
+{
+    struct LIS_MFAMG_STRUCT *state;
+    LIS_INT same,err;
+    if(!refreshed)return LIS_ERR_ILL_ARG;
+    *refreshed=LIS_FALSE;
+    if(!solver || !solver->A || !precon || !old)return LIS_ERR_ILL_ARG;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return LIS_SUCCESS;
+#else
+    state=precon->mfamg;
+    if(sizeof(LIS_SCALAR)!=sizeof(double) || precon->precon_type!=LIS_PRECON_TYPE_MFAMG ||
+       precon->A!=old || precon->is_copy || !state ||
+       state->group_target || state->star || state->sparse_terminal ||
+       state->half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->mfamg_contact_aware || solver->mfamg_contact_partition_n ||
+       lis_solver_amg_basis_dim(solver)!=1 ||
+       !lis_solver_amg_basis_vectors(solver) ||
+       !lis_solver_amg_basis_vectors(solver)[0] ||
+       !state->levels || state->nlevels<2 || state->levels[0].A!=old ||
+       state->levels[0].owns_A || !state->coarse || !state->lu || !state->pivots ||
+       old->is_scaled || old->is_splited ||
+       solver->A->is_scaled || solver->A->is_splited)
+        return LIS_SUCCESS;
+    err=lis_mfamg_same_serial_csr_pattern(solver->A,old,&same);
+    if(err || !same)return err;
+    err=lis_mfamg_refresh_serial_scalar_numeric(solver,state);
+    if(err)return err;
+    precon->A=solver->A;
+    precon->is_copy=LIS_FALSE;
+    *refreshed=LIS_TRUE;
+    return LIS_SUCCESS;
+#endif
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_precon_psd_update_mfamg"
 LIS_INT

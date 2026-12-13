@@ -83,9 +83,9 @@ Reuse is disabled by default (max_reuses=0). With reuse enabled, the wrapper
 compares the complete CSR row/column pattern and the relative Frobenius value
 drift against the **last rebuilt snapshot**, not the previous Newton step.
 It enforces a successful-reuse count and an optional next-call iteration guard.
-A MAXITER/BREAKDOWN status on a reused snapshot, including the same statuses
-returned by independent physical certification, permits one fresh-snapshot retry
-from zero. Other API and allocation errors do not retry. The underlying native sequence recovery
+A MAXITER/BREAKDOWN status on a reused or numerically refreshed snapshot,
+including the same statuses returned by independent physical certification,
+permits one full-rebuild retry from zero. Other API and allocation errors do not retry. The underlying native sequence recovery
 remains independently bounded; this is not a two-kernel total iteration cap.
 The report distinguishes the wrapper action from actual native factor rebuilds
 and reports the last attempt's solver diagnostics, drift and physical residual.
@@ -133,7 +133,7 @@ repeats preflight, validates the bound layout and applies native restrictions.
 A solver already prepared by a separate standalone setup is rejected because
 the wrapper owns its sequence lifecycle. The native ILUT/MFAMG paths keep
 their existing eligibility rules (including the explicit MFAMG interpolation
-basis); this follow-up does not add FGCRO-DR A/P, new numeric factor refresh,
+basis); this follow-up does not add FGCRO-DR A/P,
 distributed ownership, GPU residency, a new AMG hierarchy or automatic contact
 classification. Current CSR materialization plus snapshot and three temporary
 vectors cost additional memory; during a transactional rebuild both the old
@@ -143,3 +143,58 @@ accounting is not a process RSS or device-memory cap. No wall-time speedup is as
 setup time, iteration time, actual factor rebuilds, wrapper retry counts and
 independent residuals on identical physical matrix/RHS sequences before
 selecting drift or age thresholds for a production FEM adapter.
+
+
+### Optional bounded scalar MFAMG hierarchy refresh
+
+The feature bit LIS_ABI_FEATURE_FEA_MFAMG_REFRESH advertises the compiled
+managed path. It does not imply eligibility of a particular hierarchy.
+After selecting FGMRES/MFAMG, installing an explicit single interpolation
+basis vector and enabling ordinary bounded snapshot reuse, applications may
+optionally call:
+
+    lis_fea_ap_session_set_mfamg_refresh_policy(s, 2, 0.15);
+
+For example, with ordinary reuse drift threshold 0.05, a change beyond 0.05
+but at most 0.15 may refresh numerical data without computing new aggregation.
+At most two such refreshes are permitted before the next wrapper full rebuild.
+Both thresholds are application choices, not recommended universal values.
+At a reuse-age expiry with nonzero moderate drift the same refresh is eligible.
+Zero max_refreshes disables the extension; default behavior is unchanged.
+The drift is measured against the most recent accepted snapshot, not against
+the original hierarchy; the refresh count bounds the number of such transfers.
+A full rebuild resets the count; rollback or layout changes invalidate it.
+Configuration or basis changes still use the existing native invalidation.
+The policy setter cannot be called inside a trial.
+
+The wrapper allocates a new immutable CSR snapshot, verifies exact pattern and
+native sequence identity/configuration/generations, and invokes the existing
+serial scalar numeric refresh kernel. This kernel retains the aggregate maps,
+recomputes numerical prolongation and smoother data, sparse Galerkin coarse
+operators and the dense terminal factorization. It is not incremental
+reaggregation, localized contact updating or a new numerical algorithm.
+Only non-MPI real-double ordinary FGMRES/MFAMG with a single interpolation
+vector, no contact partition/CA, no half storage, and a conventional
+multilevel hierarchy with dense terminal qualifies. Grouped, star, sparse
+terminal, multivector and otherwise ineligible cases take a full rebuild.
+Iteration deterioration takes a full rebuild rather than trying refresh.
+
+After successful transfer, the old snapshot is freed only after both native
+and managed sequence identities refer to the new snapshot. If an attempted
+numeric refresh errors, the partially updated hierarchy is retired before
+either matrix can be destroyed; the solve fails without exporting output.
+No OOM/API retry is added. A subsequent call starts from a full rebuild.
+After a successful refresh, the ordinary solve and independent certification
+of current physical A are still mandatory. MAXITER/BREAKDOWN permits one
+full-rebuild wrapper retry from zero, as for stale snapshot reuse.
+
+The existing report's first_action/final_action can now be LIS_FEA_AP_REFRESH.
+This means the existing hierarchy was numerically refreshed before the
+corresponding solve, not that no native recovery/rebuild happened inside that
+solve. Check native sequence diagnostics for recovery. The optional
+lis_fea_ap_session_get_mfamg_refresh_info returns the count since the last
+wrapper full rebuild/invalidation and wall time in the native refresh helper
+for the last preflight-valid solve (including a declined/failed helper call).
+This time is separate from the solver report. The report structure layout
+is unchanged. There is no claim of a speedup without measurements on
+representative FEM sequences; multivector/CA refresh remains future work.
