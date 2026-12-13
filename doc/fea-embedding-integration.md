@@ -46,7 +46,11 @@ operator. Application numerical arrays remain borrowed. Always notify numerical
 updates, even when the addresses do not change. Both descriptors must be
 rebound for topology changes, after clearing metadata if numbering changes.
 The feature mask bit LIS_ABI_FEATURE_MANAGED_FEA_AP indicates the compiled path,
-not that every solver configuration qualifies.
+not that every solver configuration qualifies. This report is the first
+unreleased experimental version (1); earlier draft revisions are not ABI
+compatible. Rebuild consumers against matching installed headers and library.
+The report's struct_size and version are output metadata, not a caller buffer
+size negotiation. No released report layout is superseded by this change.
 
 Example (after ABI/feature preflight, initialization and application setup):
 
@@ -88,6 +92,8 @@ and reports the last attempt's solver diagnostics, drift and physical residual.
 Both diagnostic records are zeroed if their joint availability flag is false.
 The first/last certificate checked/status fields distinguish rejection by
 the independent physical certificate from native solver nonconvergence.
+first_status is meaningful when attempts > 0; each certificate status is
+meaningful only when its corresponding checked flag is true.
 A warm start is caller-supplied (or NULL for zero), and the native AUTO policy
 rejects an inferior guess. Only an independently certified solution of current
 A is exported; failed calls leave the caller's solution unchanged. This check
@@ -121,7 +127,9 @@ existing paired GMRES/FGMRES restrictions. Call
 lis_fea_ap_session_check_config after setting options, preferably before
 bind for simple Jacobi/ILUT configurations. For geometry-dependent MFAMG
 configurations, bind and install the required basis first, then preflight.
-The solve repeats this check.
+Preflight before bind cannot inspect matrix-dependent eligibility, and a
+successful check is not a guarantee of convergence or acceptance. The solve
+repeats preflight, validates the bound layout and applies native restrictions.
 A solver already prepared by a separate standalone setup is rejected because
 the wrapper owns its sequence lifecycle. The native ILUT/MFAMG paths keep
 their existing eligibility rules (including the explicit MFAMG interpolation

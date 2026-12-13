@@ -554,6 +554,9 @@ typedef struct LIS_FEA_AP_SESSION_STRUCT *LIS_FEA_AP_SESSION;
 #define LIS_FEA_AP_REASON_DRIFT 5
 #define LIS_FEA_AP_REASON_ITERATIONS 6
 #define LIS_FEA_AP_REASON_RETRY 7
+/* Initial unreleased experimental layout. Build clients against the
+ * matching library headers. struct_size/version are output metadata, not
+ * a negotiated buffer size or compatibility with earlier draft layouts. */
 #define LIS_FEA_AP_REPORT_VERSION 1u
 typedef struct {
     uint32_t struct_size,version;
@@ -562,8 +565,6 @@ typedef struct {
     LIS_REAL relative_drift,physical_residual;
     LIS_SOLVE_REPORT solver;
     LIS_SEQUENCE_DIAGNOSTICS sequence;
-    /* First and most recent wrapper attempts: status is meaningful only
-     * when the corresponding physical certificate was actually checked. */
     LIS_INT first_certificate_checked,first_certificate_status;
     LIS_INT certificate_checked,certificate_status;
 } LIS_FEA_AP_REPORT;
@@ -575,7 +576,8 @@ LIS_INT lis_fea_ap_session_get_solver(LIS_FEA_AP_SESSION session,LIS_SOLVER *sol
 /* Non-mutating option preflight; may be called before bind, and again
  * after installing required geometry/basis. NOT_IMPLEMENTED indicates
  * unsupported build or solver policy; ILL_ARG indicates invalid or missing
- * required configuration. Solve repeats this check. */
+ * required configuration. Before bind, matrix-dependent eligibility cannot
+ * be checked. Solve repeats preflight and validates the bound matrices. */
 LIS_INT lis_fea_ap_session_check_config(LIS_FEA_AP_SESSION session);
 LIS_INT lis_fea_ap_session_update_a(LIS_FEA_AP_SESSION session,
     const double *values,const double *diagonal,const double *upper);
@@ -597,9 +599,10 @@ LIS_INT lis_fea_ap_session_set_reuse_policy(LIS_FEA_AP_SESSION session,
  * one fresh-snapshot retry only on MAXITER/BREAKDOWN, including those
  * returned by the independent physical certificate. API/OOM errors do not
  * retry. Native sequence recovery remains bounded independently.
- * Report covers the last wrapper attempt;
- * first_status is meaningful when attempts>0 and drift is infinity if not
- * measured or not representable. Report must be disjoint from all arrays.
+ * Report covers the last wrapper attempt; first_status is meaningful
+ * when attempts>0, and each certificate status only when its corresponding
+ * checked flag is true. Drift is infinity if not measured/representable.
+ * Report must be disjoint from all arrays and use the exact linked layout.
  * Both diagnostic records are zeroed if diagnostics_available is false.
  * The current P CSR cache, owned snapshot and three temporary vectors are
  * additional memory; during rebuild old and replacement snapshots coexist.
