@@ -9,6 +9,7 @@ static inline int lis_opencl_apply_diag(lis_opencl_state *s, int n,
 {
     cl_int rows = n, err;
     size_t global = (size_t)n;
+    if (s->block_ilu0.kernel) return lis_opencl_block_ilu0_device_apply(s,&s->block_ilu0,n,r,z);
     if (s->fsai.ready) return lis_opencl_fsai_apply(s,n,r,z);
     if (s->amg.ready) return lis_opencl_amg_apply(s,n,r,z);
     if (s->ilu.ready) return lis_opencl_ilu_apply(s,n,r,z);
@@ -61,7 +62,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     int fused=0,fused_jacobi=0,fused_spmv=0,scaled_nrm2=0;
     size_t scaled_start=0;
     size_t fused_reads=0,fused_jacobi_calls=0,fused_spmv_calls=0;
-    if (!s || s->disabled || s->fsai.ready || n<=0 || nnz<=0 || maxiter<=0 ||
+    if (!s || s->disabled || s->fsai.ready || s->block_ilu0.kernel || n<=0 || nnz<=0 || maxiter<=0 ||
         maxiter==INT_MAX || !ptr || !idx || !val || !b || !r0 || !x ||
         !iterations || !residual || !isfinite(bnrm) || bnrm<=0 ||
         !isfinite(tol) || tol<0 ||
