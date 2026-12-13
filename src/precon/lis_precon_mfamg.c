@@ -24,6 +24,7 @@
 #endif
 
 #include "lislib.h"
+#include "lis_matrix_materialize.h"
 
 
 extern uint16_t lis_half_from_double(double value);
@@ -147,6 +148,22 @@ struct LIS_MFAMG_LEVEL
 struct LIS_MFAMG_STAR_SOLVER;
 static void lis_mfamg_star_destroy(struct LIS_MFAMG_STAR_SOLVER *);
 
+/* Solve/setup-local Galerkin scratch. The optional retained cache is
+ * bounded in requested payload, not process RSS. */
+struct LIS_MFAMG_GALERKIN_WORK {
+    LIS_INT *index;
+    LIS_SCALAR *acc;
+    size_t index_capacity,acc_capacity;
+};
+
+static void lis_mfamg_galerkin_work_free(struct LIS_MFAMG_GALERKIN_WORK *w)
+{
+    if(!w) return;
+    lis_free(w->index);
+    lis_free(w->acc);
+    memset(w,0,sizeof(*w));
+}
+
 struct LIS_MFAMG_STRUCT
 {
     LIS_INT nlevels;
@@ -175,6 +192,8 @@ struct LIS_MFAMG_STRUCT
     LIS_INT *refresh_cols;
     LIS_SCALAR *refresh_vals;
     LIS_INT refresh_row_capacity;
+    struct LIS_MFAMG_GALERKIN_WORK galerkin_work;
+    size_t galerkin_budget;
 
     LIS_SCALAR *coarse;
     LIS_SCALAR *lu;
@@ -581,6 +600,7 @@ lis_mfamg_state_free(
 
     if(state->refresh_vals)
         lis_free(state->refresh_vals);
+    lis_mfamg_galerkin_work_free(&state->galerkin_work);
 
 
     if(state->coarse)
@@ -7694,7 +7714,8 @@ lis_mfamg_create_coarse_csr(
     LIS_INT max_row_nnz,
     LIS_INT *cols,
     LIS_SCALAR *vals,
-    struct LIS_MFAMG_LEVEL *out)
+    struct LIS_MFAMG_LEVEL *out,
+    struct LIS_MFAMG_STRUCT *state)
 {
     LIS_INT nc,nagg,n,R;
     LIS_INT a,i,j,k,q,qi,qj,r,ri,rj,aj,cj,row_i,row_j,base,nnz,err;
@@ -7702,7 +7723,9 @@ lis_mfamg_create_coarse_csr(
     LIS_SCALAR *acc,*value,*vv,pi,pj,v;
     LIS_INT cap,nzc,*tmp_i;
     LIS_SCALAR *tmp_v;
-    size_t ws;
+    size_t ws,ni,parts[6],part;
+    LIS_INT *fillpos;
+    struct LIS_MFAMG_GALERKIN_WORK local={0},*work=&local;
     LIS_MATRIX M;
 
     if(
@@ -7780,13 +7803,53 @@ lis_mfamg_create_coarse_csr(
         return LIS_OUT_OF_MEMORY;
     }
 
-    agg_ptr = (LIS_INT *)lis_malloc(((size_t)nagg+1)*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::agg_ptr");
-    agg_rows = (LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::agg_rows");
-    mark = (LIS_INT *)lis_malloc(ws*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::mark");
-    tl = (LIS_INT *)lis_malloc(ws*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::tl");
-    cnt = (LIS_INT *)lis_malloc((size_t)R*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::cnt");
+    /* All integer scratch arrays have identical ownership/lifetime.
+     * Coalesce them, retaining capacity only under the opt-in budget. */
+    parts[0]=(size_t)nagg+1;
+    parts[1]=(size_t)n;
+    parts[2]=ws;
+    parts[3]=ws;
+    parts[4]=(size_t)R;
+    parts[5]=(size_t)nagg;
+    ni=0;
+    for(part=0;part<6;part++) {
+        if(parts[part]>((size_t)-1)/sizeof(LIS_INT)-ni) {
+            LIS_SETERR(LIS_OUT_OF_MEMORY,"MFAMG combined Galerkin integer workspace overflow");
+            return LIS_OUT_OF_MEMORY;
+        }
+        ni+=parts[part];
+    }
+    if(state) {
+        const size_t budget=state->galerkin_budget;
+        size_t ib=ni*sizeof(LIS_INT),ab=ws*sizeof(LIS_SCALAR);
+        if(budget && ib<=budget && ab<=budget-ib)
+            work=&state->galerkin_work;
+        else
+            lis_mfamg_galerkin_work_free(&state->galerkin_work);
+    }
+    if(work->index_capacity<ni || work->acc_capacity<ws ||
+       !work->index || !work->acc) {
+        LIS_INT *new_i=(LIS_INT *)lis_malloc(ni*sizeof(LIS_INT),"MFAMG Galerkin integer workspace");
+        LIS_SCALAR *new_a=(LIS_SCALAR *)lis_malloc(ws*sizeof(LIS_SCALAR),"MFAMG Galerkin accumulator");
+        if(!new_i || !new_a) {
+            if(!new_i) LIS_SETERR_MEM(ni*sizeof(LIS_INT));
+            else LIS_SETERR_MEM(ws*sizeof(LIS_SCALAR));
+            lis_free(new_i); lis_free(new_a);
+            err=LIS_OUT_OF_MEMORY;
+            goto done;
+        }
+        lis_mfamg_galerkin_work_free(work);
+        work->index=new_i; work->acc=new_a;
+        work->index_capacity=ni; work->acc_capacity=ws;
+    }
+    agg_ptr=work->index;
+    agg_rows=agg_ptr+parts[0];
+    mark=agg_rows+parts[1];
+    tl=mark+parts[2];
+    cnt=tl+parts[3];
+    fillpos=cnt+parts[4];
+    acc=work->acc;
     ptr = (LIS_INT *)lis_malloc(((size_t)nc+1)*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::ptr");
-    acc = (LIS_SCALAR *)lis_malloc(ws*sizeof(LIS_SCALAR),"lis_mfamg_create_coarse_csr::acc");
 
     cap = nc;
     if(cap<256) cap = 256;
@@ -7811,14 +7874,8 @@ lis_mfamg_create_coarse_csr(
         agg_ptr[a+1]++;
     }
     for(a=0;a<nagg;a++) agg_ptr[a+1] += agg_ptr[a];
-    {
-        LIS_INT *fillpos;
-        fillpos = (LIS_INT *)lis_malloc((size_t)nagg*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::fillpos");
-        if(fillpos==NULL) { LIS_SETERR_MEM((size_t)nagg*sizeof(LIS_INT)); err = LIS_OUT_OF_MEMORY; goto done; }
-        for(a=0;a<nagg;a++) fillpos[a] = agg_ptr[a];
-        for(i=0;i<n;i++) agg_rows[fillpos[level->aggregate[i]]++] = i;
-        lis_free(fillpos);
-    }
+    for(a=0;a<nagg;a++) fillpos[a] = agg_ptr[a];
+    for(i=0;i<n;i++) agg_rows[fillpos[level->aggregate[i]]++] = i;
     memset(mark,0,ws*sizeof(LIS_INT));
 
     nzc = 0;
@@ -8013,13 +8070,8 @@ lis_mfamg_create_coarse_csr(
     out->nc = 0;
 
 done:
-    if(agg_ptr) lis_free(agg_ptr);
-    if(agg_rows) lis_free(agg_rows);
-    if(mark) lis_free(mark);
-    if(tl) lis_free(tl);
-    if(cnt) lis_free(cnt);
+    lis_mfamg_galerkin_work_free(&local);
     if(ptr) lis_free(ptr);
-    if(acc) lis_free(acc);
     if(index) lis_free(index);
     if(value) lis_free(value);
     return err;
@@ -8456,7 +8508,7 @@ lis_precon_mfamg_build_serial_coarse_for_test(
             max_row_nnz,
             cols,
             vals,
-            &coarse_level);
+            &coarse_level,NULL);
 
     if(err)
         goto cleanup;
@@ -9660,7 +9712,7 @@ lis_mfamg_extend_hierarchy_multivector(
             /* sparse Galerkin product, no dense nc x nc workspace */
             err = lis_mfamg_create_coarse_csr(
                 level->A->comm, level->A, level, LIS_TRUE,
-                max_row_nnz, cols, vals, next_level);
+                max_row_nnz, cols, vals, next_level,state);
             if(err)
                 goto fail;
         }
@@ -10089,7 +10141,7 @@ lis_mfamg_extend_hierarchy(
             /* sparse Galerkin product, no dense nc x nc workspace */
             err = lis_mfamg_create_coarse_csr(
                 level->A->comm, level->A, level, LIS_FALSE,
-                max_row_nnz, cols, vals, next_level);
+                max_row_nnz, cols, vals, next_level,state);
             if(err)
                 goto fail;
         }
@@ -14308,6 +14360,8 @@ lis_precon_create_mfamg_impl(
     state->level_capacity =
         LIS_MFAMG_MAX_LEVELS;
 
+    if(solver->mfamg_galerkin_cache_mib>=0 && solver->mfamg_galerkin_cache_mib<=1024)
+        state->galerkin_budget=(size_t)solver->mfamg_galerkin_cache_mib*1024*1024;
     state->smoother_block_size =
         solver->mfamg_block_size;
     state->vcycle_smooth_steps =
@@ -14784,7 +14838,7 @@ lis_precon_create_mfamg_impl(
                 max_row_nnz,
                 cols,
                 vals,
-                coarse_level);
+                coarse_level,state);
         lis_free(vals);
         lis_free(cols);
         if(err)
@@ -15587,7 +15641,7 @@ lis_mfamg_refresh_serial_scalar_numeric(
             level->A->comm, level->A, level, LIS_FALSE,
             state->refresh_row_capacity,
             state->refresh_cols, state->refresh_vals,
-            &replacement);
+            &replacement,state);
         if(err)
             goto fail;
 
@@ -15743,6 +15797,60 @@ fail:
 
 
     return err;
+}
+
+
+/* Internal managed A/P path: use only the genuinely frozen-aggregation
+ * numeric refresh, never the transactional full-build fallback in the
+ * general PSD updater. Both CSR objects remain alive until the caller
+ * retires or successfully transfers the hierarchy. On error after entry
+ * the caller MUST destroy the possibly partially refreshed preconditioner.
+ */
+LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,
+    LIS_MATRIX old,LIS_INT *decision)
+{
+    if(!decision)return LIS_ERR_ILL_ARG;
+    *decision=LIS_FEA_MFAMG_REFRESH_ERROR;
+    if(!solver || !solver->A || !precon || !old)return LIS_ERR_ILL_ARG;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    *decision=LIS_FEA_MFAMG_REFRESH_HIERARCHY;
+    return LIS_SUCCESS;
+#else
+    struct LIS_MFAMG_STRUCT *state=precon->mfamg;
+    LIS_INT same,err;
+    /* Layer 3 of 3: actual native hierarchy eligibility. The wrapper and
+     * sequence helper have already checked their own policies/identities. */
+    if(sizeof(LIS_SCALAR)!=sizeof(double) || precon->precon_type!=LIS_PRECON_TYPE_MFAMG ||
+       precon->A!=old || precon->is_copy || !state ||
+       state->group_target || state->star || state->sparse_terminal ||
+       state->half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->mfamg_contact_aware || solver->mfamg_contact_partition_n ||
+       lis_solver_amg_basis_dim(solver)!=1 ||
+       !lis_solver_amg_basis_vectors(solver) ||
+       !lis_solver_amg_basis_vectors(solver)[0] ||
+       !state->levels || state->nlevels<2 || state->levels[0].A!=old ||
+       state->levels[0].owns_A || !state->coarse || !state->lu || !state->pivots ||
+       old->is_scaled || old->is_splited ||
+       solver->A->is_scaled || solver->A->is_splited)
+    {
+        *decision=LIS_FEA_MFAMG_REFRESH_HIERARCHY;
+        return LIS_SUCCESS;
+    }
+    err=lis_mfamg_same_serial_csr_pattern(solver->A,old,&same);
+    if(err)return err;
+    if(!same)
+    {
+        *decision=LIS_FEA_MFAMG_REFRESH_PATTERN;
+        return LIS_SUCCESS;
+    }
+    err=lis_mfamg_refresh_serial_scalar_numeric(solver,state);
+    if(err)return err;
+    precon->A=solver->A;
+    precon->is_copy=LIS_FALSE;
+    *decision=LIS_FEA_MFAMG_REFRESH_ACCEPTED;
+    return LIS_SUCCESS;
+#endif
 }
 
 #undef __FUNC__
@@ -16009,3 +16117,84 @@ lis_psolve_mfamg(
     LIS_DEBUG_FUNC_OUT;
     return LIS_SUCCESS;
 }
+
+/* Private adapter for the experimental GPU V-cycle. The native hierarchy
+ * and dense coarse solve remain the source of truth. No public ABI change.
+ */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#include "../matvec/lis_opencl_mfamg_view.h"
+
+static int lis_opencl_mfamg_coarse(void *context,const double *b,double *x)
+{
+    struct LIS_MFAMG_STRUCT *s=context;
+    return lis_mfamg_dense_solve_values(s->coarse_n,s->coarse,s->lu,
+        s->pivots,b,x,LIS_FALSE)==LIS_SUCCESS;
+}
+
+int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
+{
+    struct LIS_MFAMG_STRUCT *s;
+    int k;
+    if(!solver || !v || !solver->precon || !solver->precon->mfamg) return 0;
+    s=solver->precon->mfamg;
+    /* Grouped MFAMG uses packed factors and arbitrary row maps; the
+     * OpenCL smoother only supports fixed contiguous blocks. */
+    if(s->group_target || s->group_block_smoothing) return 0;
+    if(!s->levels || s->nlevels<1 || s->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
+       (!s->star && !s->sparse_terminal &&
+        (!s->coarse || !s->lu || !s->pivots || s->coarse_n<=0 || s->coarse_n>64)) ||
+       s->vcycle_smooth_steps<1 || s->vcycle_smooth_steps>3) return 0;
+    memset(v,0,sizeof(*v));
+    v->nlevels=s->nlevels;v->smooth_steps=s->vcycle_smooth_steps;
+    v->context=s;v->coarse=lis_opencl_mfamg_coarse;
+    v->coarse_lu=s->lu;v->coarse_pivots=s->pivots;
+    if(s->star) {
+        struct LIS_MFAMG_STAR_SOLVER *t=s->star;
+        if(t->c<=0 || t->c>64 || t->l<=0 || t->n!=s->levels[s->nlevels-1].n ||
+           t->A!=s->levels[s->nlevels-1].A) return 0;
+        v->star_core=t->c;v->star_leaves=t->l;
+        v->star_core_rows=t->core_rows;v->star_leaf_rows=t->leaf_rows;
+        v->star_partner=t->partner;v->star_d_inv=t->d_inv;v->star_d_cross=t->d_cross;
+        v->star_f=t->f;v->star_g=t->g;v->coarse_lu=t->lu;v->coarse_pivots=t->pivots;
+    } else if(s->sparse_terminal) {
+        if(s->sparse_terminal_passes<1 || s->sparse_terminal_passes>32) return 0;
+        v->sparse_passes=s->sparse_terminal_passes;
+    }
+    for(k=0;k<s->nlevels;++k) {
+        struct LIS_MFAMG_LEVEL *l=&s->levels[k];
+        lis_opencl_mfamg_level_view *a=&v->level[k];
+        if(l->group_ptr || l->group_rows || l->group_lu_ptr) return 0;
+        a->n=l->n;
+        if(!l->A || l->A->nprocs!=1 || l->n<=0) return 0;
+        if(k==s->nlevels-1 && !v->sparse_passes && !v->star_core) return l->n==s->coarse_n;
+        if(k==s->nlevels-1 && v->star_core) {
+            if(l->A->matrix_type!=LIS_MATRIX_CSR || l->A->is_splited ||
+               l->A->n!=l->n || l->A->np!=l->n) return 0;
+            a->nnz=l->A->nnz;a->ptr=l->A->ptr;a->idx=l->A->index;a->val=l->A->value;
+            return 1;
+        }
+        if(l->A->matrix_type!=LIS_MATRIX_CSR || l->A->is_splited ||
+           l->A->n!=l->n || l->A->np!=l->n ||
+           (l->smoother_type!=LIS_MFAMG_SMOOTHER_WEIGHTED_JACOBI &&
+            l->smoother_type!=LIS_MFAMG_SMOOTHER_BLOCK_JACOBI) ||
+           (k<s->nlevels-1 && (!l->aggregate || (!l->prolong && !l->prolong_half))) ||
+           (!l->diagonal_half && (!l->diagonal || l->diagonal->n!=l->n || !l->diagonal->value))) return 0;
+        a->nc=l->nc;a->nnz=l->A->nnz;a->ptr=l->A->ptr;
+        a->idx=l->A->index;a->val=l->A->value;
+        a->aggregate=l->aggregate;a->prolong=l->prolong;
+        a->diagonal=l->diagonal?l->diagonal->value:NULL;a->omega=l->omega;
+        a->aggregate_count=l->aggregate_count;a->aggregate_rank=l->aggregate_rank;
+        a->aggregate_offset=l->aggregate_offset;a->prolong_row_ptr=l->prolong_row_ptr;
+        a->prolong_half=l->prolong_half;a->diagonal_half=l->diagonal_half;
+        if(l->smoother_type==LIS_MFAMG_SMOOTHER_BLOCK_JACOBI) {
+            a->block_size=l->block_size;a->block_count=l->block_count;
+            a->block_lu=l->block_lu;a->block_lu_half=l->block_lu_half;
+            a->block_pivots=l->block_pivots;a->block_valid=l->block_valid;
+        }
+        if(k==s->nlevels-1) return l->n==s->coarse_n;
+    }
+    return 0;
+}
+#endif

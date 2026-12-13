@@ -15,6 +15,7 @@
 #include <omp.h>
 #endif
 #include "lislib.h"
+#include "lis_ilut_ras_export.h"
 
 struct LIS_MFAMG_ILUTP_STATE
 {
@@ -83,6 +84,7 @@ lis_mfamg_ilutp_create_child(LIS_SOLVER outer, LIS_INT kind,
     child->mfamg_fine_agg_factor=outer->mfamg_fine_agg_factor;
     child->mfamg_vcycle_smooth_steps=outer->mfamg_vcycle_smooth_steps;
     child->mfamg_deep_sibling_merge=outer->mfamg_deep_sibling_merge;
+    child->mfamg_galerkin_cache_mib=outer->mfamg_galerkin_cache_mib;
     child->precon_half_mode=(kind==LIS_PRECON_TYPE_MFAMG) ?
                             outer->precon_half_mode : LIS_PRECON_HALF_OFF;
 
@@ -133,6 +135,7 @@ lis_mfamg_ilutp_create_child(LIS_SOLVER outer, LIS_INT kind,
          * Global ILUTP (overlap=-1) retains the original serial policy. */
         child->ilut_ras_overlap=outer->ilut_ras_overlap;
         child->ilut_ras_domains=outer->ilut_ras_domains;
+        child->ilut_ras_view=outer->ilut_ras_view;
         child->ilut_schur=outer->ilut_schur;
     }
 
@@ -331,3 +334,49 @@ lis_psolve_mfamg_ilutp(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
     if(err) return err;
     return lis_vector_axpy((LIS_SCALAR)1.0,state->correction,x);
 }
+
+/* Private synchronous export for the opt-in resident FGMRES composite.
+ * The children are borrowed only during setup; no new public API or ABI. */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+static int lis_mfamg_ilutp_children_checked(LIS_SOLVER solver,LIS_SOLVER *amg,LIS_SOLVER *ilu,int partitioned)
+{
+    struct LIS_MFAMG_ILUTP_STATE *state;
+    LIS_UNSIGNED_INT sg,vg;
+    if(!amg || !ilu) return 0;
+    *amg=NULL; *ilu=NULL;
+    if(!solver || !solver->precon ||
+       solver->precon->precon_type!=LIS_PRECON_TYPE_MFAMG_ILUTP ||
+       !solver->precon->user_data) return 0;
+    state=(struct LIS_MFAMG_ILUTP_STATE *)solver->precon->user_data;
+    if(!state->matrix || solver->A!=state->matrix ||
+       !state->mfamg || !state->ilutp ||
+       state->mfamg->A!=state->matrix || state->ilutp->A!=state->matrix ||
+       !state->mfamg->precon || !state->ilutp->precon ||
+       state->mfamg->precon->precon_type!=LIS_PRECON_TYPE_MFAMG ||
+       state->ilutp->precon->precon_type!=LIS_PRECON_TYPE_ILUT ||
+       (partitioned ? state->ilutp->ilut_ras_overlap!=0 : state->ilutp->ilut_ras_overlap>=0) ||
+       state->ilutp->ilut_schur ||
+       lis_matrix_get_generation(state->matrix,&sg,&vg)!=LIS_SUCCESS ||
+       sg!=state->structure_generation || vg!=state->value_generation) return 0;
+    *amg=state->mfamg; *ilu=state->ilutp;
+    return 1;
+}
+int lis_opencl_mfamg_ilutp_children(LIS_SOLVER solver,LIS_SOLVER *amg,LIS_SOLVER *ilu)
+{
+    return lis_mfamg_ilutp_children_checked(solver,amg,ilu,0);
+}
+/* Separate checked accessor for the explicitly gated FGMRES partition path.
+ * Global and recycling callers retain their original RAS exclusion. */
+int lis_opencl_mfamg_ilutp_partition_children(LIS_SOLVER solver,LIS_SOLVER *amg,LIS_SOLVER *ilu)
+{
+    return lis_mfamg_ilutp_children_checked(solver,amg,ilu,1);
+}
+int lis_mfamg_ilutp_ras_export(LIS_SOLVER solver,LIS_ILUT_RAS_EXPORT *out)
+{
+    LIS_SOLVER amg=NULL,ilu=NULL;
+    if(!lis_mfamg_ilutp_children_checked(solver,&amg,&ilu,1)) return 0;
+    return lis_ilut_ras_export(ilu,out);
+}
+#endif

@@ -3112,6 +3112,43 @@ done:
 #endif
 }
 
+
+#ifdef LIS_TEST_OOM
+/* Cover the two new coalesced scratch allocations in addition to the
+ * surrounding builder. The output must never be published on failure. */
+static int check_sparse_galerkin_workspace_oom(LIS_MATRIX A)
+{
+    LIS_INT agg[TEST_N],i,rc;
+    LIS_SCALAR prolong[TEST_N];
+    LIS_MATRIX coarse=NULL;
+    size_t base=lis_test_oom_live(),fail_at;
+    for(i=0;i<TEST_N;i++) {
+        agg[i]=i/2;
+        prolong[i]=(LIS_SCALAR)1.0;
+    }
+    /* The test wrapper first allocates cols/vals. Calls 3 and 4 are
+     * the coalesced integer and scalar workspaces, respectively. */
+    for(fail_at=3;fail_at<=4;fail_at++) {
+        lis_test_oom_begin(fail_at);
+        rc=lis_precon_mfamg_build_serial_coarse_for_test(
+            A,TEST_N/2,TEST_N/2,agg,NULL,NULL,NULL,prolong,0,&coarse);
+        lis_test_oom_end();
+        if(rc!=LIS_OUT_OF_MEMORY || coarse || lis_test_oom_live()!=base) {
+            if(coarse)lis_matrix_destroy(coarse);
+            fprintf(stderr,"MFAMG Galerkin workspace OOM at %zu FAIL\n",fail_at);
+            return 1;
+        }
+    }
+    rc=lis_precon_mfamg_build_serial_coarse_for_test(
+        A,TEST_N/2,TEST_N/2,agg,NULL,NULL,NULL,prolong,0,&coarse);
+    if(rc || !coarse) return 1;
+    lis_matrix_destroy(coarse);
+    if(lis_test_oom_live()!=base) return 1;
+    puts("MFAMG Galerkin workspace OOM and retry PASS");
+    return 0;
+}
+#endif
+
 static int
 run_serial(void)
 {
@@ -3141,6 +3178,9 @@ run_serial(void)
     failed |=
         check_scalar_galerkin(
             A);
+#ifdef LIS_TEST_OOM
+    failed |= check_sparse_galerkin_workspace_oom(A);
+#endif
 
     failed |=
         check_multivector_galerkin(

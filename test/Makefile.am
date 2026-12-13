@@ -4,7 +4,9 @@ AM_FFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_LDFLAGS = $(AMDEFS)
 
 EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
-             testmatrixgeneration.c testsplitviewreal64.c testsequence.c
+             testmatrixgeneration.c testsplitviewreal64.c testsequence.c \
+             test_opencl_block_pencil.c test_opencl_isai_ls.c test_opencl_native_precon.c \
+             test_opencl_partition.c test_opencl_recycle_precon.c test_opencl_recycle_composite.c test_opencl_adaptive.c
 
 testdir = ${prefix}/share/examples/lis
 
@@ -422,6 +424,12 @@ testmfamgilutp_SOURCES = testmfamgilutp.c
 testmfamgilutp_LDADD = $(LDADD) -lm
 TESTS += testmfamgilutp$(EXEEXT)
 
+# Threaded ILUT and ILUT-RAS block factorization.
+test_PROGRAMS += testilutras
+testilutras_SOURCES = testilutras.c
+testilutras_LDADD = $(LDADD) -lm
+TESTS += testilutras$(EXEEXT)
+
 # Opt-in generic static condensation and contact-aware solver integration.
 test_PROGRAMS += testcondense_core testcomposite_core testcondense_lis testcondense_oom
 testcondense_core_SOURCES = testcondense_core.c
@@ -563,3 +571,32 @@ check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
 test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
+
+# Opt-in GPU correctness and matrix-residency regression; 77 means SKIP.
+if ENABLE_OPENCL
+  test_PROGRAMS += test_opencl_csr
+  test_opencl_csr_SOURCES = test_opencl_csr.c
+  test_opencl_csr_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+  test_opencl_csr_LDADD =
+  TESTS += test_opencl_csr$(EXEEXT)
+  test_PROGRAMS += test_opencl_cg bench_opencl_native
+  bench_opencl_native_SOURCES = bench_opencl_native.c
+  test_opencl_cg_SOURCES = test_opencl_cg.c
+  TESTS += test_opencl_cg$(EXEEXT)
+  test_PROGRAMS += test_opencl_fp32
+  test_opencl_fp32_SOURCES = test_opencl_fp32.c
+  test_opencl_fp32_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+  test_opencl_fp32_LDADD =
+  TESTS += test_opencl_fp32$(EXEEXT)
+if ENABLE_MPI
+  test_PROGRAMS += test_opencl_mpi
+  test_opencl_mpi_SOURCES = test_opencl_mpi.c
+  test_PROGRAMS += test_opencl_fp32_mpi
+  test_opencl_fp32_mpi_SOURCES = test_opencl_fp32_mpi.c
+else
+  test_PROGRAMS += test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
+  test_opencl_fp32_krylov_native_SOURCES = test_opencl_fp32_krylov_native.c
+  test_opencl_fp32_precon_native_SOURCES = test_opencl_fp32_precon_native.c
+endif
+endif
+

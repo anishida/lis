@@ -5,7 +5,23 @@ else
 endif
 SUBDIRS = include src $(MAYBE_TEST)
 
-EXTRA_DIST = doc/ilutp.md \
+EXTRA_DIST = test/bench_tracked_allocator.c \
+             doc/affine2-auto-session.md \
+             doc/amg-rigid-body-metadata.md \
+             doc/auto-session-real64.md \
+             doc/embedding-build-preflight.md \
+             doc/fea-embedding-integration.md \
+             doc/gesolve-session-real64.md \
+             doc/shared-split-rebind.md \
+             doc/tracked-payload-budget.md \
+             doc/generic-sparse-real64-view.md \
+             doc/certified-auto-recovery.md \
+             doc/typed-spectral-embedding.md \
+             doc/managed-sparse-fea-metadata.md \
+             examples/fea_embedding/CMakeLists.txt \
+             examples/fea_embedding/embedding_real64.c \
+             examples/fea_embedding/README.md \
+             doc/ilutp.md \
              doc/parametric-csr.md \
              doc/split-csr-import.md \
              doc/native-fallback.md \
@@ -767,3 +783,14 @@ EXTRA_DIST += tools/differential_schur_stdlib.py \
               doc/ilutp-symbolic.md test/testilutp_symbolic.c \
               test/testilutp_level_alloc.c test/testilutp_direct_fp32.c \
               test/test_native_nd.c test/test_native_nd_solver.c test/test_native_nd_alloc.c test/test_nd_unsplit.c test/test_native_nd_quality.c test/test_native_nd_guard_alloc.c
+
+EXTRA_DIST += configure-opencl.sh OPENCL.md tools/build_opencl_spirv.py tools/benchmark_opencl.py \
+              tools/calculix_matrixstorage_to_mtx.py tools/qualify_opencl.py test/test_opencl_tools.py \
+              OPENCL_AUDIT_FOLLOWUP.md tools/benchmark_opencl_reuse.py \
+              tools/benchmark_spmv_policy.py tools/benchmark_spmv_tune.py
+
+EXTRA_DIST += doc/opencl-fp32.md doc/opencl-upstream-review.md tools/qualify_opencl_fp32.py
+
+EXTRA_DIST += tools/install_opencl_autotools.sh tools/regenerate_opencl_autotools.sh
+
+EXTRA_DIST += doc/opencl-recycling-stage6.md tools/qualify_opencl_recycling.py

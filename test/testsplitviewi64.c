@@ -17,6 +17,39 @@ static int near_value(LIS_SCALAR value,double expected)
 #endif
 }
 
+static int check_i32_topology(void)
+{
+    const int32_t p[4]={1,2,3,3},j[2]={2,3},bad[2]={INT32_MIN,3};
+    const int32_t p0[4]={0,1,2,2},j0[2]={1,2};
+    const double d[3]={4,5,6},v[2]={-1,-2};
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t=NULL;
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW view=NULL;
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR x=NULL,y=NULL;
+    int failed=1;
+    if(lis_matrix_create_split_triangular_topology_i32(3,2,p,bad,1,&t)!=LIS_ERR_ILL_ARG || t)
+        goto done;
+    if(lis_matrix_create_split_triangular_topology_i32(3,2,p0,j0,0,&t))goto done;
+    lis_matrix_split_triangular_topology_destroy(t);t=NULL;
+    if(lis_matrix_create_split_triangular_topology_i32(3,2,p,j,1,&t) ||
+       lis_matrix_create_split_triangular_shared_view_real64(LIS_COMM_WORLD,t,d,v,NULL,&A,&view))
+        goto done;
+    lis_matrix_split_triangular_topology_destroy(t);t=NULL;
+    if(lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&y))goto done;
+    x->value[0]=1;x->value[1]=2;x->value[2]=3;
+    if(lis_matvec(A,x,y) || !near_value(y->value[0],2) ||
+       !near_value(y->value[1],3) || !near_value(y->value[2],14))goto done;
+    failed=0;
+done:
+    if(y)lis_vector_destroy(y);
+    if(x)lis_vector_destroy(x);
+    if(A)lis_matrix_destroy(A);
+    lis_matrix_split_triangular_shared_view_destroy(view);
+    lis_matrix_split_triangular_topology_destroy(t);
+    printf("SPLIT_TOPOLOGY_I32 %s\n",failed?"FAIL":"PASS");
+    return failed;
+}
+
 int main(int argc,char **argv)
 {
     const int64_t ptr[4]={1,2,3,3};
@@ -45,6 +78,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
+    if(check_i32_topology()){lis_finalize();return 1;}
 
     err=lis_matrix_create_split_triangular_view_i64(
         LIS_COMM_WORLD,3,2,ptr,index,diag,off,NULL,1,&A,&view);

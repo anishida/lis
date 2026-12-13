@@ -5903,7 +5903,9 @@ static int check_mfamg_sequence_configuration(void)
         "-mfamg_block_size 2",
         "-mfamg_fine_agg_factor 2",
         "-mfamg_vcycle_smooth_steps 2",
-        "-mfamg_deep_sibling_merge 1"
+        "-mfamg_deep_sibling_merge 1",
+        "-mfamg_galerkin_cache_mib 16",
+        "-mfamg_galerkin_cache_mib 0"
     };
     int failed=1;
 
@@ -5914,14 +5916,15 @@ static int check_mfamg_sequence_configuration(void)
        lis_solver_set_near_nullspace(s,1,&z) ||
        lis_solver_sequence_prepare_precon(A,s,&pc) || !pc)
         goto done;
-    for(i=0;i<4;i++)
+    for(i=0;i<(LIS_INT)(sizeof(updates)/sizeof(updates[0]));i++)
     {
         if(lis_solver_set_option(updates[i],s) ||
            lis_solver_sequence_prepare_precon(A,s,&pc) || !pc ||
            s->sequence_precon_mfamg_block_size!=s->mfamg_block_size ||
            s->sequence_precon_mfamg_fine_agg_factor!=s->mfamg_fine_agg_factor ||
            s->sequence_precon_mfamg_vcycle_smooth_steps!=s->mfamg_vcycle_smooth_steps ||
-           s->sequence_precon_mfamg_deep_sibling_merge!=s->mfamg_deep_sibling_merge)
+           s->sequence_precon_mfamg_deep_sibling_merge!=s->mfamg_deep_sibling_merge ||
+           s->sequence_precon_mfamg_galerkin_cache_mib!=s->mfamg_galerkin_cache_mib)
             goto done;
     }
     /* Replace the legacy basis without changing its dimension. */

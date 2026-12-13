@@ -34,6 +34,7 @@
 
 #include <math.h>
 #include <string.h>
+#include <stdint.h>
 
 #ifdef _COMPLEX
 #include <complex.h>
@@ -2861,5 +2862,228 @@ lis_eigen_general_complex_solve(
 
     return LIS_SUCCESS;
 
+#endif
+}
+
+/* Bounded block inverse subspace iteration. Positive K
+ * metric, symmetric B (mass or signed geometric stiffness).
+ * A caller-supplied shift can target the largest algebraic reciprocal
+ * modes when K^-1 B + shift I is positive semidefinite. No global
+ * spectral-ordering claim or SPD proof is implied by residual success. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+static int lis_pencil_csr_ok(LIS_MATRIX A)
+{
+    LIS_INT i,p,q,lo,hi;
+    if(!A || A->label!=LIS_LABEL_MATRIX || A->status<=LIS_MATRIX_ASSEMBLING ||
+       A->matrix_type!=LIS_MATRIX_CSR || A->nprocs!=1 || A->n<=0 ||
+       A->n!=A->gn || A->np!=A->n || A->is_scaled || A->is_splited ||
+       A->nnz<=0 || !A->ptr || !A->index || !A->value ||
+       A->ptr[0]!=0 || A->ptr[A->n]!=A->nnz)return 0;
+    for(i=0;i<A->n;++i){
+        if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || A->ptr[i+1]>A->nnz)return 0;
+        for(p=A->ptr[i];p<A->ptr[i+1];++p)
+            if(A->index[p]<0 || A->index[p]>=A->n || !isfinite(A->value[p]) ||
+               (p>A->ptr[i] && A->index[p]<=A->index[p-1]))return 0;
+    }
+    for(i=0;i<A->n;++i)for(p=A->ptr[i];p<A->ptr[i+1];++p){
+        q=A->index[p];lo=A->ptr[q];hi=A->ptr[q+1];
+        while(lo<hi){LIS_INT m=lo+(hi-lo)/2;if(A->index[m]<i)lo=m+1;else hi=m;}
+        if(lo==A->ptr[q+1] || A->index[lo]!=i || A->value[lo]!=A->value[p])return 0;
+    }
+    return 1;
+}
+static int lis_pencil_vector_ok(LIS_MATRIX a,LIS_VECTOR v)
+{
+    return v && v->label==LIS_LABEL_VECTOR && v->value && !v->is_scaled &&
+        v->precision==LIS_PRECISION_DEFAULT && v->n==a->n && v->np==a->np &&
+        v->gn==a->gn && v->is==a->is && v->ie==a->ie &&
+        v->nprocs==1 && v->comm==a->comm;
+}
+static int lis_pencil_range_overlap(const void *a,size_t na,const void *b,size_t nb)
+{
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    if(!na || !nb)return 0;
+    return x>=y?x-y<nb:y-x<na;
+}
+static int lis_pencil_overlaps_matrix(const void *out,size_t bytes,LIS_MATRIX a)
+{
+    return lis_pencil_range_overlap(out,bytes,a,sizeof(*a)) ||
+           lis_pencil_range_overlap(out,bytes,a->ptr,((size_t)a->n+1)*sizeof(*a->ptr)) ||
+           lis_pencil_range_overlap(out,bytes,a->index,(size_t)a->nnz*sizeof(*a->index)) ||
+           lis_pencil_range_overlap(out,bytes,a->value,(size_t)a->nnz*sizeof(*a->value));
+}
+static double lis_pencil_row(LIS_MATRIX a,LIS_VECTOR x,LIS_INT i)
+{
+    LIS_INT p;double v=0.;
+    for(p=a->ptr[i];p<a->ptr[i+1];++p)v+=a->value[p]*x->value[a->index[p]];
+    return v;
+}
+#endif
+LIS_INT lis_eigen_block_inverse_pencil(LIS_MATRIX K,LIS_MATRIX B,
+    LIS_INT width,LIS_INT wanted,LIS_VECTOR initial[],LIS_VECTOR ritz[],
+    LIS_REAL lambda[],LIS_REAL residual[],LIS_REAL shift,LIS_REAL tol,
+    LIS_INT outer_max,LIS_INT inner_budget,LIS_INT inner_restart,
+    LIS_REAL inner_tol,LIS_INT *outer_steps)
+{
+    return lis_eigen_block_inverse_pencil_ex(K,B,width,wanted,initial,ritz,
+        lambda,residual,shift,tol,outer_max,inner_budget,inner_restart,
+        inner_tol,NULL,NULL,outer_steps);
+}
+
+LIS_INT lis_eigen_block_inverse_pencil_ex(LIS_MATRIX K,LIS_MATRIX B,
+    LIS_INT width,LIS_INT wanted,LIS_VECTOR initial[],LIS_VECTOR ritz[],
+    LIS_REAL lambda[],LIS_REAL residual[],LIS_REAL shift,LIS_REAL tol,
+    LIS_INT outer_max,LIS_INT inner_budget,LIS_INT inner_restart,
+    LIS_REAL inner_tol,LIS_BLOCK_FGMRES_PRECON precon,void *user_data,
+    LIS_INT *outer_steps)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || \
+    defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+    (void)K;(void)B;(void)width;(void)wanted;(void)initial;(void)ritz;
+    (void)lambda;(void)residual;(void)shift;(void)tol;(void)outer_max;
+    (void)inner_budget;(void)inner_restart;(void)inner_tol;(void)outer_steps;
+    (void)precon;(void)user_data;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    enum {MAX=LIS_BLOCK_INVERSE_MAX_WIDTH};
+    LIS_VECTOR W[MAX]={0},KW[MAX]={0},Q[MAX]={0},KQ[MAX]={0},rhs[MAX]={0},R[MAX]={0};
+    double g[MAX*MAX],eval[MAX],evec[MAX*MAX],transform[MAX*MAX],coeff[MAX*MAX];
+    double lam[MAX],rel[MAX],inner_rel[MAX],errmax,kv,bv,rn,kn,bn,dot;
+    LIS_INT i,j,k,p,t,rank,sweeps,dirs,batches,err=LIS_ERR_ILL_ARG,selected[MAX],best;
+    size_t bytes,outbytes[3];const void *out[3];int converged;
+    if(!outer_steps || !initial || !ritz || !lambda || !residual ||
+       width<2 || width>MAX || wanted<1 || wanted>width ||
+       outer_max<1 || outer_max>256 || inner_budget<width || inner_budget>4096 ||
+       inner_restart<width || inner_restart>64 || !isfinite(shift) || shift<0. ||
+       !isfinite(tol) || tol<=0. || !isfinite(inner_tol) || inner_tol<=0. ||
+       inner_tol>=tol || !K || K->n<=width ||
+       (uint64_t)K->n>(UINT64_C(128)*1024*1024)/(6*(uint64_t)width*sizeof(double)) ||
+       !lis_pencil_csr_ok(K) || !lis_pencil_csr_ok(B) ||
+       K->n!=B->n || K->comm!=B->comm)return LIS_ERR_ILL_ARG;
+    bytes=(size_t)K->n*sizeof(double);
+    out[0]=lambda;out[1]=residual;out[2]=outer_steps;
+    outbytes[0]=outbytes[1]=(size_t)wanted*sizeof(LIS_REAL);outbytes[2]=sizeof(*outer_steps);
+    for(j=0;j<width;++j){
+        if(!lis_pencil_vector_ok(K,initial[j]))return LIS_ERR_ILL_ARG;
+        for(i=0;i<K->n;++i)if(!isfinite(initial[j]->value[i]))return LIS_ERR_ILL_ARG;
+    }
+    for(j=0;j<wanted;++j){
+        const void *dst;
+        if(!lis_pencil_vector_ok(K,ritz[j]))return LIS_ERR_ILL_ARG;
+        dst=ritz[j]->value;
+        if(lis_pencil_overlaps_matrix(dst,bytes,K) || lis_pencil_overlaps_matrix(dst,bytes,B) ||
+           lis_pencil_range_overlap(dst,bytes,initial,(size_t)width*sizeof(*initial)) ||
+           lis_pencil_range_overlap(dst,bytes,ritz,(size_t)wanted*sizeof(*ritz)))return LIS_ERR_ILL_ARG;
+        for(k=0;k<width;++k)
+            if(lis_pencil_range_overlap(dst,bytes,initial[k]->value,bytes) ||
+               lis_pencil_range_overlap(dst,bytes,initial[k],sizeof(*initial[k])))return LIS_ERR_ILL_ARG;
+        for(k=0;k<wanted;++k){
+            if(!lis_pencil_vector_ok(K,ritz[k]) ||
+               lis_pencil_range_overlap(dst,bytes,ritz[k],sizeof(*ritz[k])) ||
+               (k!=j && lis_pencil_range_overlap(dst,bytes,ritz[k]->value,bytes)))return LIS_ERR_ILL_ARG;
+        }
+    }
+    for(j=0;j<3;++j){
+        if(lis_pencil_overlaps_matrix(out[j],outbytes[j],K) ||
+           lis_pencil_overlaps_matrix(out[j],outbytes[j],B) ||
+           lis_pencil_range_overlap(out[j],outbytes[j],initial,(size_t)width*sizeof(*initial)) ||
+           lis_pencil_range_overlap(out[j],outbytes[j],ritz,(size_t)wanted*sizeof(*ritz)))return LIS_ERR_ILL_ARG;
+        for(k=0;k<j;++k)
+            if(lis_pencil_range_overlap(out[j],outbytes[j],out[k],outbytes[k]))return LIS_ERR_ILL_ARG;
+        for(k=0;k<width;++k)
+            if(lis_pencil_range_overlap(out[j],outbytes[j],initial[k]->value,bytes) ||
+               lis_pencil_range_overlap(out[j],outbytes[j],initial[k],sizeof(*initial[k])))return LIS_ERR_ILL_ARG;
+        for(k=0;k<wanted;++k)
+            if(lis_pencil_range_overlap(out[j],outbytes[j],ritz[k]->value,bytes) ||
+               lis_pencil_range_overlap(out[j],outbytes[j],ritz[k],sizeof(*ritz[k])))return LIS_ERR_ILL_ARG;
+    }
+    for(j=0;j<width;++j){
+        if((err=lis_vector_duplicate(K,&W[j])) || (err=lis_vector_duplicate(K,&KW[j])) ||
+           (err=lis_vector_duplicate(K,&Q[j])) || (err=lis_vector_duplicate(K,&KQ[j])) ||
+           (err=lis_vector_duplicate(K,&rhs[j])) || (err=lis_vector_duplicate(K,&R[j])))goto done;
+        if((err=lis_vector_copy(initial[j],W[j])))goto done;
+    }
+    for(t=0;t<outer_max;++t){
+        err=lis_eigen_block_brank_deflate(K,width,width,W,KW,Q,KQ,1e-12,
+            &rank,g,eval,evec,transform);
+        if(err)goto done;
+        if(rank!=width){err=LIS_BREAKDOWN;goto done;}
+        err=lis_eigen_block_bgram(B,width,Q,width,Q,rhs,g);if(err)goto done;
+        for(i=0;i<width;++i)for(j=i;j<width;++j){
+            double a=g[i*width+j],b=g[j*width+i];
+            if(!isfinite(a) || !isfinite(b) || fabs(a-b)>1e-9*fmax(1.,fmax(fabs(a),fabs(b)))){
+                err=LIS_BREAKDOWN;goto done;
+            }
+            g[i*width+j]=g[j*width+i]=.5*a+.5*b;
+        }
+        err=lis_eigen_projected_solve(width,g,eval,evec,&sweeps,&errmax);if(err)goto done;
+        for(k=0;k<width;++k)if(!isfinite(eval[k])){err=LIS_BREAKDOWN;goto done;}
+        memset(selected,0,sizeof(selected));converged=1;
+        for(j=0;j<wanted;++j){
+            best=-1;
+            for(k=0;k<width;++k)
+                if(!selected[k] && isfinite(eval[k]) && (best<0 || eval[k]>eval[best]))best=k;
+            if(best<0){err=LIS_BREAKDOWN;goto done;}
+            if(eval[best]<=0.){
+                /* An indefinite B can initially have too few positive Ritz
+                 * values. The shifted iteration can improve this subspace;
+                 * only a terminal shortage prevents certification. */
+                if(t+1==outer_max){err=LIS_BREAKDOWN;goto done;}
+                goto advance;
+            }
+            selected[best]=1;lam[j]=1./eval[best];
+            if(!isfinite(lam[j])){err=LIS_BREAKDOWN;goto done;}
+            for(i=0;i<width;++i)coeff[i*wanted+j]=evec[i*width+best];
+        }
+        err=lis_eigen_ritz_reconstruct(width,Q,wanted,coeff,wanted,R);if(err)goto done;
+        for(j=0;j<wanted;++j){
+            rn=kn=bn=0.;
+            for(i=0;i<K->n;++i){
+                kv=lis_pencil_row(K,R[j],i);bv=lis_pencil_row(B,R[j],i);
+                rn=hypot(rn,kv-lam[j]*bv);kn=hypot(kn,kv);bn=hypot(bn,bv);
+            }
+            if(!(kn+fabs(lam[j])*bn>0.) || !isfinite(kn+fabs(lam[j])*bn)){
+                err=LIS_BREAKDOWN;goto done;
+            }
+            rel[j]=rn/(kn+fabs(lam[j])*bn);
+            if(!isfinite(rel[j])){err=LIS_BREAKDOWN;goto done;}
+            if(rel[j]>tol)converged=0;
+            for(k=0;k<=j;++k){
+                dot=0.;
+                for(i=0;i<K->n;++i)dot+=R[k]->value[i]*lis_pencil_row(K,R[j],i);
+                if(!isfinite(dot) || fabs(dot-(j==k?1.:0.))>1e-8){
+                    err=LIS_BREAKDOWN;goto done;
+                }
+            }
+        }
+        if(converged){
+            /* Output arrays remain untouched until all original-pencil
+             * and metric checks have passed. */
+            for(j=0;j<wanted;++j)memcpy(ritz[j]->value,R[j]->value,bytes);
+            memcpy(lambda,lam,(size_t)wanted*sizeof(double));
+            memcpy(residual,rel,(size_t)wanted*sizeof(double));
+            *outer_steps=t+1;err=LIS_SUCCESS;goto done;
+        }
+        if(t+1==outer_max)break;
+advance:
+        /* rhs already holds BQ; KQ is available from metric normalization.
+         * K W=(B+shift K)Q. Existing native Block FGMRES owns certification. */
+        for(j=0;j<width;++j){
+            if((err=lis_vector_axpy(shift,KQ[j],rhs[j])) ||
+               (err=lis_vector_set_all(0.,W[j])))goto done;
+        }
+        err=lis_solve_block_fgmres(K,width,rhs,W,inner_budget,inner_restart,inner_tol,
+            precon,user_data,&dirs,&batches,inner_rel);
+        if(err)goto done;
+    }
+    err=LIS_MAXITER;
+done:
+    for(p=0;p<width;++p){
+        if(W[p])lis_vector_destroy(W[p]);if(KW[p])lis_vector_destroy(KW[p]);
+        if(Q[p])lis_vector_destroy(Q[p]);if(KQ[p])lis_vector_destroy(KQ[p]);
+        if(rhs[p])lis_vector_destroy(rhs[p]);if(R[p])lis_vector_destroy(R[p]);
+    }
+    return err;
 #endif
 }

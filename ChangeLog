@@ -1,3 +1,16 @@
+Version 2.2.0 (December 13, 2026)
+
+  - Added an opt-in FEA profile selector and two CPU profiles for nonlinear structural problems (thanks to Rafal Brzegowy).
+  - Added block ILUT and additive Schwarz preconditioners with arena memory allocation (thanks to Caio Souza).
+  - Improved OpenMP scalability and block scheduling for incomplete LU factorizations (thanks to Rafal Brzegowy).
+  - Added strict input checks to reject duplicate off-diagonal entries within factor blocks (thanks to Rafal Brzegowy).
+  - Fixed a duplicate workspace allocation bug during sparse matrix assembly (thanks to Rafal Brzegowy).
+  - Added an opt-in OpenCL backend supporting single, double, and mixed precision solvers (thanks to Rafal Brzegowy).
+  - Added optional SELL matrix storage and block Krylov solvers for OpenCL execution (thanks to Rafal Brzegowy).
+  - Added explicit sparse and block preconditioners along with subspace recycling for OpenCL (thanks to Rafal Brzegowy).
+  - Added managed sparse matrix and solver sessions for external finite element applications (thanks to Rafal Brzegowy).
+  - Added certified preconditioning snapshot reuse and trial rollback lifecycles for nonlinear sequences (thanks to Rafal Brzegowy).
+
 Version 2.1.27 (December 8, 2026)
 
   - Fixed an uninitialized memory read in lis_text2args() and dangling output pointers on failed preconditioner creation (thanks to Rafal Brzegowy).

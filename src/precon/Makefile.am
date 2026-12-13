@@ -7,6 +7,7 @@ lis_precon_iluc.c \
 lis_precon_iluk.c \
 lis_precon_ilut.c \
 lis_precon_ilut_ras.c \
+lis_precon_ilutblk.c \
 lis_precon_is.c \
 lis_precon_jacobi.c \
 lis_precon_mfamg.c \
@@ -32,5 +33,5 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) \
 	$(AM_CFLAGS) $(CFLAGS)
 
 # Included by lis_precon_mfamg.c; distribute with release archives.
-EXTRA_DIST = lis_mfamg_star_schur.inc lis_precon_ilutp.inc lis_ilut_min_degree.inc lis_ilut_nested_dissection.inc lis_ilut_order_select.inc lis_ilutp_refactor.inc lis_precon_kkt.inc
+EXTRA_DIST = lis_mfamg_star_schur.inc lis_precon_ilutp.inc lis_ilut_min_degree.inc lis_ilut_nested_dissection.inc lis_ilut_order_select.inc lis_ilutp_refactor.inc lis_precon_kkt.inc lis_ilut_ras_export.h
 

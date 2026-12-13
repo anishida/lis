@@ -846,6 +846,20 @@ static int check_native_fallback(void)
     FB_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg==sg1 && vg==vg1);
     for(i=0;i<6;i++)FB_CHECK(A->value[i]==saved[i]);
     for(i=0;i<4;i++)FB_CHECK(b->value[i]==rhs[i]);
+    {
+        double in[4],out[4]={99,99,99,99},bad[4]={1,NAN,3,4};
+        for(i=0;i<4;i++)in[i]=(double)rhs[i];
+        FB_CHECK(lis_solve_fallback_real64(A,in,out,4,3,stages,1,1e-10,&report)!=LIS_SUCCESS);
+        for(i=0;i<4;i++)FB_CHECK(out[i]==99);
+        FB_CHECK(!lis_solve_fallback_real64(A,in,in,4,3,stages,13,1e-10,&report));
+        FB_CHECK(report.accepted_stage==1 && report.attempts==2);
+        for(i=0;i<4;i++)FB_CHECK(fabs(in[i]-(double)(i+1))<1e-8);
+        FB_CHECK(lis_solve_fallback_real64(A,bad,out,4,3,stages,13,1e-10,&report)==LIS_ERR_ILL_ARG);
+        for(i=0;i<4;i++)FB_CHECK(out[i]==99);
+        FB_CHECK(lis_solve_fallback_real64(A,in,(double *)A->value,4,3,stages,13,1e-10,&report)==LIS_ERR_ILL_ARG);
+        FB_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg==sg1 && vg==vg1);
+        for(i=0;i<6;i++)FB_CHECK(A->value[i]==saved[i]);
+    }
     FB_CHECK(!lis_vector_set_all(0,b) && !lis_vector_set_all(99,x));
     FB_CHECK(!lis_solve_fallback(A,b,x,1,stages,1,1e-10,&report));
     FB_CHECK(report.attempts==1 && report.accepted_stage==0 && report.attempt[0].physical_residual==0);

@@ -167,18 +167,20 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgfineagg$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
-	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT)
+	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
+	$(am__EXEEXT_6) $(am__EXEEXT_7) $(am__EXEEXT_8)
 @ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_1 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
 @ENABLE_FORTRAN_TRUE@am__append_2 = etest1f etest4f test1f test4f test7f
 @ENABLE_F90_TRUE@am__append_3 = test2f test6f 
@@ -216,6 +218,16 @@ F77LINK = $(LIBTOOL) $(AM_V_lt) --tag=F77 $(AM_LIBTOOLFLAGS) \
 @ENABLE_OOM_TESTS_TRUE@	testuserrowoom$(EXEEXT)
 @ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_7 = testoommpiscale
 @ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_8 = testoommpiscale$(EXEEXT)
+
+# Opt-in GPU correctness and matrix-residency regression; 77 means SKIP.
+@ENABLE_OPENCL_TRUE@am__append_9 = test_opencl_csr test_opencl_cg \
+@ENABLE_OPENCL_TRUE@	bench_opencl_native test_opencl_fp32
+@ENABLE_OPENCL_TRUE@am__append_10 = test_opencl_csr$(EXEEXT) \
+@ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT) \
+@ENABLE_OPENCL_TRUE@	test_opencl_fp32$(EXEEXT)
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__append_11 = test_opencl_mpi \
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@	test_opencl_fp32_mpi
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_12 = test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
 subdir = test
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/m4/libtool.m4 \
@@ -243,15 +255,30 @@ am__installdirs = "$(DESTDIR)$(bindir)" "$(DESTDIR)$(testdir)" \
 @ENABLE_FORTRAN_TRUE@	test7f$(EXEEXT)
 @ENABLE_F90_TRUE@am__EXEEXT_4 = test2f$(EXEEXT) test6f$(EXEEXT)
 @ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__EXEEXT_5 = test8f$(EXEEXT)
+@ENABLE_OPENCL_TRUE@am__EXEEXT_6 = test_opencl_csr$(EXEEXT) \
+@ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT) \
+@ENABLE_OPENCL_TRUE@	bench_opencl_native$(EXEEXT) \
+@ENABLE_OPENCL_TRUE@	test_opencl_fp32$(EXEEXT)
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__EXEEXT_7 =  \
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@	test_opencl_mpi$(EXEEXT) \
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@	test_opencl_fp32_mpi$(EXEEXT)
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__EXEEXT_8 = test_opencl_fp32_krylov_native$(EXEEXT) \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@	test_opencl_fp32_precon_native$(EXEEXT)
 PROGRAMS = $(bin_PROGRAMS) $(test_PROGRAMS)
-am_benchautojacobirefresh_OBJECTS = benchautojacobirefresh.$(OBJEXT)
-benchautojacobirefresh_OBJECTS = $(am_benchautojacobirefresh_OBJECTS)
-benchautojacobirefresh_LDADD = $(LDADD)
-benchautojacobirefresh_DEPENDENCIES =
+am__bench_opencl_native_SOURCES_DIST = bench_opencl_native.c
+@ENABLE_OPENCL_TRUE@am_bench_opencl_native_OBJECTS =  \
+@ENABLE_OPENCL_TRUE@	bench_opencl_native.$(OBJEXT)
+bench_opencl_native_OBJECTS = $(am_bench_opencl_native_OBJECTS)
+bench_opencl_native_LDADD = $(LDADD)
+bench_opencl_native_DEPENDENCIES =
 AM_V_lt = $(am__v_lt_@AM_V@)
 am__v_lt_ = $(am__v_lt_@AM_DEFAULT_V@)
 am__v_lt_0 = --silent
 am__v_lt_1 = 
+am_benchautojacobirefresh_OBJECTS = benchautojacobirefresh.$(OBJEXT)
+benchautojacobirefresh_OBJECTS = $(am_benchautojacobirefresh_OBJECTS)
+benchautojacobirefresh_LDADD = $(LDADD)
+benchautojacobirefresh_DEPENDENCIES =
 am_benchfrozenilut_OBJECTS = benchfrozenilut.$(OBJEXT)
 benchfrozenilut_OBJECTS = $(am_benchfrozenilut_OBJECTS)
 benchfrozenilut_LDADD = $(LDADD)
@@ -529,6 +556,45 @@ am_test_krylov_workspace_OBJECTS = test_krylov_workspace.$(OBJEXT)
 test_krylov_workspace_OBJECTS = $(am_test_krylov_workspace_OBJECTS)
 test_krylov_workspace_LDADD = $(LDADD)
 test_krylov_workspace_DEPENDENCIES =
+am__test_opencl_cg_SOURCES_DIST = test_opencl_cg.c
+@ENABLE_OPENCL_TRUE@am_test_opencl_cg_OBJECTS =  \
+@ENABLE_OPENCL_TRUE@	test_opencl_cg.$(OBJEXT)
+test_opencl_cg_OBJECTS = $(am_test_opencl_cg_OBJECTS)
+test_opencl_cg_LDADD = $(LDADD)
+test_opencl_cg_DEPENDENCIES =
+am__test_opencl_csr_SOURCES_DIST = test_opencl_csr.c
+@ENABLE_OPENCL_TRUE@am_test_opencl_csr_OBJECTS =  \
+@ENABLE_OPENCL_TRUE@	test_opencl_csr-test_opencl_csr.$(OBJEXT)
+test_opencl_csr_OBJECTS = $(am_test_opencl_csr_OBJECTS)
+test_opencl_csr_DEPENDENCIES =
+am__test_opencl_fp32_SOURCES_DIST = test_opencl_fp32.c
+@ENABLE_OPENCL_TRUE@am_test_opencl_fp32_OBJECTS = test_opencl_fp32-test_opencl_fp32.$(OBJEXT)
+test_opencl_fp32_OBJECTS = $(am_test_opencl_fp32_OBJECTS)
+test_opencl_fp32_DEPENDENCIES =
+am__test_opencl_fp32_krylov_native_SOURCES_DIST =  \
+	test_opencl_fp32_krylov_native.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_fp32_krylov_native_OBJECTS = test_opencl_fp32_krylov_native.$(OBJEXT)
+test_opencl_fp32_krylov_native_OBJECTS =  \
+	$(am_test_opencl_fp32_krylov_native_OBJECTS)
+test_opencl_fp32_krylov_native_LDADD = $(LDADD)
+test_opencl_fp32_krylov_native_DEPENDENCIES =
+am__test_opencl_fp32_mpi_SOURCES_DIST = test_opencl_fp32_mpi.c
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am_test_opencl_fp32_mpi_OBJECTS = test_opencl_fp32_mpi.$(OBJEXT)
+test_opencl_fp32_mpi_OBJECTS = $(am_test_opencl_fp32_mpi_OBJECTS)
+test_opencl_fp32_mpi_LDADD = $(LDADD)
+test_opencl_fp32_mpi_DEPENDENCIES =
+am__test_opencl_fp32_precon_native_SOURCES_DIST =  \
+	test_opencl_fp32_precon_native.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_fp32_precon_native_OBJECTS = test_opencl_fp32_precon_native.$(OBJEXT)
+test_opencl_fp32_precon_native_OBJECTS =  \
+	$(am_test_opencl_fp32_precon_native_OBJECTS)
+test_opencl_fp32_precon_native_LDADD = $(LDADD)
+test_opencl_fp32_precon_native_DEPENDENCIES =
+am__test_opencl_mpi_SOURCES_DIST = test_opencl_mpi.c
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am_test_opencl_mpi_OBJECTS = test_opencl_mpi.$(OBJEXT)
+test_opencl_mpi_OBJECTS = $(am_test_opencl_mpi_OBJECTS)
+test_opencl_mpi_LDADD = $(LDADD)
+test_opencl_mpi_DEPENDENCIES =
 am_testabi_OBJECTS = testabi.$(OBJEXT)
 testabi_OBJECTS = $(am_testabi_OBJECTS)
 testabi_LDADD = $(LDADD)
@@ -726,6 +792,9 @@ am_testilutp_OBJECTS = testilutp.$(OBJEXT)
 testilutp_OBJECTS = $(am_testilutp_OBJECTS)
 testilutp_LDADD = $(LDADD)
 testilutp_DEPENDENCIES =
+am_testilutras_OBJECTS = testilutras.$(OBJEXT)
+testilutras_OBJECTS = $(am_testilutras_OBJECTS)
+testilutras_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testjacobiuser_OBJECTS = testjacobiuser.$(OBJEXT)
 testjacobiuser_OBJECTS = $(am_testjacobiuser_OBJECTS)
 testjacobiuser_LDADD = $(LDADD)
@@ -1130,7 +1199,8 @@ am__v_at_1 =
 DEFAULT_INCLUDES = -I.@am__isrc@ -I$(top_builddir)/include
 depcomp = $(SHELL) $(top_srcdir)/config/depcomp
 am__maybe_remake_depfiles = depfiles
-am__depfiles_remade = ./$(DEPDIR)/benchautojacobirefresh.Po \
+am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
+	./$(DEPDIR)/benchautojacobirefresh.Po \
 	./$(DEPDIR)/benchfrozenilut.Po ./$(DEPDIR)/benchilutp.Po \
 	./$(DEPDIR)/benchilutpequil.Po ./$(DEPDIR)/etest1.Po \
 	./$(DEPDIR)/etest2.Po ./$(DEPDIR)/etest3.Po \
@@ -1163,7 +1233,14 @@ am__depfiles_remade = ./$(DEPDIR)/benchautojacobirefresh.Po \
 	./$(DEPDIR)/test_krylov_stress.Po \
 	./$(DEPDIR)/test_krylov_unified.Po \
 	./$(DEPDIR)/test_krylov_window.Po \
-	./$(DEPDIR)/test_krylov_workspace.Po ./$(DEPDIR)/testabi.Po \
+	./$(DEPDIR)/test_krylov_workspace.Po \
+	./$(DEPDIR)/test_opencl_cg.Po \
+	./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po \
+	./$(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po \
+	./$(DEPDIR)/test_opencl_fp32_krylov_native.Po \
+	./$(DEPDIR)/test_opencl_fp32_mpi.Po \
+	./$(DEPDIR)/test_opencl_fp32_precon_native.Po \
+	./$(DEPDIR)/test_opencl_mpi.Po ./$(DEPDIR)/testabi.Po \
 	./$(DEPDIR)/testbicgstablinit.Po ./$(DEPDIR)/testblockgram.Po \
 	./$(DEPDIR)/testblockorthogonal.Po \
 	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testbreakretry.Po \
@@ -1201,7 +1278,8 @@ am__depfiles_remade = ./$(DEPDIR)/benchautojacobirefresh.Po \
 	./$(DEPDIR)/testhybridnested.Po \
 	./$(DEPDIR)/testilucbsrsmoke.Po ./$(DEPDIR)/testilupivot.Po \
 	./$(DEPDIR)/testilutequil.Po ./$(DEPDIR)/testilutp.Po \
-	./$(DEPDIR)/testjacobiuser.Po ./$(DEPDIR)/testkrylovrobust.Po \
+	./$(DEPDIR)/testilutras.Po ./$(DEPDIR)/testjacobiuser.Po \
+	./$(DEPDIR)/testkrylovrobust.Po \
 	./$(DEPDIR)/testmatrixautosession.Po \
 	./$(DEPDIR)/testmatrixgeneration.Po \
 	./$(DEPDIR)/testmatrixgraph.Po \
@@ -1309,7 +1387,8 @@ AM_V_CCLD = $(am__v_CCLD_@AM_V@)
 am__v_CCLD_ = $(am__v_CCLD_@AM_DEFAULT_V@)
 am__v_CCLD_0 = @echo "  CCLD    " $@;
 am__v_CCLD_1 = 
-SOURCES = $(benchautojacobirefresh_SOURCES) $(benchfrozenilut_SOURCES) \
+SOURCES = $(bench_opencl_native_SOURCES) \
+	$(benchautojacobirefresh_SOURCES) $(benchfrozenilut_SOURCES) \
 	$(benchilutp_SOURCES) $(benchilutpequil_SOURCES) \
 	$(esolve_SOURCES) $(esolver_SOURCES) $(etest1_SOURCES) \
 	$(etest1f_SOURCES) $(etest2_SOURCES) $(etest3_SOURCES) \
@@ -1340,7 +1419,12 @@ SOURCES = $(benchautojacobirefresh_SOURCES) $(benchfrozenilut_SOURCES) \
 	$(test_krylov_semidefinite_SOURCES) \
 	$(test_krylov_sparse_SOURCES) $(test_krylov_stress_SOURCES) \
 	$(test_krylov_unified_SOURCES) $(test_krylov_window_SOURCES) \
-	$(test_krylov_workspace_SOURCES) $(testabi_SOURCES) \
+	$(test_krylov_workspace_SOURCES) $(test_opencl_cg_SOURCES) \
+	$(test_opencl_csr_SOURCES) $(test_opencl_fp32_SOURCES) \
+	$(test_opencl_fp32_krylov_native_SOURCES) \
+	$(test_opencl_fp32_mpi_SOURCES) \
+	$(test_opencl_fp32_precon_native_SOURCES) \
+	$(test_opencl_mpi_SOURCES) $(testabi_SOURCES) \
 	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
 	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
 	$(testbreakretry_SOURCES) $(testcapabilities_SOURCES) \
@@ -1365,8 +1449,9 @@ SOURCES = $(benchautojacobirefresh_SOURCES) $(benchfrozenilut_SOURCES) \
 	$(testhalfprobe_SOURCES) $(testhalfstorage_SOURCES) \
 	$(testhybridnested_SOURCES) $(testilucbsrsmoke_SOURCES) \
 	$(testilupivot_SOURCES) $(testilutequil_SOURCES) \
-	$(testilutp_SOURCES) $(testjacobiuser_SOURCES) \
-	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
+	$(testilutp_SOURCES) $(testilutras_SOURCES) \
+	$(testjacobiuser_SOURCES) $(testkrylovrobust_SOURCES) \
+	$(testmatrixautosession_SOURCES) \
 	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
 	$(testmatrixmaterialize_SOURCES) \
 	$(testmatrixmaterializeomp_SOURCES) \
@@ -1418,10 +1503,10 @@ SOURCES = $(benchautojacobirefresh_SOURCES) $(benchfrozenilut_SOURCES) \
 	$(testusertfqmrcallback_SOURCES) $(testvectornrm2mpi_SOURCES) \
 	$(testvectorreal64_SOURCES) $(testwarmstart_SOURCES) \
 	$(testworkcompat_SOURCES) $(testworkreuse_SOURCES)
-DIST_SOURCES = $(benchautojacobirefresh_SOURCES) \
-	$(benchfrozenilut_SOURCES) $(benchilutp_SOURCES) \
-	$(benchilutpequil_SOURCES) $(esolve_SOURCES) \
-	$(esolver_SOURCES) $(etest1_SOURCES) \
+DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
+	$(benchautojacobirefresh_SOURCES) $(benchfrozenilut_SOURCES) \
+	$(benchilutp_SOURCES) $(benchilutpequil_SOURCES) \
+	$(esolve_SOURCES) $(esolver_SOURCES) $(etest1_SOURCES) \
 	$(am__etest1f_SOURCES_DIST) $(etest2_SOURCES) \
 	$(etest3_SOURCES) $(etest4_SOURCES) \
 	$(am__etest4f_SOURCES_DIST) $(etest5_SOURCES) \
@@ -1451,7 +1536,14 @@ DIST_SOURCES = $(benchautojacobirefresh_SOURCES) \
 	$(test_krylov_semidefinite_SOURCES) \
 	$(test_krylov_sparse_SOURCES) $(test_krylov_stress_SOURCES) \
 	$(test_krylov_unified_SOURCES) $(test_krylov_window_SOURCES) \
-	$(test_krylov_workspace_SOURCES) $(testabi_SOURCES) \
+	$(test_krylov_workspace_SOURCES) \
+	$(am__test_opencl_cg_SOURCES_DIST) \
+	$(am__test_opencl_csr_SOURCES_DIST) \
+	$(am__test_opencl_fp32_SOURCES_DIST) \
+	$(am__test_opencl_fp32_krylov_native_SOURCES_DIST) \
+	$(am__test_opencl_fp32_mpi_SOURCES_DIST) \
+	$(am__test_opencl_fp32_precon_native_SOURCES_DIST) \
+	$(am__test_opencl_mpi_SOURCES_DIST) $(testabi_SOURCES) \
 	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
 	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
 	$(testbreakretry_SOURCES) $(testcapabilities_SOURCES) \
@@ -1477,8 +1569,8 @@ DIST_SOURCES = $(benchautojacobirefresh_SOURCES) \
 	$(testhalfstorage_SOURCES) $(testhybridnested_SOURCES) \
 	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
 	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
-	$(testjacobiuser_SOURCES) $(testkrylovrobust_SOURCES) \
-	$(testmatrixautosession_SOURCES) \
+	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
+	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
 	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
 	$(testmatrixmaterialize_SOURCES) \
 	$(testmatrixmaterializeomp_SOURCES) \
@@ -1906,8 +1998,11 @@ EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx \
 	testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
 	testmatrixgeneration.c testsplitviewreal64.c testsequence.c \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh \
+	test_opencl_block_pencil.c test_opencl_isai_ls.c \
+	test_opencl_native_precon.c test_opencl_partition.c \
+	test_opencl_recycle_precon.c test_opencl_recycle_composite.c \
+	test_opencl_adaptive.c testca_mfamg_ilutp.sh \
+	testca_mfamg_profiles.sh testcondense_differential.sh \
 	../examples/fea_quickstart/test_block_pcg.c \
 	../examples/fea_quickstart/test_kkt_dense.c \
 	../examples/fea_quickstart/fea_dof_scale.h \
@@ -2155,20 +2250,22 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
-	testmfamgilutp$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
-	testca_mfamg_profiles.sh testcondense_differential.sh \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
+	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
+	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
-	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT)
+	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
+	$(am__append_10)
 testthreads_SOURCES = testthreads.c
 testfgcrodr_SOURCES = testfgcrodr.c
 testfgcrodrmaxiter_SOURCES = testfgcrodrmaxiter.c
@@ -2222,6 +2319,8 @@ testmfamgfineagg_LDADD = $(LDADD) -lm
 testmfamgdeepmerge_SOURCES = testmfamgdeepmerge.c
 testmfamgilutp_SOURCES = testmfamgilutp.c
 testmfamgilutp_LDADD = $(LDADD) -lm
+testilutras_SOURCES = testilutras.c
+testilutras_LDADD = $(LDADD) -lm
 testcondense_core_SOURCES = testcondense_core.c
 testcondense_core_LDADD = $(LDADD) -lm
 testcondense_oom_SOURCES = testcondense_oom.c
@@ -2268,6 +2367,18 @@ testuserserialcontract_SOURCES = testuserserialcontract.c
 testuserserialcontract_LDADD = $(LDADD) -lm
 testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
+@ENABLE_OPENCL_TRUE@test_opencl_csr_SOURCES = test_opencl_csr.c
+@ENABLE_OPENCL_TRUE@test_opencl_csr_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+@ENABLE_OPENCL_TRUE@test_opencl_csr_LDADD = 
+@ENABLE_OPENCL_TRUE@bench_opencl_native_SOURCES = bench_opencl_native.c
+@ENABLE_OPENCL_TRUE@test_opencl_cg_SOURCES = test_opencl_cg.c
+@ENABLE_OPENCL_TRUE@test_opencl_fp32_SOURCES = test_opencl_fp32.c
+@ENABLE_OPENCL_TRUE@test_opencl_fp32_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+@ENABLE_OPENCL_TRUE@test_opencl_fp32_LDADD = 
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@test_opencl_mpi_SOURCES = test_opencl_mpi.c
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@test_opencl_fp32_mpi_SOURCES = test_opencl_fp32_mpi.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_fp32_krylov_native_SOURCES = test_opencl_fp32_krylov_native.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_fp32_precon_native_SOURCES = test_opencl_fp32_precon_native.c
 all: all-am
 
 .SUFFIXES:
@@ -2393,6 +2504,10 @@ uninstall-testPROGRAMS:
 clean-testPROGRAMS:
 	$(am__rm_f) $(test_PROGRAMS)
 	test -z "$(EXEEXT)" || $(am__rm_f) $(test_PROGRAMS:$(EXEEXT)=)
+
+bench_opencl_native$(EXEEXT): $(bench_opencl_native_OBJECTS) $(bench_opencl_native_DEPENDENCIES) $(EXTRA_bench_opencl_native_DEPENDENCIES) 
+	@rm -f bench_opencl_native$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(bench_opencl_native_OBJECTS) $(bench_opencl_native_LDADD) $(LIBS)
 
 benchautojacobirefresh$(EXEEXT): $(benchautojacobirefresh_OBJECTS) $(benchautojacobirefresh_DEPENDENCIES) $(EXTRA_benchautojacobirefresh_DEPENDENCIES) 
 	@rm -f benchautojacobirefresh$(EXEEXT)
@@ -2658,6 +2773,34 @@ test_krylov_workspace$(EXEEXT): $(test_krylov_workspace_OBJECTS) $(test_krylov_w
 	@rm -f test_krylov_workspace$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(test_krylov_workspace_OBJECTS) $(test_krylov_workspace_LDADD) $(LIBS)
 
+test_opencl_cg$(EXEEXT): $(test_opencl_cg_OBJECTS) $(test_opencl_cg_DEPENDENCIES) $(EXTRA_test_opencl_cg_DEPENDENCIES) 
+	@rm -f test_opencl_cg$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_cg_OBJECTS) $(test_opencl_cg_LDADD) $(LIBS)
+
+test_opencl_csr$(EXEEXT): $(test_opencl_csr_OBJECTS) $(test_opencl_csr_DEPENDENCIES) $(EXTRA_test_opencl_csr_DEPENDENCIES) 
+	@rm -f test_opencl_csr$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_csr_OBJECTS) $(test_opencl_csr_LDADD) $(LIBS)
+
+test_opencl_fp32$(EXEEXT): $(test_opencl_fp32_OBJECTS) $(test_opencl_fp32_DEPENDENCIES) $(EXTRA_test_opencl_fp32_DEPENDENCIES) 
+	@rm -f test_opencl_fp32$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_fp32_OBJECTS) $(test_opencl_fp32_LDADD) $(LIBS)
+
+test_opencl_fp32_krylov_native$(EXEEXT): $(test_opencl_fp32_krylov_native_OBJECTS) $(test_opencl_fp32_krylov_native_DEPENDENCIES) $(EXTRA_test_opencl_fp32_krylov_native_DEPENDENCIES) 
+	@rm -f test_opencl_fp32_krylov_native$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_fp32_krylov_native_OBJECTS) $(test_opencl_fp32_krylov_native_LDADD) $(LIBS)
+
+test_opencl_fp32_mpi$(EXEEXT): $(test_opencl_fp32_mpi_OBJECTS) $(test_opencl_fp32_mpi_DEPENDENCIES) $(EXTRA_test_opencl_fp32_mpi_DEPENDENCIES) 
+	@rm -f test_opencl_fp32_mpi$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_fp32_mpi_OBJECTS) $(test_opencl_fp32_mpi_LDADD) $(LIBS)
+
+test_opencl_fp32_precon_native$(EXEEXT): $(test_opencl_fp32_precon_native_OBJECTS) $(test_opencl_fp32_precon_native_DEPENDENCIES) $(EXTRA_test_opencl_fp32_precon_native_DEPENDENCIES) 
+	@rm -f test_opencl_fp32_precon_native$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_fp32_precon_native_OBJECTS) $(test_opencl_fp32_precon_native_LDADD) $(LIBS)
+
+test_opencl_mpi$(EXEEXT): $(test_opencl_mpi_OBJECTS) $(test_opencl_mpi_DEPENDENCIES) $(EXTRA_test_opencl_mpi_DEPENDENCIES) 
+	@rm -f test_opencl_mpi$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_mpi_OBJECTS) $(test_opencl_mpi_LDADD) $(LIBS)
+
 testabi$(EXEEXT): $(testabi_OBJECTS) $(testabi_DEPENDENCIES) $(EXTRA_testabi_DEPENDENCIES) 
 	@rm -f testabi$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testabi_OBJECTS) $(testabi_LDADD) $(LIBS)
@@ -2857,6 +3000,10 @@ testilutequil$(EXEEXT): $(testilutequil_OBJECTS) $(testilutequil_DEPENDENCIES) $
 testilutp$(EXEEXT): $(testilutp_OBJECTS) $(testilutp_DEPENDENCIES) $(EXTRA_testilutp_DEPENDENCIES) 
 	@rm -f testilutp$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testilutp_OBJECTS) $(testilutp_LDADD) $(LIBS)
+
+testilutras$(EXEEXT): $(testilutras_OBJECTS) $(testilutras_DEPENDENCIES) $(EXTRA_testilutras_DEPENDENCIES) 
+	@rm -f testilutras$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testilutras_OBJECTS) $(testilutras_LDADD) $(LIBS)
 
 testjacobiuser$(EXEEXT): $(testjacobiuser_OBJECTS) $(testjacobiuser_DEPENDENCIES) $(EXTRA_testjacobiuser_DEPENDENCIES) 
 	@rm -f testjacobiuser$(EXEEXT)
@@ -3259,6 +3406,7 @@ mostlyclean-compile:
 distclean-compile:
 	-rm -f *.tab.c
 
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/bench_opencl_native.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/benchautojacobirefresh.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/benchfrozenilut.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/benchilutp.Po@am__quote@ # am--include-marker
@@ -3310,6 +3458,13 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_krylov_unified.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_krylov_window.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_krylov_workspace.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_cg.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32_krylov_native.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32_mpi.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32_precon_native.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_mpi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testabi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbicgstablinit.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockgram.Po@am__quote@ # am--include-marker
@@ -3360,6 +3515,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilupivot.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutequil.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutp.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutras.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testjacobiuser.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkrylovrobust.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixautosession.Po@am__quote@ # am--include-marker
@@ -3497,6 +3653,34 @@ am--depfiles: $(am__depfiles_remade)
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='$<' object='$@' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(LTCOMPILE) -c -o $@ $<
+
+test_opencl_csr-test_opencl_csr.o: test_opencl_csr.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_csr_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT test_opencl_csr-test_opencl_csr.o -MD -MP -MF $(DEPDIR)/test_opencl_csr-test_opencl_csr.Tpo -c -o test_opencl_csr-test_opencl_csr.o `test -f 'test_opencl_csr.c' || echo '$(srcdir)/'`test_opencl_csr.c
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_opencl_csr-test_opencl_csr.Tpo $(DEPDIR)/test_opencl_csr-test_opencl_csr.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_csr.c' object='test_opencl_csr-test_opencl_csr.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_csr_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_csr-test_opencl_csr.o `test -f 'test_opencl_csr.c' || echo '$(srcdir)/'`test_opencl_csr.c
+
+test_opencl_csr-test_opencl_csr.obj: test_opencl_csr.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_csr_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT test_opencl_csr-test_opencl_csr.obj -MD -MP -MF $(DEPDIR)/test_opencl_csr-test_opencl_csr.Tpo -c -o test_opencl_csr-test_opencl_csr.obj `if test -f 'test_opencl_csr.c'; then $(CYGPATH_W) 'test_opencl_csr.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_csr.c'; fi`
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_opencl_csr-test_opencl_csr.Tpo $(DEPDIR)/test_opencl_csr-test_opencl_csr.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_csr.c' object='test_opencl_csr-test_opencl_csr.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_csr_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_csr-test_opencl_csr.obj `if test -f 'test_opencl_csr.c'; then $(CYGPATH_W) 'test_opencl_csr.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_csr.c'; fi`
+
+test_opencl_fp32-test_opencl_fp32.o: test_opencl_fp32.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_fp32_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT test_opencl_fp32-test_opencl_fp32.o -MD -MP -MF $(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Tpo -c -o test_opencl_fp32-test_opencl_fp32.o `test -f 'test_opencl_fp32.c' || echo '$(srcdir)/'`test_opencl_fp32.c
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Tpo $(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_fp32.c' object='test_opencl_fp32-test_opencl_fp32.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_fp32_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_fp32-test_opencl_fp32.o `test -f 'test_opencl_fp32.c' || echo '$(srcdir)/'`test_opencl_fp32.c
+
+test_opencl_fp32-test_opencl_fp32.obj: test_opencl_fp32.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_fp32_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT test_opencl_fp32-test_opencl_fp32.obj -MD -MP -MF $(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Tpo -c -o test_opencl_fp32-test_opencl_fp32.obj `if test -f 'test_opencl_fp32.c'; then $(CYGPATH_W) 'test_opencl_fp32.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_fp32.c'; fi`
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Tpo $(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_fp32.c' object='test_opencl_fp32-test_opencl_fp32.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_fp32_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_fp32-test_opencl_fp32.obj `if test -f 'test_opencl_fp32.c'; then $(CYGPATH_W) 'test_opencl_fp32.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_fp32.c'; fi`
 
 mostlyclean-libtool:
 	-rm -f *.lo
@@ -4632,6 +4816,13 @@ testmfamgilutp.log: testmfamgilutp$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testilutras.log: testilutras$(EXEEXT)
+	@p='testilutras$(EXEEXT)'; \
+	b='testilutras'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testcondense_core.log: testcondense_core$(EXEEXT)
 	@p='testcondense_core$(EXEEXT)'; \
 	b='testcondense_core'; \
@@ -4814,6 +5005,27 @@ testbicgstablinit.log: testbicgstablinit$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+test_opencl_csr.log: test_opencl_csr$(EXEEXT)
+	@p='test_opencl_csr$(EXEEXT)'; \
+	b='test_opencl_csr'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
+test_opencl_cg.log: test_opencl_cg$(EXEEXT)
+	@p='test_opencl_cg$(EXEEXT)'; \
+	b='test_opencl_cg'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
+test_opencl_fp32.log: test_opencl_fp32$(EXEEXT)
+	@p='test_opencl_fp32$(EXEEXT)'; \
+	b='test_opencl_fp32'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 .test.log:
 	@p='$<'; \
 	$(am__set_b); \
@@ -4909,6 +5121,7 @@ clean-am: clean-binPROGRAMS clean-checkPROGRAMS clean-generic \
 	clean-libtool clean-testPROGRAMS mostlyclean-am
 
 distclean: distclean-am
+	-rm -f ./$(DEPDIR)/bench_opencl_native.Po
 	-rm -f ./$(DEPDIR)/benchautojacobirefresh.Po
 	-rm -f ./$(DEPDIR)/benchfrozenilut.Po
 	-rm -f ./$(DEPDIR)/benchilutp.Po
@@ -4960,6 +5173,13 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/test_krylov_unified.Po
 	-rm -f ./$(DEPDIR)/test_krylov_window.Po
 	-rm -f ./$(DEPDIR)/test_krylov_workspace.Po
+	-rm -f ./$(DEPDIR)/test_opencl_cg.Po
+	-rm -f ./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po
+	-rm -f ./$(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po
+	-rm -f ./$(DEPDIR)/test_opencl_fp32_krylov_native.Po
+	-rm -f ./$(DEPDIR)/test_opencl_fp32_mpi.Po
+	-rm -f ./$(DEPDIR)/test_opencl_fp32_precon_native.Po
+	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
@@ -5010,6 +5230,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testilupivot.Po
 	-rm -f ./$(DEPDIR)/testilutequil.Po
 	-rm -f ./$(DEPDIR)/testilutp.Po
+	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
 	-rm -f ./$(DEPDIR)/testmatrixautosession.Po
@@ -5146,6 +5367,7 @@ install-ps-am:
 installcheck-am:
 
 maintainer-clean: maintainer-clean-am
+	-rm -f ./$(DEPDIR)/bench_opencl_native.Po
 	-rm -f ./$(DEPDIR)/benchautojacobirefresh.Po
 	-rm -f ./$(DEPDIR)/benchfrozenilut.Po
 	-rm -f ./$(DEPDIR)/benchilutp.Po
@@ -5197,6 +5419,13 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/test_krylov_unified.Po
 	-rm -f ./$(DEPDIR)/test_krylov_window.Po
 	-rm -f ./$(DEPDIR)/test_krylov_workspace.Po
+	-rm -f ./$(DEPDIR)/test_opencl_cg.Po
+	-rm -f ./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po
+	-rm -f ./$(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po
+	-rm -f ./$(DEPDIR)/test_opencl_fp32_krylov_native.Po
+	-rm -f ./$(DEPDIR)/test_opencl_fp32_mpi.Po
+	-rm -f ./$(DEPDIR)/test_opencl_fp32_precon_native.Po
+	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
@@ -5247,6 +5476,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testilupivot.Po
 	-rm -f ./$(DEPDIR)/testilutequil.Po
 	-rm -f ./$(DEPDIR)/testilutp.Po
+	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
 	-rm -f ./$(DEPDIR)/testmatrixautosession.Po

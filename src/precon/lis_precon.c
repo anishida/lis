@@ -95,7 +95,8 @@ LIS_PRECON_CREATE_XXX lis_precon_create_xxx[] = {
         lis_precon_builtin_unavailable,
         lis_precon_create_mfamg,
         lis_precon_create_mfamg_ilutp,
-        lis_precon_create_kkt
+        lis_precon_create_kkt,
+        lis_precon_create_ilutras
 };
 
 /*NEH support for extended "solve_kernel" workflow*/
@@ -129,7 +130,8 @@ LIS_PSOLVE_XXX lis_psolve_xxx[] = {
         lis_psolve_ilut_csr, lis_psolve_bjacobi, lis_psolve_adds,
         lis_psolve_mfamg,
         lis_psolve_mfamg_ilutp,
-        lis_psolve_kkt
+        lis_psolve_kkt,
+        lis_psolve_ilutblk
 };
 
 LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
@@ -139,7 +141,8 @@ LIS_PSOLVEH_XXX lis_psolveh_xxx[] = {
         lis_psolveh_ilut_csr, lis_psolveh_bjacobi, lis_psolveh_adds,
         lis_psolve_builtin_unavailable,
         lis_psolve_builtin_unavailable,
-        lis_psolveh_kkt
+        lis_psolveh_kkt,
+        lis_psolveh_ilutblk
 };
 
 LIS_PRECON_REGISTER *precon_register_top = NULL;
@@ -1098,6 +1101,9 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
             case LIS_PRECON_TYPE_BJACOBI:
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
+            case LIS_PRECON_TYPE_ILUTRAS:
+                err = LIS_ERR_NOT_IMPLEMENTED;
+                break;
             default:
                 err = lis_precon_psd_create_xxx[precon_type](solver,*precon);
         }
@@ -1179,6 +1185,9 @@ LIS_INT lis_precon_psd_update(LIS_SOLVER solver, LIS_PRECON precon)
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
             case LIS_PRECON_TYPE_BJACOBI:
+                err = LIS_ERR_NOT_IMPLEMENTED;
+                break;
+            case LIS_PRECON_TYPE_ILUTRAS:
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
             default:
@@ -1263,6 +1272,7 @@ LIS_INT lis_precon_destroy(LIS_PRECON precon)
 		lis_matrix_ilu_destroy(precon->L);
 		lis_matrix_ilu_destroy(precon->U);
 		lis_matrix_diag_destroy(precon->WD);
+		lis_free2(4,precon->bptr,precon->bindex,precon->rptr,precon->rindex);
 		if( precon->solver )
 		{
 			lis_vector_destroy(precon->solver->x);

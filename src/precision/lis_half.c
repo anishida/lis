@@ -1619,11 +1619,12 @@ lis_half_ilu_psolve(
 
 #ifdef _OPENMP
 
-	nprocs = omp_get_max_threads();
+	nprocs = precon->L && precon->L->factor_blocks>0 ?
+		precon->L->factor_blocks : omp_get_max_threads();
 
-	#pragma omp parallel private(i,j,jj,is,ie,my_rank,direct_scale,scale_factor)
+	#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,direct_scale,scale_factor)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank = omp_get_thread_num();
 
 		LIS_GET_ISIE(
 			my_rank,
@@ -1864,11 +1865,12 @@ lis_half_ilu_psolveh(
 
 #ifdef _OPENMP
 
-	nprocs = omp_get_max_threads();
+	nprocs = precon->L && precon->L->factor_blocks>0 ?
+		precon->L->factor_blocks : omp_get_max_threads();
 
-	#pragma omp parallel private(i,j,jj,is,ie,my_rank,direct_scale,scale_factor)
+	#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,direct_scale,scale_factor)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank = omp_get_thread_num();
 
 		LIS_GET_ISIE(
 			my_rank,
@@ -2084,3 +2086,21 @@ LIS_INT lis_half_get_capability(
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
 }
+
+/* Private borrowed numerical view. The native symbolic pattern and row
+ * exponents are authoritative; the GPU caller copies before returning. */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+int lis_opencl_half_ilu_export(LIS_PRECON pc,uint16_t ***l,uint16_t ***u,
+                               const int16_t **ls,const int16_t **us)
+{
+    LIS_HALF_ILU h;
+    if(!pc || !l || !u || !ls || !us || !(h=pc->half) ||
+       !pc->L || !pc->U || h->L.pattern!=pc->L || h->U.pattern!=pc->U ||
+       h->L.n!=pc->L->n || h->U.n!=pc->U->n ||
+       !h->L.value || !h->U.value || !h->L.scale || !h->U.scale) return 0;
+    *l=h->L.value;*u=h->U.value;*ls=h->L.scale;*us=h->U.scale;
+    return 1;
+}
+#endif

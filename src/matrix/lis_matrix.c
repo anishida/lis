@@ -1042,7 +1042,9 @@ LIS_INT lis_matrix_assemble(LIS_MATRIX A)
 		A->structure_generation = structure_generation;
 		A->value_generation     = value_generation;
 
-		if( A->matrix_type==LIS_MATRIX_JAD )
+		/* Conversion has already assembled B and may have allocated its
+		 * JAD workspace. The shallow copy transfers ownership to A. */
+		if( A->matrix_type==LIS_MATRIX_JAD && A->work==NULL )
 		{
 			A->work = (LIS_SCALAR *)lis_malloc(A->n*sizeof(LIS_SCALAR),"lis_matrix_assemble::A->work");
 			if( A->work==NULL )

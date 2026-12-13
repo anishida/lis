@@ -1,0 +1,151 @@
+name: OpenCL Autotools and source archive
+on:
+  push:
+    branches: ['develop', 'main', 'master']
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/**'
+      - 'tools/**'
+      - 'Makefile.am'
+      - '**/Makefile.am'
+      - 'configure.ac'
+      - 'configure'
+      - 'Makefile.in'
+      - '**/Makefile.in'
+      - 'configure-opencl.sh'
+      - 'aclocal.m4'
+      - 'm4/**'
+      - 'config/**'
+      - 'include/lis_config.h.in'
+      - 'OPENCL.md'
+      - 'OPENCL_AUDIT_FOLLOWUP.md'
+      - 'doc/*opencl*'
+      - '.github/workflows/opencl-distribution.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'test/**'
+      - 'tools/**'
+      - 'Makefile.am'
+      - '**/Makefile.am'
+      - 'configure.ac'
+      - 'configure'
+      - 'Makefile.in'
+      - '**/Makefile.in'
+      - 'configure-opencl.sh'
+      - 'aclocal.m4'
+      - 'm4/**'
+      - 'config/**'
+      - 'include/lis_config.h.in'
+      - 'OPENCL.md'
+      - 'OPENCL_AUDIT_FOLLOWUP.md'
+      - 'doc/*opencl*'
+      - '.github/workflows/opencl-distribution.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regeneration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install pinned upstream Autotools
+        run: sh tools/install_opencl_autotools.sh /tmp/lis-autotools
+      - name: Regenerate project templates with the upstream toolchain
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/lis-autotools/bin:$PATH"
+          autoconf --version
+          automake --version
+          rc=0
+          sh tools/regenerate_opencl_autotools.sh || rc=$?
+          rm -rf autom4te.cache
+          git status --porcelain=v1 --untracked-files=all > /tmp/opencl-autotools.status
+          cat /tmp/opencl-autotools.status
+          git diff --stat HEAD
+          git diff --binary HEAD > /tmp/opencl-autotools.patch
+          test "$rc" -eq 0
+      - name: Save generated patch for review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: opencl-autotools-patch
+          path: |
+            /tmp/opencl-autotools.patch
+            /tmp/opencl-autotools.status
+          if-no-files-found: error
+      - name: Require a clean tree after regeneration (including untracked outputs)
+        run: test -f /tmp/opencl-autotools.status && test ! -s /tmp/opencl-autotools.status
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Create OpenCL-enabled source archive
+        run: |
+          ./configure --disable-maintainer-mode --enable-opencl --enable-option-checking=fatal --enable-test --enable-omp --disable-shared --disable-mpi --disable-fortran --disable-f90 --disable-saamg
+          # Fail if make attempts to invoke any of the project generators.
+          make dist ACLOCAL=false AUTOCONF=false AUTOHEADER=false AUTOMAKE=false
+          git diff --exit-code HEAD --
+      - name: Verify all OpenCL sources, tests, headers and tools are distributed
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import subprocess
+          import tarfile
+          from pathlib import Path
+          archives = list(Path('.').glob('lis-*.tar.gz'))
+          assert len(archives) == 1, archives
+          tracked = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
+          explicit = {'config/depcomp','configure-opencl.sh','OPENCL.md','OPENCL_AUDIT_FOLLOWUP.md',
+                      'tools/calculix_matrixstorage_to_mtx.py',
+                      'tools/benchmark_spmv_policy.py','tools/benchmark_spmv_tune.py'}
+          expected = {p for p in tracked if p in explicit or
+                      (p.startswith(('src/matvec/','test/','tools/','doc/')) and 'opencl' in p.lower())}
+          generated = sorted(p for p in tracked if Path(p).name == 'Makefile.in' or
+                             p in {'configure', 'aclocal.m4', 'include/lis_config.h.in', 'config/ltmain.sh'})
+          assert generated, 'no tracked generated build files'
+          with tarfile.open(archives[0], 'r:gz') as archive:
+              members = {m.name.split('/',1)[1]: m for m in archive if m.isfile() and '/' in m.name}
+              missing = sorted(expected - members.keys())
+              assert not missing, missing
+              with open('/tmp/lis-generated.sha256', 'w') as manifest:
+                  for path in generated:
+                      original = subprocess.check_output(['git', 'show', f'HEAD:{path}'])
+                      assert path in members, ('missing generated file', path)
+                      assert archive.extractfile(members[path]).read() == original, ('changed generated file', path)
+                      print(f'{hashlib.sha256(original).hexdigest()}  {path}', file=manifest)
+          print(f'PASS: all {len(expected)} OpenCL distribution files present')
+          print(f'PASS: {len(generated)} archived generated build files match Git HEAD')
+          PY
+      - name: Build directly from distribution without autoreconf
+        run: |
+          set -euo pipefail
+          mkdir /tmp/lis-opencl-dist
+          tar -xzf lis-*.tar.gz -C /tmp/lis-opencl-dist --strip-components=1
+          cd /tmp/lis-opencl-dist
+          ./configure --help > /tmp/lis-configure-help
+          grep -F -- '--enable-opencl' /tmp/lis-configure-help
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure --disable-maintainer-mode --enable-opencl --enable-option-checking=fatal --enable-test --enable-omp --disable-shared --disable-mpi --disable-fortran --disable-f90 --disable-saamg
+          grep -E '^#define LIS_ENABLE_OPENCL 1' include/lis_config.h
+          make -C src -j2 ACLOCAL=false AUTOCONF=false AUTOHEADER=false AUTOMAKE=false
+          make -C test ACLOCAL=false AUTOCONF=false AUTOHEADER=false AUTOMAKE=false test_opencl_csr test_opencl_fp32 test_opencl_fp32_krylov_native
+          sha256sum -c /tmp/lis-generated.sha256
+          if readelf -d test/test_opencl_csr test/test_opencl_fp32 test/test_opencl_fp32_krylov_native | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 test/test_opencl_fp32_krylov_native
+          python3 test/test_opencl_tools.py
+      - name: Require actual FP64, FP32 and mixed execution from archive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+          cd /tmp/lis-opencl-dist
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1
+          test/test_opencl_csr
+          test/test_opencl_csr --sell-only
+          test/test_opencl_fp32 --require-device
+          for precision in fp64 fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision test/test_opencl_fp32_krylov_native --require-resident
+          done

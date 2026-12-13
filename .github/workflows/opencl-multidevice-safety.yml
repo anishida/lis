@@ -1,0 +1,44 @@
+name: OpenCL FP64 multi-device safety
+on:
+  push:
+    branches: [develop, main, master]
+    paths:
+      - 'src/matvec/**'
+      - 'test/test_opencl_csr.c'
+      - '.github/workflows/opencl-multidevice-safety.yml'
+  pull_request:
+    paths:
+      - 'src/matvec/**'
+      - 'test/test_opencl_csr.c'
+      - '.github/workflows/opencl-multidevice-safety.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  transaction:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Host publication regression with sanitizers
+        run: |
+          cc -std=c11 -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-multi-host
+          ASAN_OPTIONS=detect_leaks=1 /tmp/opencl-multi-host --policy-only
+      - name: Install software OpenCL runtime for CI only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-multi
+      - name: Require actual two-device execution and transactional overflow rejection
+        env:
+          POCL_DEVICES: 'pthread pthread'
+          LIS_OPENCL_VERBOSE: '1'
+        run: |
+          /tmp/opencl-multi --multi-only > /tmp/multi.log 2>&1 || { cat /tmp/multi.log; exit 1; }
+          cat /tmp/multi.log
+          grep -q '^PASS: actual two-device CSR row partition and matrix reuse' /tmp/multi.log
+          grep -q '^PASS: FP64 multi-device nonfinite output rejected atomically' /tmp/multi.log
+          LIS_OPENCL_FP64_MULTI_WEIGHTS=3,1 /tmp/opencl-multi --multi-only > /tmp/multi-weighted.log 2>&1 || { cat /tmp/multi-weighted.log; exit 1; }
+          cat /tmp/multi-weighted.log
+          grep -q '^PASS: actual weighted two-device FP64 CSR split 8/2 nnz' /tmp/multi-weighted.log
+          grep -q '^PASS: FP64 multi-device nonfinite output rejected atomically' /tmp/multi-weighted.log

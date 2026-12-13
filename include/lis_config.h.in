@@ -62,6 +62,9 @@
 /* Define to 1 if you have the <unistd.h> header file. */
 #undef HAVE_UNISTD_H
 
+/* Enable experimental OpenCL CSR backend */
+#undef LIS_ENABLE_OPENCL
+
 /* Define to enable the test-only LIS OOM injector */
 #undef LIS_TEST_OOM
 

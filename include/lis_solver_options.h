@@ -11,6 +11,88 @@ extern "C"
 #endif
 
 /*
+ * Opt-in FEA profile selection. The application supplies the analysis and
+ * potential-contact class; neither is inferred from CSR sparsity or the
+ * number of currently active contact constraints.
+ *
+ * KEEP means that the application retains its existing solver policy.
+ * Selection is read-only: it neither configures a solver nor certifies
+ * the tangent matrix, basis, convergence, or physical equilibrium.
+ */
+#define LIS_FEA_PROFILE_OFF                  0
+#define LIS_FEA_PROFILE_AUTO_V2              1
+
+#define LIS_FEA_ANALYSIS_UNKNOWN             0
+#define LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE 1
+#define LIS_FEA_ANALYSIS_OTHER               2
+
+#define LIS_FEA_CONTACT_UNKNOWN              0
+#define LIS_FEA_CONTACT_NONE                 1
+#define LIS_FEA_CONTACT_FRICTIONLESS         2
+#define LIS_FEA_CONTACT_OTHER                3
+
+#define LIS_FEA_PROFILE_KEEP                 0
+#define LIS_FEA_PROFILE_MFAMG                1
+#define LIS_FEA_PROFILE_CA_MFAMG              2
+
+/* Stable reason strings for this API version. */
+#define LIS_FEA_REASON_OFF                         "off"
+#define LIS_FEA_REASON_EXPLICIT_OPTIONS            "explicit-options"
+#define LIS_FEA_REASON_ANALYSIS                    "analysis"
+#define LIS_FEA_REASON_CONTACT_CLASS               "contact-class"
+#define LIS_FEA_REASON_OPERATOR_CLASS              "operator-class"
+#define LIS_FEA_REASON_BACKEND_OR_LAYOUT           "backend-or-layout"
+#define LIS_FEA_REASON_BUILD                       "build"
+#define LIS_FEA_REASON_DIMENSION                   "dimension"
+#define LIS_FEA_REASON_AMG_BASIS                   "amg-basis"
+#define LIS_FEA_REASON_CONTACT_PARTITION           "contact-partition"
+#define LIS_FEA_REASON_FRICTIONLESS_CONTACT        "frictionless-contact"
+#define LIS_FEA_REASON_NONLINEAR_NO_CONTACT        "nonlinear-no-contact"
+
+typedef struct
+{
+    size_t struct_size;              /* set to sizeof(LIS_FEA_PROFILE_INPUT) */
+    LIS_INT requested;
+    LIS_INT analysis;
+    LIS_INT contact;
+    LIS_INT n;                       /* equation count; zero if unknown */
+    LIS_INT basis_count;             /* validated AMG interpolation vectors */
+    LIS_INT partition_count;         /* validated local DOF labels, not parts */
+    LIS_INT explicit_options;        /* application/user overrides: 0 or 1 */
+    LIS_INT symmetric_psd;            /* caller-confirmed PSD tangent: 0 or 1 */
+    LIS_INT cpu_serial_fp64_csr;      /* confirmed CPU/owned CSR/FP64: 0 or 1 */
+} LIS_FEA_PROFILE_INPUT;
+
+typedef struct
+{
+    LIS_INT profile;
+    const char *reason;               /* immutable diagnostic string */
+    const char *options;              /* immutable option text, NULL for KEEP */
+} LIS_FEA_PROFILE_DECISION;
+
+/*
+ * Zero-initialize the input, then set struct_size to sizeof(input).
+ * All remaining zero fields select OFF. The size is checked before any
+ * other input field is read. Unsupported sizes, invalid enums, flags or
+ * counts return LIS_ERR_ILL_ARG without changing *decision, even for OFF.
+ * Valid requests return LIS_SUCCESS, including KEEP. Returned strings have
+ * static lifetime; reason strings use the stable LIS_FEA_REASON_* constants.
+ * The decision layout is fixed for this API version; incompatible layout
+ * changes require a new entry point.
+ * Counts describe caller-validated metadata, not a certificate issued by LIS.
+ *
+ * The experimental CPU candidates use FGCRO-DR + MFAMG or CA-MFAMG.
+ * The caller must bind the actual basis, partition and exact/left/near
+ * nullspaces, preserve its own runtime controls, and check compatibility
+ * before solving. In particular, PSD does not imply invertibility: the
+ * host must validate exact/left nullspaces and RHS compatibility for a
+ * singular tangent. No predictor, RHS policy, fallback or refresh is applied.
+ */
+extern LIS_INT lis_fea_select_profile(
+    const LIS_FEA_PROFILE_INPUT *input,
+    LIS_FEA_PROFILE_DECISION *decision);
+
+/*
  * Replace the complete text-configurable solver option profile.
  *
  * Unlike lis_solver_set_option(), which updates only options present in the

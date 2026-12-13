@@ -235,6 +235,10 @@ LIS_INT lis_finalize(void)
 {
 	LIS_DEBUG_FUNC_IN;
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    { extern void lis_opencl_finalize_cache(void); lis_opencl_finalize_cache(); }
+#endif
 	lis_precon_register_free();
 	/*
 	if( cmd_args ) lis_args_free(cmd_args);

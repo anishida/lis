@@ -387,7 +387,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	LIS_INT	is,ie,my_rank,nprocs;
 	LIS_INT n,nnz,lfil,len,matrix_nnz;
 	LIS_INT	cz,cw;
-	LIS_INT	*iw,*iw2,*wc,*wl,*iz,*zc,*zl;
+	LIS_INT	*iw,*wc,*wl,*iz,*zc,*zl;
 	LIS_INT	*index,*ptr;
 	LIS_SCALAR val;
 	LIS_REAL t,tol,toldd,pivot_tol,row_scale,rt;
@@ -422,93 +422,81 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	index  = NULL;
 	value  = NULL;
 	rows   = NULL;
+	D = NULL;
+	tmp = w = z = NULL;
+	iw = wc = wl = iz = zc = zl = NULL;
+	row_err = LIS_SUCCESS;
 
 
 	err = lis_matrix_ilu_create(n,1,&L);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_create(n,1,&U);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_setCR(L);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_setCR(U);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_vector_duplicate(A,&D);
 	if( err )
 	{
-		return err;
+		goto setup_fail;
 	}
 
-	tmp   = (LIS_SCALAR *)lis_malloc(nprocs*n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::tmp");
+	/* Factor scratch lists use disjoint [is,ie) slices. */
+	tmp   = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::tmp");
 	if( tmp==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_SCALAR));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	w   = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::w");
 	if( w==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_SCALAR));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	z   = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::z");
 	if( z==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_SCALAR));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 
-	iw   = (LIS_INT *)lis_malloc(nprocs*n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iw");
+	iw   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iw");
 	if( iw==NULL )
 	{
-		LIS_SETERR_MEM(nprocs*n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
-	}
-	iw2 = NULL;
-
-	if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
-	{
-		iw2 =
-			(LIS_INT *)lis_malloc(
-				nprocs*(n+1)*sizeof(LIS_INT),
-				"lis_precon_create_iluc_csr::iw2");
-
-		if( iw2==NULL )
-		{
-			LIS_SETERR_MEM(
-				nprocs*(n+1)*sizeof(LIS_INT));
-
-			return LIS_OUT_OF_MEMORY;
-		}
+		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	wc   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::wc");
 	if( wc==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	wl   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::wl");
 	if( wl==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
-	iz   = (LIS_INT *)lis_malloc(nprocs*n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iz");
-	if( iw==NULL )
+	iz   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iz");
+	if( iz==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	zc   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::zc");
-	if( wc==NULL )
+	if( zc==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	zl   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::zl");
-	if( wl==NULL )
+	if( zl==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 
 	if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) )
@@ -526,7 +514,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 		if( err )
 		{
-			return err;
+			goto setup_fail;
 		}
 
 		lfil =
@@ -544,12 +532,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				nprocs*sizeof(LIS_PRECON_ROW_SOURCE));
 
 			lis_free2(
-				13,
+				12,
 				tmp,
 				w,
 				z,
 				iw,
-				iw2,
 				wc,
 				wl,
 				iz,
@@ -584,12 +571,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				lis_free(rows);
 
 				lis_free2(
-					13,
+					12,
 					tmp,
 					w,
 					z,
 					iw,
-					iw2,
 					wc,
 					wl,
 					iz,
@@ -623,96 +609,68 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 		if( err )
 		{
-			return err;
+			goto setup_fail;
 		}
 	}
 
 
-	#pragma omp parallel private(i,ii,j,jj,k,kk,l,ll,is,ie,my_rank,cz,cw,toldd,t,nnz,len,get_err,row,row_scale,rt)
+	#pragma omp parallel private(i,ii,j,jj,k,kk,l,ll,is,ie,my_rank,cz,cw,toldd,t,nnz,len,get_err,row,row_scale,rt,val)
 	{
-		my_rank  = omp_get_thread_num();
-		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
-		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
-
+		/* All workers participate in transpose assembly, even when the
+		 * runtime grants fewer workers than the logical partition count. */
 		if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
 		{
+			/* Only the lower-transpose entries within a factor block
+			 * are consumed below. Count and scatter by logical block:
+			 * each destination column has one owner, and source rows
+			 * are visited in ascending order. No T*n histogram. */
 			#pragma omp for
-			for(i=0;i<nprocs;i++)
-			{
-				memset( &iw2[i*n], 0, n*sizeof(LIS_INT) );
-			}
+			for(i=0;i<=n;i++) ptr[i] = 0;
+
 			#pragma omp for
-			for(i=0;i<=n;i++)
+			for(ii=0;ii<nprocs;ii++)
 			{
-				ptr[i] = 0;
-			}
-			#pragma omp for
-			for(i=0;i<n;i++)
-			{
-				for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
-				{
-					jj           = A->L->index[j];
-	/*				if( jj>=is && jj<ie )*/
+				LIS_GET_ISIE(ii,nprocs,n,l,ll);
+				for(i=l;i<ll;i++)
+					for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
 					{
-						iw2[my_rank*n + jj]++;
+						jj = A->L->index[j];
+						if(jj>=l && jj<ll) ptr[jj+1]++;
 					}
-				}
-			}
-			#pragma omp for
-			for(j=0;j<n;j++)
-			{
-				k = 0;
-				for(i=0;i<nprocs;i++)
-				{
-					k += iw2[i*n+j];
-				}
-				iw[j] = k;
 			}
 			#pragma omp single
-			for(j=0;j<n;j++)
-			{
-				ptr[j+1] = ptr[j] + iw[j];
-			}
+			for(j=0;j<n;j++) ptr[j+1] += ptr[j];
+
 			#pragma omp for
-			for(j=0;j<n;j++)
-			{
-				k = ptr[j];
-				for(i=0;i<nprocs;i++)
-				{
-					l = iw2[i*n+j];
-					iw2[i*n+j] = k;
-					k = l + k;
-				}
-			}
+			for(j=0;j<n;j++) iw[j] = ptr[j];
+
 			#pragma omp for
-			for(i=0;i<n;i++)
+			for(ii=0;ii<nprocs;ii++)
 			{
-				for(j=ptr[i];j<ptr[i+1];j++)
-				{
-					value[j] = 0.0;
-					index[j] = 0;
-				}
-			}
-			#pragma omp for
-			for(i=0;i<n;i++)
-			{
-				for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
-				{
-					k        = A->L->index[j];
-	/*				if( k>=is && k<ie )*/
+				LIS_GET_ISIE(ii,nprocs,n,l,ll);
+				for(i=l;i<ll;i++)
+					for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
 					{
-						l        = iw2[my_rank*n+k];
-						value[l] = A->L->value[j];
-						index[l] = i;
-						iw2[my_rank*n+k]++;
+						jj = A->L->index[j];
+						if(jj>=l && jj<ll)
+						{
+							k = iw[jj]++;
+							value[k] = A->L->value[j];
+							index[k] = i;
+						}
 					}
-				}
 			}
 
 
 		}
 
+		#pragma omp for schedule(static)
+		for(my_rank=0;my_rank<nprocs;my_rank++)
+		{
+		get_err=LIS_SUCCESS;
+		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
+		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 		for(i=is;i<ie;i++)
 		{
 			if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
@@ -746,13 +704,6 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 						row,
 						k);
 
-				if(
-					get_err
-					&&
-					row_err==LIS_SUCCESS)
-				{
-					row_err = get_err;
-				}
 			}
 
 			if( get_err )
@@ -774,10 +725,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				if( jj<=k ) continue;
 				if( jj<is || jj>=ie ) continue;
 
+				if(zc[jj] || cz>=ie-is) { get_err=LIS_ERR_ILL_ARG; break; }
 				z[jj] =
 					row->value[j];
 
-				iz[my_rank*n+cz++] = jj;
+				iz[is+cz++] = jj;
 				zc[jj] = 1;
 			}
 		}
@@ -793,24 +745,28 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 					if( jj>n-1 ) continue;
 				#endif
 
+				if(zc[jj] || cz>=ie-is) { get_err=LIS_ERR_ILL_ARG; break; }
 				z[jj] =
 					A->U->value[j];
 
-				iz[my_rank*n+cz++] = jj;
+				iz[is+cz++] = jj;
 				zc[jj] = 1;
 			}
 		}
 
+		if(get_err) break;
 		/* w_j = a_jk (j>k) */
 		for(j=ptr[k];j<ptr[k+1];j++)
 		{
 			jj       = index[j];
 			if( jj<is || jj>=ie ) continue;
+			if(wc[jj] || cw>=ie-is) { get_err=LIS_ERR_ILL_ARG; break; }
 			w[jj]    = value[j];
-			iw[my_rank*n+cw++] = jj;
+			iw[is+cw++] = jj;
 			wc[jj]   = 1;
 		}
 
+		if(get_err) break;
 		/* z_j = z_j - l_ki*u_ij */
 		i = wl[k];
 		while( i>=is )
@@ -829,7 +785,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				else
 				{
 					z[jj]    = -val*U->value[i][j];
-					iz[my_rank*n+cz++] = jj;
+					iz[is+cz++] = jj;
 					zc[jj]   = 1;
 				}
 			}
@@ -866,7 +822,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				else
 				{
 					w[jj]    = -val*L->value[i][j];
-					iw[my_rank*n+cw++] = jj;
+					iw[is+cw++] = jj;
 					wc[jj]   = 1;
 				}
 			}
@@ -901,7 +857,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 			for(j=0;j<cz;j++)
 			{
-				jj = iz[my_rank*n+j];
+				jj = iz[is+j];
 				if( wc[jj] )
 				{
 					D->value[jj] -= z[jj]*w[jj]*t;
@@ -912,7 +868,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 			for(j=0;j<cw;j++)
 			{
-				jj = iw[my_rank*n+j];
+				jj = iw[is+j];
 				if( zc[jj] )
 				{
 					D->value[jj] -= z[jj]*w[jj]*t;
@@ -923,10 +879,10 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		nnz = 0;
 		for(j=0;j<cz;j++)
 		{
-			jj = iz[my_rank*n+j];
+			jj = iz[is+j];
 			if( fabs(z[jj])>toldd )
 			{
-				iz[my_rank*n+nnz++] = jj;
+				iz[is+nnz++] = jj;
 			}
 			else
 			{
@@ -935,18 +891,19 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			}
 		}
 		len = _min(lfil,nnz);
-		for(j=0;j<nnz;j++) tmp[my_rank*n+j] = -fabs(z[iz[my_rank*n+j]]);
-		lis_sort_di(0,nnz-1,&tmp[my_rank*n],&iz[my_rank*n]);
-		lis_sort_i(0,len-1,&iz[my_rank*n]);
+		for(j=0;j<nnz;j++) tmp[is+j] = -fabs(z[iz[is+j]]);
+		lis_sort_di(0,nnz-1,&tmp[is],&iz[is]);
+		lis_sort_i(0,len-1,&iz[is]);
 		U->nnz[k] = len;
 		if( len>0 )
 		{
 			U->index[k] = (LIS_INT *)malloc(len*sizeof(LIS_INT));
 			U->value[k] = (LIS_SCALAR *)malloc(len*sizeof(LIS_SCALAR));
+			if(!U->index[k] || !U->value[k]) { get_err=LIS_OUT_OF_MEMORY; break; }
 		}
 		for(j=0;j<len;j++)
 		{
-			jj = iz[my_rank*n+j];
+			jj = iz[is+j];
 			U->index[k][j] = jj;
 			U->value[k][j] = z[jj];
 		}
@@ -956,10 +913,10 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		nnz = 0;
 		for(j=0;j<cw;j++)
 		{
-			jj = iw[my_rank*n+j];
+			jj = iw[is+j];
 			if( fabs(w[jj])>toldd )
 			{
-				iw[my_rank*n+nnz++] = jj;
+				iw[is+nnz++] = jj;
 			}
 			else
 			{
@@ -967,41 +924,48 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			}
 		}
 		len = _min(lfil,nnz);
-		for(j=0;j<nnz;j++) tmp[my_rank*n+j] = -fabs(w[iw[my_rank*n+j]]);
-		lis_sort_di(0,nnz-1,&tmp[my_rank*n],&iw[my_rank*n]);
-		lis_sort_i(0,len-1,&iw[my_rank*n]);
+		for(j=0;j<nnz;j++) tmp[is+j] = -fabs(w[iw[is+j]]);
+		lis_sort_di(0,nnz-1,&tmp[is],&iw[is]);
+		lis_sort_i(0,len-1,&iw[is]);
 		L->nnz[k] = len;
 		if( len>0 )
 		{
 			L->index[k] = (LIS_INT *)malloc(len*sizeof(LIS_INT));
 			L->value[k] = (LIS_SCALAR *)malloc(len*sizeof(LIS_SCALAR));
+			if(!L->index[k] || !L->value[k]) { get_err=LIS_OUT_OF_MEMORY; break; }
 		}
 		for(j=0;j<len;j++)
 		{
-			jj = iw[my_rank*n+j];
+			jj = iw[is+j];
 			L->index[k][j] = jj;
 			L->value[k][j] = w[jj]*t;
 		}
 		cw = nnz;
 
 		/**/
-		for(j=0;j<cz;j++) zc[iz[my_rank*n+j]] = 0;
-		for(j=0;j<cw;j++) wc[iw[my_rank*n+j]] = 0;
+		for(j=0;j<cz;j++) zc[iz[is+j]] = 0;
+		for(j=0;j<cw;j++) wc[iw[is+j]] = 0;
 		if(U->nnz[k]>0)
 		{
-			jj     = iz[my_rank*n+0];
+			jj     = iz[is+0];
 			zc[k]  = 0;
 			zl[k]  = zl[jj];
 			zl[jj] = k;
 		}
 		if(L->nnz[k]>0)
 		{
-			jj     = iw[my_rank*n+0];
+			jj     = iw[is+0];
 			wc[k]  = 0;
 			wl[k]  = wl[jj];
 			wl[jj] = k;
 		}
 	}
+	if(get_err)
+	{
+		#pragma omp critical(lis_precon_row_error)
+		{ if(row_err==LIS_SUCCESS) row_err=get_err; }
+	}
+		}
 	}
 
 	if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) )
@@ -1014,40 +978,24 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 		lis_free(rows);
 
-		if( row_err )
-		{
-			lis_free2(
-				13,
-				tmp,
-				w,
-				z,
-				iw,
-				iw2,
-				wc,
-				wl,
-				iz,
-				zc,
-				zl,
-				ptr,
-				index,
-				value);
-
-			lis_matrix_ilu_destroy(L);
-			lis_matrix_ilu_destroy(U);
-			lis_vector_destroy(D);
-
-			return row_err;
-		}
 	}
+	if(row_err) { err=row_err; goto setup_fail; }
 
+	L->factor_blocks = U->factor_blocks = nprocs;
 	precon->L  = L;
 	precon->U  = U;
 	precon->D  = D;
 
-	lis_free2(13,tmp,w,z,iw,iw2,wc,wl,iz,zc,zl,ptr,index,value);
+	lis_free2(12,tmp,w,z,iw,wc,wl,iz,zc,zl,ptr,index,value);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+setup_fail:
+	lis_free2(12,tmp,w,z,iw,wc,wl,iz,zc,zl,ptr,index,value);
+	lis_matrix_ilu_destroy(L);
+	lis_matrix_ilu_destroy(U);
+	lis_vector_destroy(D);
+	return err;
 #else
 	LIS_INT err,get_err;
 	LIS_INT	i,j,k,l,ii,jj,kk,ll;
@@ -2707,10 +2655,10 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		{
 	#endif
 			lis_vector_copy(B,X);
-			nprocs = omp_get_max_threads();
-			#pragma omp parallel private(i,j,jj,is,ie,my_rank,w)
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
+			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
 				for(i=is; i<ie; i++)
@@ -2737,14 +2685,14 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		else
 		{
 			lis_vector_copyex_mm(B,X);
-			nprocs = omp_get_max_threads();
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,w1,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
 			#endif
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{
@@ -3052,10 +3000,10 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		{
 	#endif
 			lis_vector_copy(B,X);
-			nprocs = omp_get_max_threads();
-			#pragma omp parallel private(i,j,jj,is,ie,my_rank,w)
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
+			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{
@@ -3082,14 +3030,14 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		else
 		{
 			lis_vector_copyex_mm(B,X);
-			nprocs = omp_get_max_threads();
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,w1,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
 			#endif
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{
