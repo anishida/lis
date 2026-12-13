@@ -572,6 +572,46 @@ static inline int lis_opencl_csr_spmv_cached(lis_opencl_state *s,int n,int nnz,
 /* Private block device primitive; caller owns a valid uploaded square CSR
  * and distinct row-major buffers of n*nrhs doubles. A completion event
  * is mandatory for the staged transaction. No scalar fallback here. */
+/* Reserve at most half the existing block workspace budget for the
+ * shared SELL packer. No separate cache or cross-solve publication.
+ * A preparation rejection leaves the CSR block path authoritative. */
+static inline void lis_opencl_block_sell_budget(lis_opencl_state *s,uint64_t estimate)
+{
+    const char *on=getenv("LIS_OPENCL_BLOCK_SELL"),*policy=getenv("LIS_OPENCL_SPMV");
+    s->block_sell_allowed=0;
+#if !defined(USE_MPI)
+    s->block_sell_allowed=on && !strcmp(on,"1") && policy && !strcmp(policy,"sell") &&
+        !getenv("LIS_OPENCL_DEVICES") && estimate<=UINT64_C(128)*1024*1024;
+#else
+    (void)on;(void)policy;(void)estimate;
+#endif
+    if(!s->block_sell_allowed && s->sell_buffers[3])lis_opencl_sell_invalidate(s);
+}
+static inline int lis_opencl_sell_spmm4_device(lis_opencl_state *s,int n,int nrhs,
+    cl_mem x,cl_mem y,size_t global,cl_event *event)
+{
+    cl_kernel k=NULL;cl_int err,c=s->sell_c;int i,result=0;
+    if(!lis_opencl_sell_prepare(s,n))return 0;
+    k=lis_opencl_optional_kernel(s,"lis_sell_spmm4",&err);
+    if(!k || err!=CL_SUCCESS)goto done;
+    if(s->cl.clSetKernelArg(k,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(cl_int),&nrhs)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,2,sizeof(cl_int),&c)!=CL_SUCCESS)goto done;
+    for(i=0;i<4;++i)
+        if(s->cl.clSetKernelArg(k,(cl_uint)i+3,sizeof(cl_mem),&s->sell_buffers[i])!=CL_SUCCESS)goto done;
+    if(s->cl.clSetKernelArg(k,7,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,8,sizeof(y),&y)!=CL_SUCCESS)goto done;
+    /* After an enqueue attempt, reject rather than overwrite a possibly
+     * partial output. Caller owns any returned event even on failure. */
+    result=-1;
+    if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,event)!=CL_SUCCESS || !*event)goto done;
+    result=1;
+done:
+    if(k && s->cl.clReleaseKernel(k)!=CL_SUCCESS)result=-1;
+    if(result==1)++s->block_sell_calls;
+    else if(result==0){lis_opencl_sell_invalidate(s);s->sell_attempted=1;}
+    return result;
+}
 static inline int lis_opencl_spmm4_device(lis_opencl_state *s,int n,int nrhs,
     cl_mem x,cl_mem y,cl_event *event)
 {
@@ -584,6 +624,11 @@ static inline int lis_opencl_spmm4_device(lis_opencl_state *s,int n,int nrhs,
     groups=((size_t)nrhs+3)/4;
     if((size_t)n>SIZE_MAX/groups)return 0;
     global=(size_t)n*groups;
+    if(s->block_sell_allowed && s->spmv_policy==4){
+        int result=lis_opencl_sell_spmm4_device(s,n,nrhs,x,y,global,event);
+        if(result)return result>0;
+        ++s->block_sell_fallbacks;
+    }
     k=lis_opencl_optional_kernel(s,"lis_csr_spmm4",&err);
     if(!k || err!=CL_SUCCESS)goto done;
     if(s->cl.clSetKernelArg(k,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
@@ -608,11 +653,13 @@ static inline int lis_opencl_csr_spmm_staged(lis_opencl_state *s,int n,int nnz,i
     size_t sizes[5],count;int i,ok=0;size_t j;
     cl_event event=NULL;cl_int status;
     const uint64_t cap=UINT64_C(256)*1024*1024;
+    uint64_t estimate;
     if(!s || s->disabled || n<=0 || n==INT_MAX || nnz<=0 || nrhs<2 || nrhs>32 ||
        !ptr || !idx || !val || !x || !y || x==y ||
        sizeof(int)!=sizeof(cl_int) || sizeof(double)!=sizeof(cl_double))return 0;
-    if(2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)nnz*(sizeof(int)+sizeof(double)))+
-       5*(uint64_t)n*nrhs*sizeof(double)>cap)return 0;
+    estimate=2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)nnz*(sizeof(int)+sizeof(double)))+
+       5*(uint64_t)n*nrhs*sizeof(double);
+    if(estimate>cap)return 0;
     count=(size_t)n*nrhs;
     if(ptr[0]!=0 || ptr[n]!=nnz)return 0;
     for(i=0;i<n;++i)if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz)return 0;
@@ -620,6 +667,9 @@ static inline int lis_opencl_csr_spmm_staged(lis_opencl_state *s,int n,int nnz,i
     for(j=0;j<count;++j)if(!isfinite(x[j]))return 0;
     sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)nnz*sizeof(int);
     sizes[2]=(size_t)nnz*sizeof(double);sizes[3]=sizes[4]=count*sizeof(double);
+    for(i=0;i<5;++i)if(s->sizes[i]!=sizes[i])estimate+=2*(uint64_t)s->sizes[i];
+    if(estimate>cap)return 0;
+    lis_opencl_block_sell_budget(s,estimate);
     if(!lis_opencl_state_init(s))goto done;
     s->staged_structure_valid=0;
     for(i=0;i<5;++i)if(!lis_opencl_reserve(s,i,sizes[i]))goto done;

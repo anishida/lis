@@ -942,9 +942,474 @@ static int lis_opencl_try_block_csr_state(lis_opencl_state *s,LIS_MATRIX A,LIS_I
     for(i=0;i<n;++i)for(j=0;j<nrhs;++j)Y[j]->value[i]=y[(size_t)i*nrhs+j];
     ++s->block_spmm_calls;
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block SpMM completed rows=%d rhs=%d tile=4\n",n,(int)nrhs);
+    if(lis_opencl_verbose() && (s->block_sell_calls || s->block_sell_fallbacks))
+        fprintf(stderr,"LIS OpenCL: block SELL staged launches=%zu fallback=%zu builds=%zu refreshes=%zu\n",
+            s->block_sell_calls,s->block_sell_fallbacks,s->sell_builds,s->sell_refreshes);
     ok=1;
 done:
     free(x);free(y);return ok;
+}
+
+/* Explicit workspace ownership, not TLS reuse: nested solves/callbacks
+ * cannot borrow block buffers. Only products in the block recurrence
+ * can offload. Every physical residual is independently CPU evaluated. */
+void *lis_opencl_block_solve_begin(void)
+{
+    return lis_opencl_block_policy()?calloc(1,sizeof(lis_opencl_state)):NULL;
+}
+void lis_opencl_block_solve_end(void *token)
+{
+    lis_opencl_state *s=token;
+    if(!s)return;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block workspace launches=%zu CSR uploads=%zu\n",
+        s->block_spmm_calls,s->matrix_uploads);
+    if(lis_opencl_verbose() && (s->block_sell_calls || s->block_sell_fallbacks))
+        fprintf(stderr,"LIS OpenCL: block SELL launches=%zu fallback=%zu builds=%zu refreshes=%zu\n",
+            s->block_sell_calls,s->block_sell_fallbacks,s->sell_builds,s->sell_refreshes);
+    lis_opencl_state_destroy(s);free(s);
+}
+/* v38b: opt-in resident CG/positive diagonal PCG trial. Reuse the
+ * native small Cholesky solve and symmetrization via internal callbacks.
+ * No recurrence vector crosses the bus until a final candidate is read.
+ * Publish only if every RHS independently passes original CSR residual;
+ * otherwise the existing CPU segment and rank recovery start unchanged. */
+static int lis_opencl_block_event_done(lis_opencl_state *s,cl_event *event)
+{
+    cl_int status;
+    int ok=*event && s->cl.clGetEventInfo(*event,CL_EVENT_COMMAND_EXECUTION_STATUS,
+        sizeof(status),&status,NULL)==CL_SUCCESS && status==CL_COMPLETE;
+    if(*event && s->cl.clReleaseEvent(*event)!=CL_SUCCESS)ok=0;
+    *event=NULL;return ok;
+}
+static int lis_opencl_block_diag_apply(lis_opencl_state *s,cl_kernel kernel,int n,int k,
+    cl_mem d,cl_mem r,cl_mem z,cl_event *event)
+{
+    size_t global=(size_t)n*k;
+    return s->cl.clSetKernelArg(kernel,0,sizeof(cl_int),&n)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(kernel,1,sizeof(cl_int),&k)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(kernel,2,sizeof(cl_mem),&d)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(kernel,3,sizeof(cl_mem),&r)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(kernel,4,sizeof(cl_mem),&z)==CL_SUCCESS &&
+           s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,NULL,0,NULL,event)==CL_SUCCESS && *event;
+}
+int lis_opencl_block_cg_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],LIS_VECTOR x[],
+    LIS_VECTOR r[],LIS_VECTOR invdiag,const double *bn,int budget,double tol,int *steps,
+    LIS_INT (*small)(LIS_INT,const LIS_SCALAR *,const LIS_SCALAR *,LIS_SCALAR *),
+    LIS_INT (*sym)(LIS_INT,LIS_SCALAR *))
+{
+    enum { X,R,P,Q,Z,D,C,NBUF };
+    lis_opencl_state *s=token;
+    cl_mem v[NBUF]={0},tmp;
+    cl_kernel diag=NULL;
+    cl_event event[2]={NULL,NULL};
+    cl_int err;
+    double g[32*32],h[32*32],next[32*32],coeff[32*32];
+    double *host=NULL,*d=NULL,rel,norm,ax;
+    const char *on=getenv("LIS_OPENCL_BLOCK_CG");
+    int n,i,j,p,t,ok=0,checkpoint,iterations=0,started=0,retrying=0,certified;
+    size_t sizes[3],bytes,cbytes,dbytes;
+    uint64_t estimate;
+    if(!on || strcmp(on,"1") || !s || s->disabled || !lis_opencl_block_policy() ||
+       !a || a->n<=0 || a->n==INT_MAX || a->np!=a->n || a->nnz<=0 ||
+       a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited ||
+       a->nprocs!=1 || !lis_opencl_block_shape(a->n,k) || budget<=0 ||
+       !small || !sym || !isfinite(tol) || tol<=0)return 0;
+    n=a->n;
+    bytes=(size_t)n*k*sizeof(double);cbytes=(size_t)k*k*sizeof(double);
+    dbytes=(size_t)n*sizeof(double);
+    estimate=2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)a->nnz*(sizeof(int)+sizeof(double)))+
+       6*(uint64_t)bytes+2*(uint64_t)dbytes+3*(uint64_t)cbytes;
+    for(i=0;i<5;++i)estimate+=2*(uint64_t)s->sizes[i];
+    estimate+=2*(uint64_t)s->reduction_bytes;
+    if(estimate>UINT64_C(256)*1024*1024 || !a->ptr || !a->index || !a->value ||
+       a->ptr[0]!=0 || a->ptr[n]!=a->nnz)return 0;
+    for(i=0;i<n;++i)if(a->ptr[i]<0 || a->ptr[i]>a->ptr[i+1] || a->ptr[i+1]>a->nnz)return 0;
+    for(i=0;i<a->nnz;++i)if(a->index[i]<0 || a->index[i]>=n || !isfinite(a->value[i]))return 0;
+    /* A converged column is handled by the existing rank/scalar recovery. */
+    for(j=0;j<k;++j){
+        norm=0.;
+        for(i=0;i<n;++i){
+            if(!isfinite(x[j]->value[i]) || !isfinite(r[j]->value[i]))return 0;
+            norm=hypot(norm,r[j]->value[i]);
+        }
+        rel=bn[j]>0.?norm/bn[j]:norm;
+        if(!isfinite(rel) || rel<=tol)return 0;
+    }
+    lis_opencl_block_sell_budget(s,estimate);
+    host=malloc(bytes);d=malloc(dbytes);
+    if(!host || !d)goto done;
+    if(!lis_opencl_state_init(s))goto done;
+    started=1;
+    sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)a->nnz*sizeof(int);
+    sizes[2]=(size_t)a->nnz*sizeof(double);
+    s->staged_structure_valid=0;
+    for(i=0;i<3;++i)if(!lis_opencl_reserve(s,i,sizes[i]))goto done;
+    if(!lis_opencl_upload_matrix(s,0,a->ptr) || !lis_opencl_upload_matrix(s,1,a->index) ||
+       !lis_opencl_upload_matrix(s,2,a->value))goto done;
+    for(i=0;i<NBUF;++i){
+        size_t size=i==D?dbytes:i==C?cbytes:bytes;
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,size,NULL,&err);
+        if(!v[i] || err!=CL_SUCCESS)goto done;
+    }
+    diag=lis_opencl_optional_kernel(s,"lis_block_diag",&err);
+    if(!diag || err!=CL_SUCCESS)goto done;
+    for(i=0;i<n;++i){
+        d[i]=invdiag?invdiag->value[i]:1.;
+        for(j=0;j<k;++j)host[(size_t)i*k+j]=x[j]->value[i];
+    }
+    if(s->cl.clEnqueueWriteBuffer(s->queue,v[X],CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS ||
+       s->cl.clEnqueueWriteBuffer(s->queue,v[D],CL_TRUE,0,dbytes,d,0,NULL,NULL)!=CL_SUCCESS)goto done;
+    for(i=0;i<n;++i)for(j=0;j<k;++j)host[(size_t)i*k+j]=r[j]->value[i];
+    if(s->cl.clEnqueueWriteBuffer(s->queue,v[R],CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_block_diag_apply(s,diag,n,k,v[D],v[R],v[P],&event[0]) ||
+       !lis_opencl_block_gram(s,n,k,v[R],v[P],g) ||
+       !lis_opencl_block_event_done(s,&event[0]))goto done;
+    if((invdiag && sym(k,g)) || small(k,g,g,coeff))goto done;
+    for(t=0;t<budget;++t){
+        if(!lis_opencl_spmm4_device(s,n,k,v[P],v[Q],&event[0]) ||
+           !lis_opencl_block_gram(s,n,k,v[P],v[Q],h) ||
+           !lis_opencl_block_event_done(s,&event[0]) || small(k,h,g,coeff))goto done;
+        if(s->cl.clEnqueueWriteBuffer(s->queue,v[C],CL_TRUE,0,cbytes,coeff,0,NULL,NULL)!=CL_SUCCESS ||
+           !lis_opencl_block_axpy(s,n,k,1.,v[X],v[P],v[C],v[X],&event[0]) ||
+           !lis_opencl_block_axpy(s,n,k,-1.,v[R],v[Q],v[C],v[R],&event[1]) ||
+           !lis_opencl_block_gram(s,n,k,v[R],v[R],h) ||
+           !lis_opencl_block_event_done(s,&event[0]) ||
+           !lis_opencl_block_event_done(s,&event[1]))goto done;
+        ++iterations;
+        checkpoint=lis_opencl_block_cg_checkpoint(k,h,bn,tol,retrying,t+1==budget);
+        if(checkpoint<0)goto done;
+        if(checkpoint){
+            if(s->cl.clEnqueueReadBuffer(s->queue,v[X],CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS ||
+               s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
+            /* Independent physical certificate, before publication. A finite
+             * miss may continue within the remaining original trial budget. */
+            certified=1;
+            for(j=0;j<k;++j){
+                norm=0.;
+                for(i=0;i<n;++i){
+                    if(!isfinite(host[(size_t)i*k+j]))goto done;
+                    ax=0.;
+                    for(p=a->ptr[i];p<a->ptr[i+1];++p)
+                        ax+=a->value[p]*host[(size_t)a->index[p]*k+j];
+                    norm=hypot(norm,b[j]->value[i]-ax);
+                }
+                rel=bn[j]>0.?norm/bn[j]:norm;
+                if(!isfinite(rel))goto done;
+                if(rel>tol)certified=0;
+            }
+            if(certified){ok=1;break;}
+            retrying=1;
+        }
+        /* Stop before numerical rank loss or budget exhaustion. */
+        if(t+1==budget)goto done;
+        if(!lis_opencl_block_diag_apply(s,diag,n,k,v[D],v[R],v[Z],&event[0]) ||
+           !lis_opencl_block_gram(s,n,k,v[R],v[Z],next) ||
+           !lis_opencl_block_event_done(s,&event[0]) ||
+           (invdiag && sym(k,next)) || small(k,g,next,coeff))goto done;
+        if(s->cl.clEnqueueWriteBuffer(s->queue,v[C],CL_TRUE,0,cbytes,coeff,0,NULL,NULL)!=CL_SUCCESS ||
+           !lis_opencl_block_axpy(s,n,k,1.,v[Z],v[P],v[C],v[Z],&event[0]) ||
+           s->cl.clFinish(s->queue)!=CL_SUCCESS || !lis_opencl_block_event_done(s,&event[0]))goto done;
+        tmp=v[P];v[P]=v[Z];v[Z]=tmp;
+        memcpy(g,next,cbytes);
+        if(small(k,g,g,coeff))goto done;
+    }
+done:
+    if(started && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
+    for(i=0;i<2;++i)if(event[i] && s->cl.clReleaseEvent(event[i])!=CL_SUCCESS)ok=0;
+    if(diag && s->cl.clReleaseKernel(diag)!=CL_SUCCESS)ok=0;
+    for(i=0;i<NBUF;++i)if(v[i] && s->cl.clReleaseMemObject(v[i])!=CL_SUCCESS)ok=0;
+    if(ok){
+        for(i=0;i<n;++i)for(j=0;j<k;++j)x[j]->value[i]=host[(size_t)i*k+j];
+        *steps=iterations;
+        s->block_spmm_calls+=(size_t)iterations;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block %s certified rows=%d rhs=%d steps=%d\n",
+            invdiag?"PCG":"CG",n,k,iterations);
+    }else{
+        /* Discard candidate; next native segment starts from unchanged X/R. */
+        s->disabled=1;
+        if(started && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block trial rejected; unchanged CPU recovery\n");
+    }
+    free(host);free(d);return ok;
+}
+
+/* v38c identity or named fixed-diagonal resident Block FGMRES trial.
+ * Full rank fixed-width blocks only. CPU handles arbitrary callbacks,
+ * deflation and rejected restart sequences.
+ * Reuse the native projected pivoted Givens QR; all large basis vectors
+ * stay on device. Cholesky QR2 is guarded by explicit orthogonality. */
+#define CL_BFG_K LIS_BLOCK_FGMRES_MAX_RHS
+#define CL_BFG_M LIS_BLOCK_FGMRES_MAX_RESTART
+#define CL_BFG_N (CL_BFG_K+CL_BFG_M)
+typedef LIS_INT (*lis_cl_bfg_ls)(LIS_INT,LIS_INT,LIS_INT,
+    LIS_SCALAR [CL_BFG_N][CL_BFG_M],LIS_SCALAR [CL_BFG_N][CL_BFG_K],
+    LIS_SCALAR [CL_BFG_M][CL_BFG_K],LIS_INT *,LIS_INT *);
+static _Thread_local unsigned long lis_cl_bfg_certifications;
+unsigned long lis_opencl_block_fgmres_certified_count(void)
+{ return lis_cl_bfg_certifications; }
+
+/* Upper triangular Cholesky and inverse. Reject ill-conditioned Gram
+ * rather than accepting an unreliable full-rank block. */
+static int lis_cl_bfg_chol(int k,const double *g,double *r,double *inv)
+{
+    double scale=0.,v;int i,j,p;
+    memset(r,0,(size_t)k*k*sizeof(double));
+    memset(inv,0,(size_t)k*k*sizeof(double));
+    for(i=0;i<k;++i)if(g[i*k+i]>scale)scale=g[i*k+i];
+    if(!isfinite(scale) || scale<=0.)return 0;
+    for(i=0;i<k;++i)for(j=i;j<k;++j){
+        v=.5*g[i*k+j]+.5*g[j*k+i];
+        for(p=0;p<i;++p)v-=r[p*k+i]*r[p*k+j];
+        if(!isfinite(v))return 0;
+        if(i==j){
+            if(v/scale<=1e-12)return 0;
+            r[i*k+i]=sqrt(v);
+        }else r[i*k+j]=v/r[i*k+i];
+        if(!isfinite(r[i*k+j]))return 0;
+    }
+    for(j=0;j<k;++j)for(i=j;i>=0;--i){
+        v=i==j?1.:0.;
+        for(p=i+1;p<=j;++p)v-=r[i*k+p]*inv[p*k+j];
+        inv[i*k+j]=v/r[i*k+i];
+        if(!isfinite(inv[i*k+j]))return 0;
+    }
+    return 1;
+}
+static int lis_cl_bfg_update(lis_opencl_state *s,int n,int k,double alpha,
+    cl_mem base,cl_mem u,cl_mem c,const double *coef,cl_mem out)
+{
+    cl_event event=NULL;int ok;
+    ok=s->cl.clEnqueueWriteBuffer(s->queue,c,CL_TRUE,0,(size_t)k*k*sizeof(double),
+           coef,0,NULL,NULL)==CL_SUCCESS &&
+       lis_opencl_block_axpy(s,n,k,alpha,base,u,c,out,&event) &&
+       s->cl.clFinish(s->queue)==CL_SUCCESS && lis_opencl_block_event_done(s,&event);
+    if(event){s->cl.clReleaseEvent(event);ok=0;}
+    return ok;
+}
+static int lis_cl_bfg_qr(lis_opencl_state *s,int n,int k,cl_mem *w,cl_mem *q,
+    cl_mem zero,cl_mem c,double *r)
+{
+    double g[CL_BFG_K*CL_BFG_K],r1[CL_BFG_K*CL_BFG_K],r2[CL_BFG_K*CL_BFG_K];
+    double inv[CL_BFG_K*CL_BFG_K],v;cl_mem tmp;int i,j,p;
+    if(!lis_opencl_block_gram(s,n,k,*w,*w,g) || !lis_cl_bfg_chol(k,g,r1,inv) ||
+       !lis_cl_bfg_update(s,n,k,1.,zero,*w,c,inv,*q) ||
+       !lis_opencl_block_gram(s,n,k,*q,*q,g) || !lis_cl_bfg_chol(k,g,r2,inv) ||
+       !lis_cl_bfg_update(s,n,k,1.,zero,*q,c,inv,*w))return 0;
+    tmp=*q;*q=*w;*w=tmp;
+    if(!lis_opencl_block_gram(s,n,k,*q,*q,g))return 0;
+    for(i=0;i<k;++i)for(j=0;j<k;++j){
+        if(fabs(g[i*k+j]-(i==j?1.:0.))>1e-10)return 0;
+        v=0.;for(p=0;p<k;++p)v+=r2[i*k+p]*r1[p*k+j];
+        if(!isfinite(v))return 0;
+        r[i*k+j]=v;
+    }
+    return 1;
+}
+int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
+    LIS_VECTOR x[],LIS_VECTOR r[],LIS_VECTOR invdiag,const double *bn,int budget,int restart,double tol,
+    LIS_INT *directions,LIS_INT *batches,double *relative,lis_cl_bfg_ls least)
+{
+    lis_opencl_state *s=token;
+    cl_mem v[CL_BFG_M/2+1]={0},z[CL_BFG_M/2]={0},w=NULL,zero=NULL,dx=NULL,dc=NULL,dd=NULL;
+    cl_kernel diag_kernel=NULL;
+    size_t diag_applies=0;
+    cl_event event=NULL;cl_int err;
+    double h[CL_BFG_N][CL_BFG_M]={{0}},f[CL_BFG_N][CL_BFG_K]={{0}};
+    double hc[CL_BFG_N][CL_BFG_M],fc[CL_BFG_N][CL_BFG_K],y[CL_BFG_M][CL_BFG_K];
+    double gram[CL_BFG_K*CL_BFG_K],coef[CL_BFG_K*CL_BFG_K],rel[CL_BFG_K];
+    double *host=NULL,*res=NULL,norm,ax,previous[CL_BFG_K];
+    LIS_INT perm[CL_BFG_M],rank;
+    const char *on=getenv("LIS_OPENCL_BLOCK_FGMRES");
+    int n,nb,t,i,j,p,l,pass,used=0,nv,converged,ok=0,started=0;
+    int total=0,cycles=0,cap;
+    size_t sizes[3],bytes,cbytes;uint64_t estimate;
+    if(!on || strcmp(on,"1") || !s || s->disabled || !lis_opencl_block_policy() ||
+       !a || a->n<=0 || a->n==INT_MAX || a->np!=a->n || a->nnz<=0 ||
+       a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited ||
+       a->nprocs!=1 || k<2 || k>CL_BFG_K || !lis_opencl_block_shape(a->n,k) ||
+       budget<k || restart<k || restart>CL_BFG_M || !least ||
+       !isfinite(tol) || tol<=0.)return 0;
+    n=a->n;nb=(budget<restart?budget:restart)/k;
+    if(nb>CL_BFG_M/k || (uint64_t)(nb+1)*k>(uint64_t)n)return 0;
+    bytes=(size_t)n*k*sizeof(double);cbytes=(size_t)k*k*sizeof(double);
+    estimate=2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)a->nnz*(sizeof(int)+sizeof(double)))+
+       (uint64_t)(nb+6)*bytes+3*(uint64_t)cbytes;
+    if(invdiag)estimate+=(uint64_t)nb*bytes+(uint64_t)n*sizeof(double);
+    for(i=0;i<5;++i)estimate+=2*(uint64_t)s->sizes[i];
+    estimate+=2*(uint64_t)s->reduction_bytes;
+    if(estimate>UINT64_C(256)*1024*1024 || !a->ptr || !a->index || !a->value ||
+       a->ptr[0]!=0 || a->ptr[n]!=a->nnz)return 0;
+    for(i=0;i<n;++i)if(a->ptr[i]<0 || a->ptr[i]>a->ptr[i+1] || a->ptr[i+1]>a->nnz)return 0;
+    for(i=0;i<a->nnz;++i)if(a->index[i]<0 || a->index[i]>=n || !isfinite(a->value[i]))return 0;
+    for(j=0;j<k;++j){
+        norm=0.;
+        for(i=0;i<n;++i){
+            if(!isfinite(x[j]->value[i]) || !isfinite(r[j]->value[i]))return 0;
+            norm=hypot(norm,r[j]->value[i]);
+        }
+        ax=bn[j]>0.?norm/bn[j]:norm;
+        if(!isfinite(ax) || ax<=tol)return 0;
+        previous[j]=ax;
+    }
+    lis_opencl_block_sell_budget(s,estimate);
+    host=calloc((size_t)n*k,sizeof(double));res=malloc(bytes);
+    if(!host || !res)goto done;
+    if(!lis_opencl_state_init(s))goto done;
+    started=1;
+    sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)a->nnz*sizeof(int);
+    sizes[2]=(size_t)a->nnz*sizeof(double);
+    s->staged_structure_valid=0;
+    for(i=0;i<3;++i)if(!lis_opencl_reserve(s,i,sizes[i]))goto done;
+    if(!lis_opencl_upload_matrix(s,0,a->ptr) || !lis_opencl_upload_matrix(s,1,a->index) ||
+       !lis_opencl_upload_matrix(s,2,a->value))goto done;
+    zero=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,host,&err);
+    if(!zero || err!=CL_SUCCESS)goto done;
+    w=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(!w || err!=CL_SUCCESS)goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(!dx || err!=CL_SUCCESS)goto done;
+    dc=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY,cbytes,NULL,&err);
+    if(!dc || err!=CL_SUCCESS)goto done;
+    for(t=0;t<=nb;++t){
+        v[t]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(!v[t] || err!=CL_SUCCESS)goto done;
+    }
+    if(invdiag){
+        dd=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            (size_t)n*sizeof(double),invdiag->value,&err);
+        if(!dd || err!=CL_SUCCESS)goto done;
+        diag_kernel=lis_opencl_optional_kernel(s,"lis_block_diag",&err);
+        if(!diag_kernel || err!=CL_SUCCESS)goto done;
+        for(t=0;t<nb;++t){
+            z[t]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+            if(!z[t] || err!=CL_SUCCESS)goto done;
+        }
+    }
+    for(i=0;i<n;++i)for(j=0;j<k;++j)host[(size_t)i*k+j]=x[j]->value[i];
+    if(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS)goto done;
+    for(i=0;i<n;++i)for(j=0;j<k;++j)res[(size_t)i*k+j]=r[j]->value[i];
+    /* Each restart reuses the device basis allocations and current X.
+     * Original CSR residual is recomputed on CPU at cycle boundaries.
+     * The public iterate remains unchanged until every RHS certifies. */
+    while(budget-total>=k){
+    cap=(budget-total)/k;if(cap>nb)cap=nb;
+    memset(h,0,sizeof(h));memset(f,0,sizeof(f));
+    ++cycles;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,w,CL_TRUE,0,bytes,res,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_cl_bfg_qr(s,n,k,&w,&v[0],zero,dc,gram))goto done;
+    for(i=0;i<k;++i)for(j=0;j<k;++j)f[i][j]=gram[i*k+j];
+    for(t=0;t<cap;++t){
+        if(invdiag){
+            if(!lis_opencl_block_diag_apply(s,diag_kernel,n,k,dd,v[t],z[t],&event) ||
+               s->cl.clFinish(s->queue)!=CL_SUCCESS || !lis_opencl_block_event_done(s,&event))goto done;
+            ++diag_applies;
+        }
+        if(!lis_opencl_spmm4_device(s,n,k,invdiag?z[t]:v[t],w,&event) ||
+           s->cl.clFinish(s->queue)!=CL_SUCCESS || !lis_opencl_block_event_done(s,&event))goto done;
+        for(pass=0;pass<2;++pass)for(l=0;l<=t;++l){
+            if(!lis_opencl_block_gram(s,n,k,v[l],w,gram))goto done;
+            for(i=0;i<k;++i)for(j=0;j<k;++j){
+                h[l*k+i][t*k+j]+=gram[i*k+j];
+                if(!isfinite(h[l*k+i][t*k+j]))goto done;
+            }
+            if(!lis_cl_bfg_update(s,n,k,-1.,w,v[l],dc,gram,w))goto done;
+        }
+        if(!lis_cl_bfg_qr(s,n,k,&w,&v[t+1],zero,dc,gram))goto done;
+        /* Certify orthogonality to earlier blocks, not just within Q. */
+        for(l=0;l<=t;++l){
+            if(!lis_opencl_block_gram(s,n,k,v[l],v[t+1],coef))goto done;
+            for(i=0;i<k*k;++i)if(fabs(coef[i])>1e-9)goto done;
+        }
+        for(i=0;i<k;++i)for(j=0;j<k;++j)h[(t+1)*k+i][t*k+j]=gram[i*k+j];
+        used=(t+1)*k;nv=used+k;
+        memcpy(hc,h,sizeof(h));memcpy(fc,f,sizeof(f));
+        if(least(nv,used,k,hc,fc,y,perm,&rank) || rank!=used)goto done;
+        converged=1;
+        for(j=0;j<k;++j){
+            norm=0.;for(i=rank;i<nv;++i)norm=hypot(norm,fc[i][j]);
+            ax=bn[j]>0.?norm/bn[j]:norm;
+            if(!isfinite(ax))goto done;
+            if(ax>tol*.5)converged=0;
+        }
+        if(!converged && t+1<cap)continue;
+        /* Undo projected column pivoting into block coefficients.
+         * Use physical Z for the fixed diagonal; identity aliases V. */
+        for(l=0;l<=t;++l){
+            memset(coef,0,cbytes);
+            for(p=0;p<rank;++p)if(perm[p]/k==l)
+                for(j=0;j<k;++j)coef[(perm[p]%k)*k+j]=y[p][j];
+            if(!lis_cl_bfg_update(s,n,k,1.,dx,invdiag?z[l]:v[l],dc,coef,dx))goto done;
+        }
+        if(s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS)goto done;
+        converged=1;
+        for(j=0;j<k;++j){
+            norm=0.;
+            for(i=0;i<n;++i){
+                if(!isfinite(host[(size_t)i*k+j]))goto done;
+                ax=0.;for(p=a->ptr[i];p<a->ptr[i+1];++p)
+                    ax+=a->value[p]*host[(size_t)a->index[p]*k+j];
+                res[(size_t)i*k+j]=b[j]->value[i]-ax;
+                norm=hypot(norm,res[(size_t)i*k+j]);
+            }
+            rel[j]=bn[j]>0.?norm/bn[j]:norm;
+            if(!isfinite(rel[j]))goto done;
+            if(rel[j]>tol)converged=0;
+        }
+        total+=used;
+        if(converged){ok=1;break;}
+        /* Mixed convergence or stagnation needs native variable-rank
+         * recovery. Reject without publishing speculative directions. */
+        for(j=0;j<k;++j){
+            if(rel[j]<=tol || rel[j]>=.99*previous[j])goto done;
+            previous[j]=rel[j];
+        }
+        break;
+    }
+    if(ok)break;
+    }
+done:
+    if(started && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
+    if(event && s->cl.clReleaseEvent(event)!=CL_SUCCESS)ok=0;
+    for(t=0;t<=nb;++t)if(v[t] && s->cl.clReleaseMemObject(v[t])!=CL_SUCCESS)ok=0;
+    for(t=0;t<nb;++t)if(z[t] && s->cl.clReleaseMemObject(z[t])!=CL_SUCCESS)ok=0;
+    if(dd && s->cl.clReleaseMemObject(dd)!=CL_SUCCESS)ok=0;
+    if(diag_kernel && s->cl.clReleaseKernel(diag_kernel)!=CL_SUCCESS)ok=0;
+    if(w && s->cl.clReleaseMemObject(w)!=CL_SUCCESS)ok=0;
+    if(zero && s->cl.clReleaseMemObject(zero)!=CL_SUCCESS)ok=0;
+    if(dx && s->cl.clReleaseMemObject(dx)!=CL_SUCCESS)ok=0;
+    if(dc && s->cl.clReleaseMemObject(dc)!=CL_SUCCESS)ok=0;
+    if(ok){
+        for(i=0;i<n;++i)for(j=0;j<k;++j)x[j]->value[i]=host[(size_t)i*k+j];
+        memcpy(relative,rel,(size_t)k*sizeof(double));
+        *directions=total;*batches=total/k;s->block_spmm_calls+=(size_t)(total/k);
+        ++lis_cl_bfg_certifications;
+        if(invdiag && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block FGMRES diagonal applications=%zu batches=%d\n",diag_applies,total/k);
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block FGMRES certified rows=%d rhs=%d directions=%d batches=%d cycles=%d\n",n,k,total,total/k,cycles);
+    }else{
+        s->disabled=1;
+        if(started && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block FGMRES rejected; unchanged CPU recovery\n");
+    }
+    free(res);free(host);return ok;
+}
+#undef CL_BFG_N
+#undef CL_BFG_M
+#undef CL_BFG_K
+
+LIS_INT lis_opencl_block_solve_product(void *token,LIS_MATRIX A,LIS_INT nvec,
+    LIS_VECTOR X[],LIS_VECTOR Y[],int physical)
+{
+    LIS_INT i,err=LIS_SUCCESS;
+    const char *on=getenv("LIS_OPENCL_BLOCK_SPMM");
+    if(!token && (!on || strcmp(on,"1")))return lis_matvec_block(A,nvec,X,Y);
+    if(!physical && token && lis_opencl_try_block_csr_state(token,A,nvec,X,Y))return LIS_SUCCESS;
+    /* CPU fallback and physical residual use the original scalar API,
+     * but must not accidentally enter its generic OpenCL dispatcher. */
+    ++lis_opencl_suspended;
+    for(i=0;i<nvec;++i) {
+        err=lis_matvec(A,X[i],Y[i]);
+        if(err)break;
+    }
+    --lis_opencl_suspended;
+    return err;
 }
 int lis_opencl_try_block_csr(LIS_MATRIX A,LIS_INT nrhs,LIS_VECTOR X[],LIS_VECTOR Y[])
 {

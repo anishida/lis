@@ -53,6 +53,27 @@
 #endif
 #include "lislib.h"
 
+/* Internal block workspace adapter; all other builds keep the exact
+ * original block API and allocate no accelerator workspace. */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+extern void *lis_opencl_block_solve_begin(void);
+extern void lis_opencl_block_solve_end(void *);
+extern LIS_INT lis_opencl_block_solve_product(void *,LIS_MATRIX,LIS_INT,LIS_VECTOR [],LIS_VECTOR [],int);
+extern int lis_opencl_block_cg_trial(void *,LIS_MATRIX,int,LIS_VECTOR [],LIS_VECTOR [],
+    LIS_VECTOR [],LIS_VECTOR,const double *,int,double,int *,
+    LIS_INT (*)(LIS_INT,const LIS_SCALAR *,const LIS_SCALAR *,LIS_SCALAR *),
+    LIS_INT (*)(LIS_INT,LIS_SCALAR *));
+#define LIS_BLOCK_WORK_BEGIN() lis_opencl_block_solve_begin()
+#define LIS_BLOCK_WORK_END(t) lis_opencl_block_solve_end(t)
+#define LIS_BLOCK_WORK_PRODUCT(t,a,k,x,y,p) lis_opencl_block_solve_product(t,a,k,x,y,p)
+#else
+#define LIS_BLOCK_WORK_BEGIN() NULL
+#define LIS_BLOCK_WORK_END(t) ((void)(t))
+#define LIS_BLOCK_WORK_PRODUCT(t,a,k,x,y,p) ((void)(t),lis_matvec_block(a,k,x,y))
+#endif
+
 #if defined(LIS_ENABLE_OPENCL) && \
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
@@ -1639,12 +1660,12 @@ static LIS_INT lis_bcg_symmetrize(LIS_INT k,LIS_SCALAR *g)
 }
 
 /* Recompute physical residuals. For a zero RHS use absolute residual. */
-static LIS_INT lis_bcg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
+static LIS_INT lis_bcg_residual(void *block_workspace,LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     LIS_VECTOR x[],LIS_VECTOR r[],const LIS_REAL *bn,LIS_REAL *rel)
 {
     LIS_INT j,err;
     LIS_REAL norm;
-    err=lis_matvec_block(a,k,x,r);if(err)return err;
+    err=LIS_BLOCK_WORK_PRODUCT(block_workspace,a,k,x,r,1);if(err)return err;
     for(j=0;j<k;j++)
     {
         err=lis_vector_scale(-1.0,r[j]);if(err)return err;
@@ -1660,7 +1681,7 @@ static LIS_INT lis_bcg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
  * the Gram solve loses rank. The caller recomputes the true residual
  * before deciding whether scalar recovery is necessary.
  * The same recurrence is reused at width one for scalar recovery. */
-static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
+static LIS_INT lis_bcg_segment(void *block_workspace,LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
     LIS_VECTOR r[],LIS_VECTOR p[],LIS_VECTOR ap[],LIS_VECTOR invdiag,const LIS_REAL *bn,
     LIS_INT budget,LIS_REAL tol,LIS_INT *steps)
 {
@@ -1685,7 +1706,7 @@ static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
     err=lis_bcg_small_solve(k,g,g,c);if(err)return err;
     while(*steps<budget)
     {
-        err=lis_matvec_block(a,k,p,ap);if(err)return err;
+        err=LIS_BLOCK_WORK_PRODUCT(block_workspace,a,k,p,ap,0);if(err)return err;
         err=lis_bcg_gram(k,p,ap,h);if(err)return err;
         err=lis_bcg_small_solve(k,h,g,c);if(err)return err;
         /* X <- X+P Alpha; R <- R-AP Alpha. Columns are distinct. */
@@ -1763,6 +1784,7 @@ static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
 #else
     LIS_VECTOR r[BCG_WIDTH]={0},p[BCG_WIDTH]={0},ap[BCG_WIDTH]={0};
     LIS_REAL bn[BCG_WIDTH];
+    void *block_workspace=NULL;
     LIS_INT i,j,err,steps,done,remaining,ret=LIS_SUCCESS;
     size_t bytes;
     if(!a || !b || !x || !block_steps || !scalar_steps ||
@@ -1796,6 +1818,7 @@ static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
             if(!isfinite((double)invdiag->value[i]) || !(invdiag->value[i]>0))
                 return LIS_ERR_ILL_ARG;
     }
+    block_workspace=LIS_BLOCK_WORK_BEGIN();
     *block_steps=0;
     for(j=0;j<k;j++)
     {
@@ -1810,12 +1833,19 @@ static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
         err=lis_vector_duplicate(a,&p[j]);if(err)goto fail;
         err=lis_vector_duplicate(a,&ap[j]);if(err)goto fail;
     }
-    err=lis_bcg_residual(a,k,b,x,r,bn,relative_residual);if(err)goto fail;
+    err=lis_bcg_residual(block_workspace,a,k,b,x,r,bn,relative_residual);if(err)goto fail;
     if(k>1 && maxiter>0)
     {
-        err=lis_bcg_segment(a,k,x,r,p,ap,invdiag,bn,maxiter,tol,block_steps);
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+        if(lis_opencl_block_cg_trial(block_workspace,a,k,b,x,r,invdiag,bn,maxiter,tol,
+           block_steps,lis_bcg_small_solve,lis_bcg_symmetrize))err=LIS_SUCCESS;
+        else
+#endif
+        err=lis_bcg_segment(block_workspace,a,k,x,r,p,ap,invdiag,bn,maxiter,tol,block_steps);
         if(err!=LIS_SUCCESS && err!=LIS_MAXITER && err!=LIS_BREAKDOWN)goto fail;
-        err=lis_bcg_residual(a,k,b,x,r,bn,relative_residual);if(err)goto fail;
+        err=lis_bcg_residual(block_workspace,a,k,b,x,r,bn,relative_residual);if(err)goto fail;
     }
     /* Rank loss or partial convergence: finish each remaining column
      * independently, from its current physically certified residual.
@@ -1826,12 +1856,12 @@ static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
         while(relative_residual[j]>tol &&
               (remaining=maxiter-*block_steps-scalar_steps[j])>0)
         {
-            err=lis_bcg_segment(a,1,x+j,r+j,p+j,ap+j,invdiag,bn+j,
+            err=lis_bcg_segment(block_workspace,a,1,x+j,r+j,p+j,ap+j,invdiag,bn+j,
                                 remaining,tol,&steps);
             scalar_steps[j]+=steps;
             if(err!=LIS_SUCCESS && err!=LIS_MAXITER && err!=LIS_BREAKDOWN)goto fail;
             done=err;
-            err=lis_bcg_residual(a,1,b+j,x+j,r+j,bn+j,relative_residual+j);
+            err=lis_bcg_residual(block_workspace,a,1,b+j,x+j,r+j,bn+j,relative_residual+j);
             if(err)goto fail;
             if(done==LIS_BREAKDOWN || !steps)break;
         }
@@ -1845,6 +1875,7 @@ static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
 fail:
     ret=err;
 cleanup:
+    LIS_BLOCK_WORK_END(block_workspace);
     for(j=0;j<k;j++)
     {
         if(ap[j])lis_vector_destroy(ap[j]);

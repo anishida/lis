@@ -380,6 +380,12 @@ extern LIS_INT lis_fgcrodr_get_policy_stats(
   
 
 /************************************************/
+/* Experimental compatibility callback for fixed-diagonal Block FGMRES.
+ * user_data is a borrowed immutable LIS_VECTOR of finite nonzero inverse
+ * diagonal entries compatible with v and z. This symbol remains exported;
+ * it is not part of the stable solver-selection interface. */
+extern LIS_INT lis_bfg_diag_precon(LIS_INT direction,LIS_VECTOR v,LIS_VECTOR z,void *data);
+
 /* Exact right-nullspace projection */
 extern LIS_INT lis_solver_project_nullspace(LIS_SOLVER solver, LIS_VECTOR vector);
 

@@ -131,11 +131,97 @@ done:
     if(A)lis_matrix_destroy(A);
     return failed;
 }
+/* Resident Block FGMRES on a nonsymmetric, diagonally dominant ring.
+ * Independent original CSR residual; dependent RHS and callback paths
+ * must remain valid in the existing native CPU algorithm. */
+#if defined(LIS_ENABLE_OPENCL) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+extern unsigned long lis_opencl_block_fgmres_certified_count(void);
+#endif
+extern LIS_INT lis_bfg_diag_precon(LIS_INT,LIS_VECTOR,LIS_VECTOR,void *);
+static LIS_INT bfg_identity(LIS_INT direction,LIS_VECTOR v,LIS_VECTOR z,void *data)
+{
+    int *calls=data;(void)direction;++*calls;
+    return lis_vector_copy(v,z);
+}
+static int run_bfg(void)
+{
+    enum {ROWS=96,WIDTH=2};
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b[WIDTH]={0},x[WIDTH]={0},truth[WIDTH]={0},d=NULL;
+    LIS_INT i,j,p,steps,batches,rc;
+    LIS_REAL rel[WIDTH];
+    double bn,norm,ax;
+    int failed=1,pass,calls=0;
+#if defined(LIS_ENABLE_OPENCL) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    unsigned long before=lis_opencl_block_fgmres_certified_count();
+#endif
+    OK(lis_matrix_create(LIS_COMM_WORLD,&a));OK(lis_matrix_set_size(a,0,ROWS));
+    for(i=0;i<ROWS;++i){
+        OK(lis_matrix_set_value(LIS_INS_VALUE,i,i,5.+(i%19)*.0625,a));
+        OK(lis_matrix_set_value(LIS_INS_VALUE,i,(i+1)%ROWS,-1.,a));
+        OK(lis_matrix_set_value(LIS_INS_VALUE,i,(i+ROWS-1)%ROWS,-.375,a));
+    }
+    OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));OK(lis_matrix_assemble(a));
+    for(j=0;j<WIDTH;++j){
+        OK(lis_vector_duplicate(a,&b[j]));OK(lis_vector_duplicate(a,&x[j]));
+        OK(lis_vector_duplicate(a,&truth[j]));
+        for(i=0;i<ROWS;++i)truth[j]->value[i]=j?cos(.31*i)+.1*sin(.91*i):sin(.17*i)+.2*cos(.73*i);
+        OK(lis_matvec(a,truth[j],b[j]));
+    }
+    OK(lis_vector_duplicate(a,&d));
+    for(i=0;i<ROWS;++i)d->value[i]=1./(5.+(i%19)*.0625);
+    for(pass=0;pass<6;++pass){
+        if(pass==4)OK(lis_vector_copy(b[0],b[1]));
+        for(j=0;j<WIDTH;++j)OK(lis_vector_set_all(0.,x[j]));
+        rc=lis_solve_block_fgmres(a,WIDTH,b,x,pass==5?0:96,pass==1?8:40,1e-10,
+            pass==2?lis_bfg_diag_precon:pass==3?bfg_identity:NULL,
+            pass==2?(void *)d:pass==3?(void *)&calls:NULL,&steps,&batches,rel);
+        if(pass==5){
+            CHECK(rc==LIS_MAXITER && steps==0 && batches==0);
+            for(j=0;j<WIDTH;++j)for(i=0;i<ROWS;++i)CHECK(x[j]->value[i]==0.);
+            continue;
+        }
+        CHECK(rc==LIS_SUCCESS && steps>0 && steps<=96 && batches>0);
+        for(j=0;j<WIDTH;++j){
+            bn=norm=0.;
+            for(i=0;i<ROWS;++i){
+                ax=0.;for(p=a->ptr[i];p<a->ptr[i+1];++p)ax+=a->value[p]*x[j]->value[a->index[p]];
+                bn=hypot(bn,b[j]->value[i]);norm=hypot(norm,b[j]->value[i]-ax);
+            }
+            CHECK(bn>0. && norm/bn<=1e-10 && rel[j]<=1e-10);
+            printf("Block FGMRES case=%d rhs=%d original residual=%.17g\n",pass,(int)j,norm/bn);
+        }
+#if defined(LIS_ENABLE_OPENCL) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+        if(pass<=2){
+            if(pass==2)printf("Diagonal Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
+            else if(pass==1)printf("Restarted Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
+            else printf("Resident Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
+            before=lis_opencl_block_fgmres_certified_count();
+        }else CHECK(lis_opencl_block_fgmres_certified_count()==before);
+#endif
+    }
+    CHECK(calls>0);
+    d->value[0]=0.;
+    CHECK(lis_solve_block_fgmres(a,WIDTH,b,x,96,40,1e-10,lis_bfg_diag_precon,d,&steps,&batches,rel)==LIS_ERR_ILL_ARG);
+    CHECK(lis_solve_block_fgmres(a,WIDTH,b,x,96,40,1e-10,lis_bfg_diag_precon,x[0],&steps,&batches,rel)==LIS_ERR_ILL_ARG);
+    puts("PASS: Block FGMRES diagonal and invalid diagonal/alias guards");
+    puts("PASS: Block FGMRES full rank, callback, dependent RHS and zero budget");
+    failed=0;
+done:
+    for(j=0;j<WIDTH;++j){
+        if(b[j])lis_vector_destroy(b[j]);if(x[j])lis_vector_destroy(x[j]);
+        if(truth[j])lis_vector_destroy(truth[j]);
+    }
+    if(d)lis_vector_destroy(d);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
 int main(int argc,char **argv){
     int failed;
     if(sizeof(LIS_SCALAR)!=sizeof(double))return 77;
     if(lis_initialize(&argc,&argv))return 1;
     failed=run();
+    failed|=run_bfg();
     if(lis_finalize())return 1;
     return failed;
 }
