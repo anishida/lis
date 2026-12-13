@@ -594,7 +594,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             lis_opencl_fsai_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,fsai_cap);
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if(!accepted){
-            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI setup rejected; using CPU for this solve\n");
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native %s setup rejected; using CPU for this solve\n",
+                block_ilu0?"block ILU0":block_lu?"block LU":block_size?"block Jacobi":"FSAI");
             lis_opencl_state_destroy(state);state->disabled=1;return 0;
         }
         diagonal=NULL;

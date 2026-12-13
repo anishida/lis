@@ -2608,6 +2608,61 @@ done:
     lis_opencl_state_destroy(&a);lis_opencl_state_destroy(&b);lis_opencl_state_destroy(&c);lis_opencl_cache_clear();
     return ok;
 }
+
+/* Synthetic accounting: no large allocation or OpenCL runtime required.
+ * Both inverse types share the idle budget with tuning and SELL. */
+static int test_idle_cache_budget(void)
+{
+    const size_t mib=1024u*1024u;
+    int mode;
+    for(mode=0;mode<3;++mode){
+        lis_opencl_state s={0};
+        lis_opencl_isai_cache *inverse=mode==1?&s.fsai_cache:&s.isai_cache;
+        lis_opencl_isai_cache *retained=mode==1?&lis_opencl_idle.fsai:&lis_opencl_idle.isai;
+        int i,ok=0;
+        lis_opencl_cache_clear();
+        mock_cache_context_releases=mock_cache_program_releases=mock_cache_mem_releases=0;
+        s.context=(cl_context)(uintptr_t)1;s.program=(cl_program)(uintptr_t)2;
+        s.cl.clReleaseContext=mock_cache_release_context;
+        s.cl.clReleaseProgram=mock_cache_release_program;
+        s.cl.clReleaseMemObject=mock_cache_release_mem;
+        s.profile.accepted=1;s.tune_cached=1;
+        for(i=0;i<3;++i){
+            s.shadow[i]=malloc(4);if(!s.shadow[i])goto done;
+            memset(s.shadow[i],i,4);s.sizes[i]=4;s.valid[i]=1;
+        }
+        inverse->key=malloc(4);s.sell_cache.key[0]=malloc(4);
+        if(!inverse->key || !s.sell_cache.key[0])goto done;
+        inverse->bytes=mode==2?SIZE_MAX:32;
+        inverse->payload[0]=64*mib-32;
+        inverse->csr[0][0]=(cl_mem)(uintptr_t)10;
+        s.sell_cache.bytes=64*mib;
+        s.sell_cache.buffers[0]=(cl_mem)(uintptr_t)11;
+        lis_opencl_cache_put_impl(&s,1,1);
+        if(s.context || !lis_opencl_idle.context || !lis_opencl_idle.tune.valid ||
+           mock_cache_mem_releases!=1)goto done;
+        if(mode==2){
+            /* Overflow-sized inverse is discarded; SELL still fits. */
+            if(retained->key || retained->bytes || !lis_opencl_idle.sell.key[0])goto done;
+        }else{
+            /* Inverse plus tuning fits, but adding SELL would exceed 128 MiB. */
+            if(!retained->key || retained->bytes!=32 ||
+               retained->payload[0]!=64*mib-32 ||
+               lis_opencl_idle.sell.key[0] || lis_opencl_idle.sell.bytes)goto done;
+        }
+        lis_opencl_cache_clear();
+        if(mock_cache_mem_releases!=2 || mock_cache_context_releases!=1 ||
+           mock_cache_program_releases!=1)goto done;
+        ok=1;
+done:
+        s.profile.accepted=0;
+        lis_opencl_state_destroy(&s);
+        lis_opencl_cache_clear();
+        if(!ok)return 0;
+    }
+    return 1;
+}
+
 #endif
 
 static cl_int CL_API_CALL failed_spmv_event_status(cl_event event,cl_event_info key,
@@ -4299,6 +4354,7 @@ int main(int argc, char **argv)
     CHECK(test_profile_accounting());
 #ifdef LIS_CL_CONTEXT_CACHE
     CHECK(test_context_cache());
+    CHECK(test_idle_cache_budget());
     puts("PASS: exclusive context ownership and exact/structural tuning cache invalidation (mock)");
 #endif
     puts("PASS: optional host phase profiling accounting");
