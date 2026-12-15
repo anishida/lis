@@ -147,6 +147,7 @@ void lis_set_argv_begin_f(LIS_INT *argc, LIS_INT *ierr)
 		*ierr = LIS_OUT_OF_MEMORY;
 		return;
 	}
+	memset(f_argv_tmp,0,f_argc_tmp*sizeof(char *));
 	*ierr = LIS_SUCCESS;
 
 	LIS_DEBUG_FUNC_OUT;
@@ -173,11 +174,7 @@ void lis_set_argv_f(LIS_INT *no, char *argv, LIS_INT *ierr, LIS_FORTRAN_CHARLEN 
 	memset(f_argv_tmp[i],0x20,(len+1)*sizeof(char));
 	strncpy(f_argv_tmp[i],argv,len);
 	p = &f_argv_tmp[i][len];
-	if( len>0 )
-	{
-		while( *p==' ' ) p--;
-		p++;
-	}
+	while(p>f_argv_tmp[i] && p[-1]==' ') p--;
 	*p = '\0';
 	*ierr = LIS_SUCCESS;
 

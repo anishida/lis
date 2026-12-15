@@ -97,7 +97,7 @@ static _Thread_local char lis_opencl_suspended_token;
 static int lis_opencl_requested(void)
 {
     const char *enabled = getenv("LIS_OPENCL");
-    return !lis_opencl_suspended && ((enabled && strcmp(enabled, "1") == 0) || lis_opencl_performance_auto());
+    return lis_omp_block_size==0 && !lis_opencl_suspended && ((enabled && strcmp(enabled, "1") == 0) || lis_opencl_performance_auto());
 }
 
 void *lis_opencl_solve_begin(void)
@@ -2183,7 +2183,7 @@ void lis_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	/* With one worker, unsplit CSR can use the existing serial scatter
 	 * order without scratch allocation, memset or a parallel region.
 	 * Split CSR intentionally keeps its established OpenMP path. */
-	if(!A->is_splited && omp_get_max_threads()==1)
+	if(lis_omp_block_size>0 || (!A->is_splited && omp_get_max_threads()==1))
 	{
 		lis_matvech_csr_serial_fallback(A,x,y);
 		return;

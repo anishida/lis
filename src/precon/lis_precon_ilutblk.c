@@ -43,6 +43,7 @@
 
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 #include "lislib.h"
 
 /************************************************
@@ -123,7 +124,7 @@ static LIS_INT lis_ilutblk_order(LIS_MATRIX A, LIS_INT nprocs, LIS_INT *perm, LI
 		#endif
 		for(p=0;p<nprocs;p++)
 		{
-			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			LIS_GET_OMP_BLOCK(p,nprocs,n,is,ie);
 			if( ie-is<2 ) continue;
 			cnt = lis_ilutblk_bfs(A,is,ie,is,1,mark,perm,is);
 			v   = perm[is+cnt-1];
@@ -171,7 +172,7 @@ static LIS_INT lis_ilutblk_order_explicit(LIS_MATRIX A, LIS_INT nprocs, LIS_INT 
 			LIS_INT i,j,k,v,w,s,is,ie,nl,head,tail,ne;
 			LIS_INT *deg,*gp,*cur,*q,*seen,*edge;
 
-			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			LIS_GET_OMP_BLOCK(p,nprocs,n,is,ie);
 			nl   = ie-is;
 			if(nl<2) continue;
 			if((size_t)nl>(SIZE_MAX/sizeof(LIS_INT)-2)/5 ||
@@ -355,7 +356,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 	perm      = f->perm;
 	pos       = f->pos;
 	diag      = f->diag;
-	LIS_GET_ISIE(p,f->nprocs,n,is,ie);
+	LIS_GET_OMP_BLOCK(p,f->nprocs,n,is,ie);
 	ro  = f->bptr[p];
 	nl  = f->bptr[p+1]-ro;
 	E   = f->bpos ? &f->bpos[ro] : NULL;
@@ -643,10 +644,11 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	/* At most n entries can be retained; avoid out-of-range conversion. */
 	lfil = requested_fill>=(double)n ? n : (LIS_INT)requested_fill;
 	#ifdef _OPENMP
-		nprocs = omp_get_max_threads();
+		nprocs = lis_omp_blocks(n,omp_get_max_threads());
 	#else
 		nprocs = 1;
 	#endif
+	if(nprocs<1 || nprocs>INT_MAX/2) return LIS_ERR_ILL_ARG;
 	f.nprocs = nprocs;
 	f.bad    = -1;
 	f.lfil   = lfil;
@@ -721,7 +723,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		#endif
 		for(p=0;p<nprocs;p++)
 		{
-			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			LIS_GET_OMP_BLOCK(p,nprocs,n,is,ie);
 			bptr[p+1] = lis_ilutblk_ring(A,f.perm,f.pos,is,ie,budget,&ring[p]);
 			if( bptr[p+1]<0 )
 			{
@@ -741,7 +743,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	nmax    = 0;
 	for(p=0;p<nprocs;p++)
 	{
-		LIS_GET_ISIE(p,nprocs,n,is,ie);
+		LIS_GET_OMP_BLOCK(p,nprocs,n,is,ie);
 		nl        = ie-is+bptr[p+1];
 		nmax      = _max(nmax,nl);
 		bptr[p+1] = bptr[p]+nl;
@@ -766,7 +768,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		}
 		for(p=0;p<nprocs;p++)
 		{
-			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			LIS_GET_OMP_BLOCK(p,nprocs,n,is,ie);
 			nl = bptr[p+1]-bptr[p]-(ie-is);
 			k  = bptr[p];
 			for(j=0;j<nl && ring[p][j]<is;j++) bpos[k++] = ring[p][j];
@@ -782,7 +784,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		for(i=0;i<n;i++) fill[i] = rptr[i]+1;
 		for(p=0;p<nprocs;p++)
 		{
-			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			LIS_GET_OMP_BLOCK(p,nprocs,n,is,ie);
 			for(i=bptr[p];i<bptr[p+1];i++)
 			{
 				g = f.perm[bpos[i]];

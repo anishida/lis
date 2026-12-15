@@ -2608,10 +2608,48 @@ lis_solver_check_user_hybrid_inner_precon(
 
 #undef __FUNC__
 #define __FUNC__ "lis_solver_check_user_matrix"
+/* Check before setup as well as before execution, including the managed
+ * sequence path. Unsupported modes must not construct a different factor. */
+static LIS_INT lis_solver_check_fixed_blocks(LIS_MATRIX A, LIS_SOLVER solver)
+{
+	LIS_INT nsolver=solver->options[LIS_OPTIONS_SOLVER];
+	LIS_INT precon_type=solver->options[LIS_OPTIONS_PRECON];
+	LIS_INT storage=solver->options[LIS_OPTIONS_STORAGE];
+	LIS_INT precision=solver->options[LIS_OPTIONS_PRECISION];
+	/* The initial fixed-block contract covers the native real-double CSR
+	 * Krylov paths. Reject unsupported modes rather than silently promise
+	 * reproducibility for a different backend or preconditioner. */
+	if(lis_omp_block_size>0 &&
+	   (A->matrix_type!=LIS_MATRIX_CSR || (storage!=0 && storage!=LIS_MATRIX_CSR) ||
+	    precision!=LIS_PRECISION_DOUBLE ||
+	    (nsolver!=LIS_SOLVER_CG && nsolver!=LIS_SOLVER_GMRES &&
+	     nsolver!=LIS_SOLVER_FGMRES && nsolver!=LIS_SOLVER_BICG &&
+	     nsolver!=LIS_SOLVER_BICGSTAB) ||
+	    (precon_type!=LIS_PRECON_TYPE_NONE && precon_type!=LIS_PRECON_TYPE_JACOBI &&
+	     precon_type!=LIS_PRECON_TYPE_SSOR && precon_type!=LIS_PRECON_TYPE_ILU &&
+	     precon_type!=LIS_PRECON_TYPE_ILUC && precon_type!=LIS_PRECON_TYPE_ILUT &&
+	     precon_type!=LIS_PRECON_TYPE_ILUTRAS) ||
+	    solver->options[LIS_OPTIONS_ADDS] ||
+	    solver->options[LIS_OPTIONS_INIT_SHADOW_RESID]==LIS_RANDOM ||
+	    solver->precon_half_mode!=LIS_PRECON_HALF_OFF || solver->ilutp_enabled ||
+	    solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil ||
+	    solver->ilut_ras_overlap>=0 || solver->ilut_schur))
+	{
+		LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+			"-omp_block_size: unsupported solver, storage, precision or preconditioner");
+		solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+		return LIS_ERR_NOT_IMPLEMENTED;
+	}
+	return LIS_SUCCESS;
+}
+
 static LIS_INT lis_solver_check_user_matrix(LIS_MATRIX A, LIS_SOLVER solver,
                                             LIS_PRECON precon)
 {
 	LIS_INT nsolver, precon_type, capabilities, err;
+
+	err=lis_solver_check_fixed_blocks(A,solver);
+	if(err) return err;
 
 	if( A->matrix_type!=LIS_MATRIX_USER &&
 	    A->matrix_type!=LIS_MATRIX_OPERATOR ) return LIS_SUCCESS;

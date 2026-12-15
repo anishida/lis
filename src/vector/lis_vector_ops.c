@@ -50,6 +50,55 @@
  * lis_vector_sum		v   <- sum x_i
  **************************************************************/
 
+#ifdef _OPENMP
+/* One partial per logical block, independent of the worker team. Batches
+ * bound scratch to 8 KiB in FP64, even with B=1. The workspace is reused
+ * across batches and is call-local (no allocation or shared mutable state).
+ * All blocks, including the final short block, are folded in index order. */
+enum lis_fixed_reduce_op { LIS_FIXED_DOT, LIS_FIXED_NHDOT, LIS_FIXED_NRM2,
+	LIS_FIXED_NRM1, LIS_FIXED_NRMI, LIS_FIXED_SUM };
+#define LIS_FIXED_REDUCE_BATCH 1024
+static LIS_SCALAR lis_vector_fixed_reduce(LIS_INT n, const LIS_SCALAR *x,
+	const LIS_SCALAR *y, enum lis_fixed_reduce_op op)
+{
+	LIS_SCALAR partial[LIS_FIXED_REDUCE_BATCH], result=0;
+	LIS_INT base=0, count=lis_omp_blocks(n,1);
+	while(base<count)
+	{
+		LIS_INT batch=count-base<LIS_FIXED_REDUCE_BATCH ? count-base : LIS_FIXED_REDUCE_BATCH;
+		LIS_INT p;
+		#pragma omp parallel for schedule(static)
+		for(p=0;p<batch;p++)
+		{
+			LIS_INT i,is,ie;
+			LIS_SCALAR sum=0;
+			LIS_GET_OMP_BLOCK(base+p,count,n,is,ie);
+			/* Separate loops keep the operation out of the inner-loop branch. */
+			switch(op)
+			{
+			case LIS_FIXED_DOT: for(i=is;i<ie;i++) sum+=conj(x[i])*y[i]; break;
+			case LIS_FIXED_NHDOT: for(i=is;i<ie;i++) sum+=x[i]*y[i]; break;
+			case LIS_FIXED_NRM2: for(i=is;i<ie;i++) sum+=fabs(x[i])*fabs(x[i]); break;
+			case LIS_FIXED_NRM1: for(i=is;i<ie;i++) sum+=fabs(x[i]); break;
+			case LIS_FIXED_NRMI: for(i=is;i<ie;i++) if(fabs(x[i])>(LIS_REAL)sum) sum=fabs(x[i]); break;
+			case LIS_FIXED_SUM: for(i=is;i<ie;i++) sum+=x[i]; break;
+			}
+			partial[p]=sum;
+		}
+		for(p=0;p<batch;p++)
+		{
+			if(op==LIS_FIXED_NRMI)
+			{
+				if((LIS_REAL)partial[p]>(LIS_REAL)result) result=partial[p];
+			}
+			else result+=partial[p];
+		}
+		base+=batch;
+	}
+	return result;
+}
+#endif
+
 /**********************/
 /* v <- x^H * y       */
 /**********************/
@@ -85,6 +134,10 @@ LIS_INT lis_vector_dot(LIS_VECTOR vx, LIS_VECTOR vy, LIS_SCALAR *value)
 		comm   = vx->comm;
 	#endif
 	#ifdef _OPENMP
+		if(lis_omp_block_size>0)
+			dot=lis_vector_fixed_reduce(n,x,y,LIS_FIXED_DOT);
+		else
+		{
 		nprocs = omp_get_max_threads();
 		#pragma omp parallel private(i,tmp,my_rank)
 		{
@@ -104,6 +157,7 @@ LIS_INT lis_vector_dot(LIS_VECTOR vx, LIS_VECTOR vy, LIS_SCALAR *value)
 		for(i=0;i<nprocs;i++)
 		{
 			dot += lis_vec_tmp[i*LIS_VEC_TMP_PADD];
+		}
 		}
 	#else
 		dot  = 0.0;
@@ -161,6 +215,10 @@ LIS_INT lis_vector_nhdot(LIS_VECTOR vx, LIS_VECTOR vy, LIS_SCALAR *value)
 		comm   = vx->comm;
 	#endif
 	#ifdef _OPENMP
+		if(lis_omp_block_size>0)
+			dot=lis_vector_fixed_reduce(n,x,y,LIS_FIXED_NHDOT);
+		else
+		{
 		nprocs = omp_get_max_threads();
 		#pragma omp parallel private(i,tmp,my_rank)
 		{
@@ -180,6 +238,7 @@ LIS_INT lis_vector_nhdot(LIS_VECTOR vx, LIS_VECTOR vy, LIS_SCALAR *value)
 		for(i=0;i<nprocs;i++)
 		{
 			dot += lis_vec_tmp[i*LIS_VEC_TMP_PADD];
+		}
 		}
 	#else
 		dot  = 0.0;
@@ -229,6 +288,10 @@ LIS_INT lis_vector_nrm2(LIS_VECTOR vx, LIS_REAL *value)
 		comm   = vx->comm;
 	#endif
 	#ifdef _OPENMP
+		if(lis_omp_block_size>0)
+			dot=lis_vector_fixed_reduce(n,x,NULL,LIS_FIXED_NRM2);
+		else
+		{
 		nprocs = omp_get_max_threads();
 		#pragma omp parallel private(i,tmp,my_rank)
 		{
@@ -248,6 +311,7 @@ LIS_INT lis_vector_nrm2(LIS_VECTOR vx, LIS_REAL *value)
 		for(i=0;i<nprocs;i++)
 		{
 			dot += fabs(lis_vec_tmp[i*LIS_VEC_TMP_PADD]);
+		}
 		}
 	#else
 		dot  = 0.0;
@@ -297,6 +361,10 @@ LIS_INT lis_vector_nrm1(LIS_VECTOR vx, LIS_REAL *value)
 	#endif
 	sum    = 0.0;
 	#ifdef _OPENMP
+		if(lis_omp_block_size>0)
+			sum=lis_vector_fixed_reduce(n,x,NULL,LIS_FIXED_NRM1);
+		else
+		{
 		nprocs = omp_get_max_threads();
 		#pragma omp parallel private(i,tmp,my_rank)
 		{
@@ -315,6 +383,7 @@ LIS_INT lis_vector_nrm1(LIS_VECTOR vx, LIS_REAL *value)
 		for(i=0;i<nprocs;i++)
 		{
 			sum += lis_vec_tmp[i*LIS_VEC_TMP_PADD];
+		}
 		}
 	#else
 		#ifdef USE_VEC_COMP
@@ -363,10 +432,15 @@ LIS_INT lis_vector_nrmi(LIS_VECTOR vx, LIS_REAL *value)
 	#endif
 		tmp     = 0.0;		
 	#ifdef _OPENMP
+		if(lis_omp_block_size>0)
+			tmp=lis_vector_fixed_reduce(n,x,NULL,LIS_FIXED_NRMI);
+		else
+		{
 		nprocs = omp_get_max_threads();
 		#pragma omp parallel private(i,tmp,my_rank)
 		{
 			my_rank = omp_get_thread_num();
+			tmp = 0.0;
 			#ifdef USE_VEC_COMP
 		    #pragma cdir nodep
 			#endif
@@ -386,6 +460,7 @@ LIS_INT lis_vector_nrmi(LIS_VECTOR vx, LIS_REAL *value)
 		    {
 		      tmp = lis_vec_tmp[i*LIS_VEC_TMP_PADD];
 		    }
+		}
 		}
 	#else
 		#ifdef USE_VEC_COMP
@@ -437,6 +512,10 @@ LIS_INT lis_vector_sum(LIS_VECTOR vx, LIS_SCALAR *value)
 	#endif
 	sum    = 0.0;
 	#ifdef _OPENMP
+		if(lis_omp_block_size>0)
+			sum=lis_vector_fixed_reduce(n,x,NULL,LIS_FIXED_SUM);
+		else
+		{
 		nprocs = omp_get_max_threads();
 		#pragma omp parallel private(i,tmp,my_rank)
 		{
@@ -455,6 +534,7 @@ LIS_INT lis_vector_sum(LIS_VECTOR vx, LIS_SCALAR *value)
 		for(i=0;i<nprocs;i++)
 		{
 			sum += lis_vec_tmp[i*LIS_VEC_TMP_PADD];
+		}
 		}
 	#else
 		#ifdef USE_VEC_COMP

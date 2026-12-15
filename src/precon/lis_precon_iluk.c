@@ -644,7 +644,7 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	A      = solver->A;
 	n      = A->n;
 	levfill = solver->options[LIS_OPTIONS_FILL];
-	nprocs = omp_get_max_threads();
+	nprocs = lis_omp_blocks(n,omp_get_max_threads());
 
 	L = U = NULL;
 	D = NULL;
@@ -764,7 +764,7 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	{
 		get_err = LIS_SUCCESS;
 		row = &rows[my_rank];
-		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+		LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 
 		for(i=is;i<ie;i++) iw[i]=-1;
 
@@ -1254,7 +1254,7 @@ LIS_INT lis_numerical_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	err = lis_precon_check_ilu_pivot_tol(
 	    A,pivot_tol);
 	if( err ) return err;
-	nprocs = omp_get_max_threads();
+	nprocs = lis_omp_blocks(n,omp_get_max_threads());
 
 	L = precon->L;
 	U = precon->U;
@@ -1311,7 +1311,7 @@ LIS_INT lis_numerical_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
 		row = &rows[my_rank];
-		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+		LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 
 		for(i=is;i<ie;i++) jw[i] = -1;
 
@@ -1749,7 +1749,7 @@ LIS_INT lis_psolve_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank)
 			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+				LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 
 				for(i=is;i<ie;i++)
 				{
@@ -1781,7 +1781,7 @@ LIS_INT lis_psolve_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			#endif
 			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+				LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 
 				for(i=is;i<ie;i++)
 				{
@@ -1982,7 +1982,7 @@ LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank)
 			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+				LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 
 				for(i=is;i<ie;i++)
 				{
@@ -2014,7 +2014,7 @@ LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			#endif
 			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+				LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 
 				for(i=is;i<ie;i++)
 				{

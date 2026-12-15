@@ -414,7 +414,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	m      = solver->params[LIS_PARAMS_RATE-LIS_OPTIONS_LEN];
 	matrix_nnz = A->nnz;
 	lfil = (LIS_INT)((double)matrix_nnz/(2.0*n))*m;
-	nprocs = omp_get_max_threads();
+	nprocs = lis_omp_blocks(n,omp_get_max_threads());
 
 	L      = NULL;
 	U      = NULL;
@@ -631,7 +631,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			#pragma omp for
 			for(ii=0;ii<nprocs;ii++)
 			{
-				LIS_GET_ISIE(ii,nprocs,n,l,ll);
+				LIS_GET_OMP_BLOCK(ii,nprocs,n,l,ll);
 				for(i=l;i<ll;i++)
 					for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
 					{
@@ -648,7 +648,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			#pragma omp for
 			for(ii=0;ii<nprocs;ii++)
 			{
-				LIS_GET_ISIE(ii,nprocs,n,l,ll);
+				LIS_GET_OMP_BLOCK(ii,nprocs,n,l,ll);
 				for(i=l;i<ll;i++)
 					for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
 					{
@@ -670,7 +670,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 		get_err=LIS_SUCCESS;
 		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
-		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+		LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 		for(i=is;i<ie;i++)
 		{
 			if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
@@ -2659,7 +2659,7 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
 			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+				LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 
 				for(i=is; i<ie; i++)
 				{
@@ -2693,7 +2693,7 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			#endif
 			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+				LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{
 					for(j=0;j<L->nnz[i];j++)
@@ -3004,7 +3004,7 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
 			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+				LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{
 					x[i] = x[i] * D->value[i];
@@ -3038,7 +3038,7 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			#endif
 			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+				LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{
 					#ifndef USE_SSE2

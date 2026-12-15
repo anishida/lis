@@ -1,3 +1,8 @@
+Unreleased
+
+  - Added opt-in fixed OpenMP logical blocks for deterministic native CSR reductions and preconditioning (issue #330, thanks to Alex Robinson and Rafal Brzegowy).
+  - Preserved Fortran initialization errors during argument cleanup.
+
 Version 2.2.0 (December 13, 2026)
 
   - Added an opt-in FEA profile selector and two CPU profiles for nonlinear structural problems (thanks to Rafal Brzegowy).

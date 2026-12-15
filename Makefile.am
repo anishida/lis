@@ -6,6 +6,10 @@ endif
 SUBDIRS = include src $(MAYBE_TEST)
 
 EXTRA_DIST = test/bench_tracked_allocator.c \
+             doc/omp-fixed-blocks.md \
+             test/testompblocks.c \
+             test/testompblocks.sh \
+             test/testompblocks_f.F90 \
              doc/affine2-auto-session.md \
              doc/amg-rigid-body-metadata.md \
              doc/auto-session-real64.md \
