@@ -71,4 +71,4 @@ LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 1
 LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127 -scale jacobi
 LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127 -scale symm_diag
 LIS_TEST_EIGEN_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127
-printf 'PASS: OpenMP fixed-block reproducibility and guards\n'
+printf '\nPASS: OpenMP fixed-block reproducibility and guards\n'
