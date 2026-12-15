@@ -13,8 +13,12 @@ reduction order. A positive integer `B` selects consecutive logical blocks
 `[b*B, min(n, (b+1)*B))`, including the final short block. The number of
 blocks is independent of the actual OpenMP team. `B` is immutable throughout
 one initialization/finalization lifetime; destroy LIS objects before finalizing.
-The setting is not a per-solver option. Invalid, missing, negative, fractional
-or overflowing values are rejected during initialization, as are repeated
+The setting is not a per-solver option. `lis_solver_set_option` and the
+option-replacement APIs return `LIS_ERR_ILL_ARG` if their option string
+contains `-omp_block_size`, including a missing value. The command-line
+`lis_solver_set_optionC` remains compatible with an initialized setting.
+Invalid, missing, negative, fractional or overflowing values are rejected
+during initialization, as are repeated
 `-omp_block_size` options (even when the two values are equal).
 
 ## Supported scope
@@ -59,11 +63,9 @@ external dependency or public structure layout change is introduced.
 ## Reproduction
 
 ```
-./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg
+./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg --enable-test
 make -j2
-cc -O2 -fopenmp -DHAVE_CONFIG_H -Iinclude test/testompblocks.c src/.libs/liblis.a -lm -o /tmp/testompblocks
-mkdir -p /tmp/lis-omp-results
-bash test/testompblocks.sh /tmp/testompblocks /tmp/lis-omp-results openmp 200
+make -C test check-omp-fixed-blocks OMP_FIXED_TEST_SIDE=200 OMP_FIXED_TEST_BLOCK=1024
 ```
 
 The public variable-coefficient 200 x 200 diffusion system is based on the
@@ -82,6 +84,12 @@ eigen, storage, QUAD, scaling and additive-wrapper guards. Symmetric diagonal
 scaling can encounter a pre-existing final residual-certification failure
 with or without fixed blocks; it is outside this initial contract. The serial CI
 profile builds from the committed generated Autotools files without autoreconf.
+The focused regression is also part of `make check` via `check-local`;
+run `make -C test check-omp-fixed-blocks` for the small case (40 x 40, B=127).
+It skips MPI, complex and long-double builds, or hosts without the required
+shell utilities. Dedicated CI runs the same target with the larger model
+in the release profile. The tests exercise rejection of initialization-only
+options in solver strings in both legacy and fixed-block mode.
 
 Initial local GCC/OpenMP FP64 test at B=1024, n=40000, tol=1e-10:
 

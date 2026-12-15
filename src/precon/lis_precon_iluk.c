@@ -1739,6 +1739,7 @@ LIS_INT lis_psolve_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		xl = X->value_lo;
 	#endif
 	n = solver->A->n;
+	/* Use the logical block count saved during factor construction. */
 	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 
 	#ifdef USE_QUAD_PRECISION
@@ -1972,6 +1973,7 @@ LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		xl = X->value_lo;
 	#endif
 	n = solver->A->n;
+	/* Use the logical block count saved during factor construction. */
 	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 
 	#ifdef USE_QUAD_PRECISION

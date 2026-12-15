@@ -579,6 +579,28 @@ test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
 
+CLEANFILES += testompblocks$(EXEEXT) testompblocks.$(OBJEXT)
+# Focused OpenMP reproducibility regression (issue #330).
+check-local: check-omp-fixed-blocks
+.PHONY: check-omp-fixed-blocks testompblocks$(EXEEXT)
+OMP_FIXED_TEST_SIDE = 40
+OMP_FIXED_TEST_BLOCK = 127
+check-omp-fixed-blocks:
+	@set -e; \
+	  if test "$(enable_mpi)" = yes || test "$(enable_complex)" = yes || test "$(enable_longdouble)" = yes; then \
+	    echo "SKIP: fixed blocks require native real double non-MPI LIS"; exit 0; \
+	  fi; \
+	  for tool in bash realpath mktemp cmp; do \
+	    if ! command -v $tool >/dev/null 2>&1; then echo "SKIP: fixed blocks require $tool"; exit 0; fi; \
+	  done; \
+	  $(MAKE) $(AM_MAKEFLAGS) testompblocks$(EXEEXT); \
+	  out=$(mktemp -d); trap 'rm -rf "$out"' 0; \
+	  mode=serial; if test "$(enable_omp)" = yes; then mode=openmp; fi; \
+	  bash "$(srcdir)/testompblocks.sh" "./testompblocks$(EXEEXT)" "$out" "$mode" "$(OMP_FIXED_TEST_SIDE)" "$(OMP_FIXED_TEST_BLOCK)"
+testompblocks$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/testompblocks.c -o testompblocks.$(OBJEXT)
+	$(LINK) testompblocks.$(OBJEXT) $(LDADD) $(LIBS)
+
 # Opt-in GPU correctness and matrix-residency regression; 77 means SKIP.
 if ENABLE_OPENCL
   test_PROGRAMS += test_opencl_csr

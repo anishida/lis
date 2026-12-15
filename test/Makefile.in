@@ -2177,7 +2177,10 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) $(DEFAULT
 
 CLEANFILES = *.il test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
 	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
-	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT)
+	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT) \
+	testompblocks$(EXEEXT) testompblocks.$(OBJEXT)
+OMP_FIXED_TEST_SIDE = 40
+OMP_FIXED_TEST_BLOCK = 127
 TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \
                     enable_f90=$(enable_f90) \
                     enable_fortran=$(enable_fortran) \
@@ -5647,6 +5650,25 @@ check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
 test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
+
+# Focused OpenMP reproducibility regression (issue #330).
+check-local: check-omp-fixed-blocks
+.PHONY: check-omp-fixed-blocks testompblocks$(EXEEXT)
+check-omp-fixed-blocks:
+	@set -e; \
+	  if test "$(enable_mpi)" = yes || test "$(enable_complex)" = yes || test "$(enable_longdouble)" = yes; then \
+	    echo "SKIP: fixed blocks require native real double non-MPI LIS"; exit 0; \
+	  fi; \
+	  for tool in bash realpath mktemp cmp; do \
+	    if ! command -v $tool >/dev/null 2>&1; then echo "SKIP: fixed blocks require $tool"; exit 0; fi; \
+	  done; \
+	  $(MAKE) $(AM_MAKEFLAGS) testompblocks$(EXEEXT); \
+	  out=$(mktemp -d); trap 'rm -rf "$out"' 0; \
+	  mode=serial; if test "$(enable_omp)" = yes; then mode=openmp; fi; \
+	  bash "$(srcdir)/testompblocks.sh" "./testompblocks$(EXEEXT)" "$out" "$mode" "$(OMP_FIXED_TEST_SIDE)" "$(OMP_FIXED_TEST_BLOCK)"
+testompblocks$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/testompblocks.c -o testompblocks.$(OBJEXT)
+	$(LINK) testompblocks.$(OBJEXT) $(LDADD) $(LIBS)
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.

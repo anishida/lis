@@ -6049,9 +6049,32 @@ LIS_INT lis_solver_set_option(char *text, LIS_SOLVER solver)
 {
 	LIS_INT err;  
 	LIS_ARGS args,p;
+	const char *token=text;
+	static const char name[]="-omp_block_size";
 
 	LIS_DEBUG_FUNC_IN;
 
+	/* Initialization-only option: reject before parsing or mutating any
+	 * solver options, including a trailing token without a value. Command
+	 * line options already processed by lis_initialize use set_optionC. */
+	while(token && *token)
+	{
+		size_t len,i;
+		token+=strspn(token," \t\n\r");
+		len=strcspn(token," \t\n\r");
+		if(len==sizeof(name)-1)
+		{
+			for(i=0;i<len && tolower((unsigned char)token[i])==name[i];i++) {}
+			if(i==len)
+			{
+				LIS_SETERR(LIS_ERR_ILL_ARG,"-omp_block_size must be passed to lis_initialize, not lis_solver_set_option");
+				if(solver) solver->retcode=LIS_ERR_ILL_ARG;
+				LIS_DEBUG_FUNC_OUT;
+				return LIS_ERR_ILL_ARG;
+			}
+		}
+		token+=len;
+	}
 	err=lis_text2args(text,&args);
 	if(err)
 	{

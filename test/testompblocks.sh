@@ -15,6 +15,7 @@ rc=0; "$exe" --init-only -omp_block_size || rc=$?
 rc=0; "$exe" --init-only -omp_block_size 0 -omp_block_size 1 || rc=$?
 [[ $rc == 2 ]] || { echo "duplicate block size not rejected cleanly (rc=$rc)" >&2; exit 1; }
 "$exe" --init-only -omp_block_size 0
+"$exe" --option-only -omp_block_size 0
 if [[ ${3:-openmp} == serial ]]; then
     rc=0; "$exe" --init-only -omp_block_size 1024 || rc=$?
     [[ $rc == 2 ]] || { echo "positive block size not rejected cleanly (rc=$rc)" >&2; exit 1; }
@@ -22,6 +23,7 @@ if [[ ${3:-openmp} == serial ]]; then
     exit 0
 fi
 "$exe" --init-only -omp_block_size 1024
+"$exe" --option-only -omp_block_size 127
 # Exact result comparison across independent processes.
 # Full 40k model in the release build; smaller for instrumented and INT64 CI.
 side=${4:-200}

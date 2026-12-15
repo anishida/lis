@@ -7,6 +7,7 @@
 #include "lis.h"
 #include "lis_matrix.h"
 #include "lis_system.h"
+#include "lis_solver_options.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,25 @@ int main(int argc,char **argv)
     int rc=lis_initialize(&argc,&argv);
     if(rc) { fprintf(stderr,"initialize status=%d\n",rc); return 2; }
     if(argc>=2 && !strcmp(argv[1],"--init-only")) { lis_finalize(); return 0; }
+    if(argc>=2 && !strcmp(argv[1],"--option-only"))
+    {
+        LIS_INT changed=LIS_TRUE, block=lis_omp_block_size, method;
+        CHECK(!lis_solver_create(&solver));
+        CHECK(!lis_solver_set_option("-i cg",solver));
+        method=solver->options[LIS_OPTIONS_SOLVER];
+        CHECK(lis_solver_set_option("-i bicg -omp_block_size 127",solver)==LIS_ERR_ILL_ARG);
+        CHECK(solver->options[LIS_OPTIONS_SOLVER]==method);
+        CHECK(lis_solver_set_option("-omp_block_size",solver)==LIS_ERR_ILL_ARG);
+        CHECK(lis_solver_set_option("-OMP_BLOCK_SIZE 0",solver)==LIS_ERR_ILL_ARG);
+        CHECK(lis_solver_set_option_replace("-omp_block_size 1",solver)==LIS_ERR_ILL_ARG);
+        CHECK(lis_solver_set_option_replace_if_changed("-omp_block_size 1",solver,&changed)==LIS_ERR_ILL_ARG);
+        CHECK(changed==LIS_FALSE && solver->options[LIS_OPTIONS_SOLVER]==method);
+        CHECK(lis_omp_block_size==block);
+        CHECK(!lis_solver_set_optionC(solver));
+        CHECK(lis_omp_block_size==block);
+        lis_solver_destroy(solver); lis_finalize();
+        return 0;
+    }
     CHECK(argc>=5);
     side=atoi(argv[2]); CHECK(side>=2 && side<=1000);
     n=(LIS_INT)side*side; h=1.0/(side+1);

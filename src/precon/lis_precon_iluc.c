@@ -2655,6 +2655,7 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		{
 	#endif
 			lis_vector_copy(B,X);
+			/* Use the logical block count saved during factor construction. */
 			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
 			for(my_rank=0;my_rank<nprocs;my_rank++)
@@ -2685,6 +2686,7 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		else
 		{
 			lis_vector_copyex_mm(B,X);
+			/* Use the logical block count saved during factor construction. */
 			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#ifndef USE_SSE2
 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
@@ -3000,6 +3002,7 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		{
 	#endif
 			lis_vector_copy(B,X);
+			/* Use the logical block count saved during factor construction. */
 			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
 			for(my_rank=0;my_rank<nprocs;my_rank++)
@@ -3030,6 +3033,7 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		else
 		{
 			lis_vector_copyex_mm(B,X);
+			/* Use the logical block count saved during factor construction. */
 			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#ifndef USE_SSE2
 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)

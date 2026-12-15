@@ -4,29 +4,6 @@ on:
     branches: ['feature/omp-fixed-blocks-330']
   pull_request:
     branches: [develop]
-    paths:
-      - 'src/system/lis_init.c'
-      - 'src/fortran/lisf_init.F'
-      - 'src/fortran/lisf_system.c'
-      - 'include/lis_system.h'
-      - 'src/vector/lis_vector_ops.c'
-      - 'src/matrix/lis_matrix_csr.c'
-      - 'src/matvec/lis_matvec_csr.c'
-      - 'src/precon/lis_precon_ilu*.c'
-      - 'src/solver/**'
-      - 'src/esolver/**'
-      - 'src/precision/**'
-      - 'src/matrix/**'
-      - 'src/matvec/**'
-      - 'src/vector/**'
-      - 'src/precon/**'
-      - 'include/**'
-      - 'configure.ac'
-      - '**/Makefile.am'
-      - '**/Makefile.in'
-      - 'configure'
-      - 'test/testompblocks*'
-      - '.github/workflows/omp-fixed-blocks.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -64,18 +41,13 @@ jobs:
           if [[ '${{ matrix.profile }}' != serial ]]; then autoreconf -fiv; fi
           ./configure --disable-mpi --disable-saamg --disable-shared --enable-static --enable-test $extra CFLAGS="$flags" LDFLAGS="$flags $link"
           make -j2
-          omp=-fopenmp
-          if [[ '${{ matrix.profile }}' == serial ]]; then omp=''; fi
-          cc $flags $link $omp -DHAVE_CONFIG_H -Iinclude test/testompblocks.c src/.libs/liblis.a -lm -o "$RUNNER_TEMP/testompblocks"
       - name: Bitwise fixed-block regressions
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/omp-results"
-          mode=openmp; side=40; block=127
-          if [[ '${{ matrix.profile }}' == serial ]]; then mode=serial; fi
+          side=40; block=127
           if [[ '${{ matrix.profile }}' == openmp-fortran ]]; then side=200; block=1024; fi
-          bash test/testompblocks.sh "$RUNNER_TEMP/testompblocks" "$RUNNER_TEMP/omp-results" "$mode" "$side" "$block"
+          make -C test check-omp-fixed-blocks OMP_FIXED_TEST_SIDE="$side" OMP_FIXED_TEST_BLOCK="$block"
       - name: Fortran initialization and dot
         if: matrix.profile == 'openmp-fortran'
         shell: bash
