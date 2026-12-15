@@ -2179,9 +2179,6 @@ CLEANFILES = *.il test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
 	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
 	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT) \
 	testompblocks$(EXEEXT) testompblocks.$(OBJEXT)
-OMP_FIXED_TEST_SIDE = 40
-OMP_FIXED_TEST_BLOCK = 127
-OMP_FIXED_TEST_REQUIRED = 0
 TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \
                     enable_f90=$(enable_f90) \
                     enable_fortran=$(enable_fortran) \
@@ -2375,6 +2372,9 @@ testuserserialcontract_SOURCES = testuserserialcontract.c
 testuserserialcontract_LDADD = $(LDADD) -lm
 testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
+OMP_FIXED_TEST_SIDE = 40
+OMP_FIXED_TEST_BLOCK = 127
+OMP_FIXED_TEST_REQUIRED = 0
 @ENABLE_OPENCL_TRUE@test_opencl_csr_SOURCES = test_opencl_csr.c
 @ENABLE_OPENCL_TRUE@test_opencl_csr_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
 @ENABLE_OPENCL_TRUE@test_opencl_csr_LDADD = 
@@ -5651,7 +5651,6 @@ check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
 test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
-
 # Focused OpenMP reproducibility regression (issue #330).
 check-local: check-omp-fixed-blocks
 .PHONY: check-omp-fixed-blocks testompblocks$(EXEEXT)
