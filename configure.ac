@@ -1293,6 +1293,7 @@ AM_CONDITIONAL([ENABLE_HALF_REAL_DOUBLE],
    test x"$enable_longdouble" != xyes &&
    test x"$enable_complex" != xyes])
 AM_CONDITIONAL(ENABLE_SSE2, test x$enable_sse2 = xyes)
+AM_CONDITIONAL(ARCH_X86_64, test x$host_cpu = xx86_64)
 AM_CONDITIONAL(DISABLE_TEST, test x$enable_test = xno)
 AM_CONDITIONAL([ENABLE_OOM_TESTS], [test "x$enable_oom_tests" = "xyes"])
 AC_SUBST(enable_mpi)

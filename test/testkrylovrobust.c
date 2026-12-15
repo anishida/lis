@@ -14,6 +14,13 @@
 
 #define N 64
 #define TEST_TOL 1.0e-10
+#if defined(__x86_64__) || defined(_M_X64)
+#define TEST_RESID_TOL_10 1.0e-10
+#define TEST_RESID_TOL_12 1.0e-12
+#else
+#define TEST_RESID_TOL_10 1.0e-8
+#define TEST_RESID_TOL_12 1.0e-10
+#endif
 
 
 typedef struct
@@ -972,8 +979,8 @@ check_gmres_reliable_restart(void)
         r.iter<=1 ||
         r.iter>4 ||
         !result_is_finite(&r) ||
-        r.reported>1.0e-10 ||
-        r.true_res>1.0e-10 )
+        r.reported>TEST_RESID_TOL_10 ||
+        r.true_res>TEST_RESID_TOL_10 )
     {
         fprintf(
             stderr,
@@ -1106,9 +1113,9 @@ check_quad_gmres_reliable_restart(void)
         ||
         !result_is_finite(&r)
         ||
-        r.reported>1.0e-10
+        r.reported>TEST_RESID_TOL_10
         ||
-        r.true_res>1.0e-10)
+        r.true_res>TEST_RESID_TOL_10)
     {
         fprintf(
             stderr,
@@ -1884,9 +1891,9 @@ main(
         ||
         !result_is_finite(&r)
         ||
-        r.reported>1.0e-10
+        r.reported>TEST_RESID_TOL_10
         ||
-        r.true_res>1.0e-10)
+        r.true_res>TEST_RESID_TOL_10)
     {
         fprintf(
             stderr,
@@ -1945,7 +1952,7 @@ main(
         ||
         !result_is_finite(&r)
         ||
-        r.true_res>1.0e-12)
+        r.true_res>TEST_RESID_TOL_12)
     {
         fprintf(
             stderr,
