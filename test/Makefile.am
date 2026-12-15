@@ -585,18 +585,20 @@ check-local: check-omp-fixed-blocks
 .PHONY: check-omp-fixed-blocks testompblocks$(EXEEXT)
 OMP_FIXED_TEST_SIDE = 40
 OMP_FIXED_TEST_BLOCK = 127
+OMP_FIXED_TEST_REQUIRED = 0
 check-omp-fixed-blocks:
 	@set -e; \
+	  skip () { echo "SKIP: fixed blocks $$1"; if test "$(OMP_FIXED_TEST_REQUIRED)" = 1; then exit 1; fi; exit 0; }; \
 	  if test "$(enable_mpi)" = yes || test "$(enable_complex)" = yes || test "$(enable_longdouble)" = yes; then \
-	    echo "SKIP: fixed blocks require native real double non-MPI LIS"; exit 0; \
+	    skip "require native real double non-MPI LIS"; \
 	  fi; \
 	  for tool in bash realpath mktemp cmp; do \
-	    if ! command -v $tool >/dev/null 2>&1; then echo "SKIP: fixed blocks require $tool"; exit 0; fi; \
+	    if ! command -v $$tool >/dev/null 2>&1; then skip "require $$tool"; fi; \
 	  done; \
 	  $(MAKE) $(AM_MAKEFLAGS) testompblocks$(EXEEXT); \
-	  out=$(mktemp -d); trap 'rm -rf "$out"' 0; \
+	  out=$$(mktemp -d); trap 'rm -rf "$$out"' 0; \
 	  mode=serial; if test "$(enable_omp)" = yes; then mode=openmp; fi; \
-	  bash "$(srcdir)/testompblocks.sh" "./testompblocks$(EXEEXT)" "$out" "$mode" "$(OMP_FIXED_TEST_SIDE)" "$(OMP_FIXED_TEST_BLOCK)"
+	  bash "$(srcdir)/testompblocks.sh" "./testompblocks$(EXEEXT)" "$$out" "$$mode" "$(OMP_FIXED_TEST_SIDE)" "$(OMP_FIXED_TEST_BLOCK)"
 testompblocks$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/testompblocks.c -o testompblocks.$(OBJEXT)
 	$(LINK) testompblocks.$(OBJEXT) $(LDADD) $(LIBS)

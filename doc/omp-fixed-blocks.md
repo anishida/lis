@@ -87,7 +87,9 @@ profile builds from the committed generated Autotools files without autoreconf.
 The focused regression is also part of `make check` via `check-local`;
 run `make -C test check-omp-fixed-blocks` for the small case (40 x 40, B=127).
 It skips MPI, complex and long-double builds, or hosts without the required
-shell utilities. Dedicated CI runs the same target with the larger model
+shell utilities. Set `OMP_FIXED_TEST_REQUIRED=1` to make such skips fail. CI
+requires this flag and checks every profile-specific success marker. Dedicated
+CI runs the same target with the larger model
 in the release profile. The tests exercise rejection of initialization-only
 options in solver strings in both legacy and fixed-block mode.
 

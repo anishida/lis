@@ -47,7 +47,16 @@ jobs:
           set -euo pipefail
           side=40; block=127
           if [[ '${{ matrix.profile }}' == openmp-fortran ]]; then side=200; block=1024; fi
-          make -C test check-omp-fixed-blocks OMP_FIXED_TEST_SIDE="$side" OMP_FIXED_TEST_BLOCK="$block"
+          make -C test check-omp-fixed-blocks OMP_FIXED_TEST_REQUIRED=1 OMP_FIXED_TEST_SIDE="$side" OMP_FIXED_TEST_BLOCK="$block" | tee "$RUNNER_TEMP/fixed-blocks.log"
+          if grep -q '^SKIP:' "$RUNNER_TEMP/fixed-blocks.log"; then exit 1; fi
+          if [[ '${{ matrix.profile }}' == serial ]]; then
+            grep -Fxq 'PASS: serial fixed-block initialization guards and legacy solve' "$RUNNER_TEMP/fixed-blocks.log"
+          else
+            for profile in 'cg jacobi' 'cg ssor' 'cg ilu' 'fgmres iluc' 'fgmres ilut' 'fgmres ilut-ras'; do
+              grep -Fxq "BITWISE PASS: $profile, 1/2/4/8/16 and limited team" "$RUNNER_TEMP/fixed-blocks.log"
+            done
+            grep -Fxq 'PASS: OpenMP fixed-block reproducibility and guards' "$RUNNER_TEMP/fixed-blocks.log"
+          fi
       - name: Fortran initialization and dot
         if: matrix.profile == 'openmp-fortran'
         shell: bash

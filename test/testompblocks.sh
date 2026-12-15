@@ -20,6 +20,7 @@ if [[ ${3:-openmp} == serial ]]; then
     rc=0; "$exe" --init-only -omp_block_size 1024 || rc=$?
     [[ $rc == 2 ]] || { echo "positive block size not rejected cleanly (rc=$rc)" >&2; exit 1; }
     "$exe" "$out/serial.bin" 40 cg ssor -omp_block_size 0
+    printf 'PASS: serial fixed-block initialization guards and legacy solve\n'
     exit 0
 fi
 "$exe" --init-only -omp_block_size 1024
