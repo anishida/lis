@@ -127,6 +127,7 @@ LIS_INT lis_initialize(int* argc, char** argv[])
 {
 	LIS_ARGS p;
 	LIS_INT	i,nprocs,err,block_size=0;
+	int block_size_seen=0;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -141,11 +142,12 @@ LIS_INT lis_initialize(int* argc, char** argv[])
 			char *end;
 			const char *arg;
 			unsigned long long value,limit=sizeof(LIS_INT)==4 ? INT32_MAX : INT64_MAX;
-			if(i+1>=*argc || !(arg=(*argv)[i+1]) || arg[0]<'0' || arg[0]>'9')
+			if(block_size_seen || i+1>=*argc || !(arg=(*argv)[i+1]) || arg[0]<'0' || arg[0]>'9')
 				return LIS_ERR_ILL_ARG;
 			errno=0;
 			value=strtoull(arg,&end,10);
 			if(errno || *end || value>limit) return LIS_ERR_ILL_ARG;
+			block_size_seen=1;
 			block_size=(LIS_INT)value;
 			i++;
 		}

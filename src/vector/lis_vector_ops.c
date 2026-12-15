@@ -62,38 +62,45 @@ static LIS_SCALAR lis_vector_fixed_reduce(LIS_INT n, const LIS_SCALAR *x,
 	const LIS_SCALAR *y, enum lis_fixed_reduce_op op)
 {
 	LIS_SCALAR partial[LIS_FIXED_REDUCE_BATCH], result=0;
-	LIS_INT base=0, count=lis_omp_blocks(n,1);
-	while(base<count)
+	LIS_INT count=lis_omp_blocks(n,1);
+	#pragma omp parallel
 	{
-		LIS_INT batch=count-base<LIS_FIXED_REDUCE_BATCH ? count-base : LIS_FIXED_REDUCE_BATCH;
-		LIS_INT p;
-		#pragma omp parallel for schedule(static)
-		for(p=0;p<batch;p++)
+		LIS_INT base=0;
+		while(base<count)
 		{
-			LIS_INT i,is,ie;
-			LIS_SCALAR sum=0;
-			LIS_GET_OMP_BLOCK(base+p,count,n,is,ie);
-			/* Separate loops keep the operation out of the inner-loop branch. */
-			switch(op)
+			LIS_INT batch=count-base<LIS_FIXED_REDUCE_BATCH ? count-base : LIS_FIXED_REDUCE_BATCH;
+			LIS_INT p;
+			#pragma omp for schedule(static)
+			for(p=0;p<batch;p++)
 			{
-			case LIS_FIXED_DOT: for(i=is;i<ie;i++) sum+=conj(x[i])*y[i]; break;
-			case LIS_FIXED_NHDOT: for(i=is;i<ie;i++) sum+=x[i]*y[i]; break;
-			case LIS_FIXED_NRM2: for(i=is;i<ie;i++) sum+=fabs(x[i])*fabs(x[i]); break;
-			case LIS_FIXED_NRM1: for(i=is;i<ie;i++) sum+=fabs(x[i]); break;
-			case LIS_FIXED_NRMI: for(i=is;i<ie;i++) if(fabs(x[i])>(LIS_REAL)sum) sum=fabs(x[i]); break;
-			case LIS_FIXED_SUM: for(i=is;i<ie;i++) sum+=x[i]; break;
+				LIS_INT i,is,ie;
+				LIS_SCALAR sum=0;
+				LIS_GET_OMP_BLOCK(base+p,count,n,is,ie);
+				/* Separate loops keep the operation out of the inner-loop branch. */
+				switch(op)
+				{
+				case LIS_FIXED_DOT: for(i=is;i<ie;i++) sum+=conj(x[i])*y[i]; break;
+				case LIS_FIXED_NHDOT: for(i=is;i<ie;i++) sum+=x[i]*y[i]; break;
+				case LIS_FIXED_NRM2: for(i=is;i<ie;i++) sum+=fabs(x[i])*fabs(x[i]); break;
+				case LIS_FIXED_NRM1: for(i=is;i<ie;i++) sum+=fabs(x[i]); break;
+				case LIS_FIXED_NRMI: for(i=is;i<ie;i++) if(fabs(x[i])>(LIS_REAL)sum) sum=fabs(x[i]); break;
+				case LIS_FIXED_SUM: for(i=is;i<ie;i++) sum+=x[i]; break;
+				}
+				partial[p]=sum;
 			}
-			partial[p]=sum;
-		}
-		for(p=0;p<batch;p++)
-		{
-			if(op==LIS_FIXED_NRMI)
+			#pragma omp single
 			{
-				if((LIS_REAL)partial[p]>(LIS_REAL)result) result=partial[p];
+				for(p=0;p<batch;p++)
+				{
+					if(op==LIS_FIXED_NRMI)
+					{
+						if((LIS_REAL)partial[p]>(LIS_REAL)result) result=partial[p];
+					}
+					else result+=partial[p];
+				}
 			}
-			else result+=partial[p];
+			base+=batch;
 		}
-		base+=batch;
 	}
 	return result;
 }

@@ -2180,9 +2180,10 @@ void lis_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	n    = A->n;
 	np   = A->np;
 #ifdef _OPENMP
-	/* With one worker, unsplit CSR can use the existing serial scatter
-	 * order without scratch allocation, memset or a parallel region.
-	 * Split CSR intentionally keeps its established OpenMP path. */
+	/* Fixed-block mode uses the serial scatter order for both storage
+	 * forms: the helper reads D/L/U for split CSR and ptr/index/value
+	 * otherwise. In legacy mode only unsplit one-worker CSR uses this
+	 * fast path; split CSR retains its established OpenMP path. */
 	if(lis_omp_block_size>0 || (!A->is_splited && omp_get_max_threads()==1))
 	{
 		lis_matvech_csr_serial_fallback(A,x,y);

@@ -5,6 +5,8 @@
 #include "lis_config.h"
 #endif
 #include "lis.h"
+#include "lis_matrix.h"
+#include "lis_system.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,6 +81,35 @@ int main(int argc,char **argv)
         CHECK(fabsl(red[5]-sum)<1e-10L*(1+fabsl(sum)));
     }
     CHECK(!lis_matvech(A,u,at));
+    if(lis_omp_block_size>0)
+    {
+        LIS_MATRIX split=NULL;
+        LIS_VECTOR product=NULL;
+        CHECK(!lis_matrix_duplicate(A,&split)); CHECK(!lis_matrix_copy(A,split));
+        CHECK(!lis_matrix_split(split)); CHECK(split->is_splited);
+        CHECK(!lis_vector_duplicate(A,&product));
+        CHECK(!lis_matvech(split,u,product));
+        for(i=0;i<n;i++) CHECK(fabs(product->value[i]-at->value[i])<1e-12);
+        /* Make the split representation observably different from the saved
+         * CSR. A fallback reading the latter would now fail this check. */
+        for(i=0;i<n;i++) split->D->value[i]+=1.0;
+        CHECK(!lis_matvech(split,u,product));
+        for(i=0;i<n;i++) CHECK(fabs(product->value[i]-at->value[i]-u->value[i])<1e-12);
+        lis_vector_destroy(product); lis_matrix_destroy(split);
+    }
+    if(getenv("LIS_TEST_EIGEN_UNSUPPORTED"))
+    {
+        LIS_ESOLVER esolver=NULL;
+        LIS_SCALAR eigenvalue=0;
+        CHECK(!lis_esolver_create(&esolver));
+        CHECK(lis_esolve(A,x,&eigenvalue,esolver)==LIS_ERR_NOT_IMPLEMENTED);
+        CHECK(!lis_esolver_get_status(esolver,&status)); CHECK(status==LIS_ERR_NOT_IMPLEMENTED);
+        CHECK(lis_gesolve(A,A,x,&eigenvalue,esolver)==LIS_ERR_NOT_IMPLEMENTED);
+        CHECK(!lis_esolver_destroy(esolver));
+        lis_vector_destroy(at); lis_vector_destroy(v); lis_vector_destroy(u);
+        lis_vector_destroy(x); lis_vector_destroy(b); lis_matrix_destroy(A); lis_finalize();
+        return 0;
+    }
     CHECK(!lis_vector_set_all(0,x)); CHECK(!lis_solver_create(&solver));
     CHECK(snprintf(options,sizeof options,"-i %s -p %s -tol 1e-10 -maxiter 3000 -restart 80 -scale none -print none",argv[3],argv[4])<(int)sizeof options);
     CHECK(!lis_solver_set_option(options,solver)); CHECK(!lis_solver_set_optionC(solver));
@@ -89,15 +120,15 @@ int main(int argc,char **argv)
     for(j=0;j<side;j++) for(i=0;i<side;i++)
     {
         LIS_INT r=j*side+i;
-        long double z;
+        long double z, rhs=1.0+sin(.37*r);
         kw=coefficient((i+.5)*h,(j+1)*h); ke=coefficient((i+1.5)*h,(j+1)*h);
         ks=coefficient((i+1)*h,(j+.5)*h); kn=coefficient((i+1)*h,(j+1.5)*h);
-        z=(long double)b->value[r]-(long double)(kw+ke+ks+kn)*x->value[r];
+        z=rhs-(long double)(kw+ke+ks+kn)*x->value[r];
         if(j>0) z+=(long double)ks*x->value[r-side];
         if(i>0) z+=(long double)kw*x->value[r-1];
         if(i+1<side) z+=(long double)ke*x->value[r+1];
         if(j+1<side) z+=(long double)kn*x->value[r+side];
-        rr+=z*z; bb+=(long double)b->value[r]*b->value[r];
+        rr+=z*z; bb+=rhs*rhs;
     }
     printf("%s %s n=%lld rc=%lld status=%lld iter=%lld residual=%.17g physical=%.17g time=%.9g\n",argv[3],argv[4],(long long)n,(long long)rc,(long long)status,(long long)iter,(double)reported,(double)sqrtl(rr/bb),time);
     if(getenv("LIS_TEST_UNSUPPORTED"))

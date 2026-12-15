@@ -14,27 +14,28 @@ reduction order. A positive integer `B` selects consecutive logical blocks
 blocks is independent of the actual OpenMP team. `B` is immutable throughout
 one initialization/finalization lifetime; destroy LIS objects before finalizing.
 The setting is not a per-solver option. Invalid, missing, negative, fractional
-or overflowing values are rejected during initialization.
+or overflowing values are rejected during initialization, as are repeated
+`-omp_block_size` options (even when the two values are equal).
 
 ## Supported scope
 
 The initial contract is the native CPU, non-MPI, real binary64 OpenMP build,
-assembled CSR, double-precision CG, BiCG, BiCGSTAB, GMRES and FGMRES, and the
+assembled CSR with `-scale none`, double-precision CG, BiCG, BiCGSTAB, GMRES and FGMRES, and the
 standard NONE, Jacobi, SSOR, ILU(k), ILUC, ILUT and `ilut-ras` preconditioners.
 The last is the native block ILUTRAS path from #314/#325, not the separate
 explicit-domain ILUTP-RAS option. Unsupported solver modes, other storage,
-ILUTP, advanced ILUT ordering/scaling, half factor storage, random shadow
+ILUTP, solver scaling, advanced ILUT ordering/scaling, half factor storage, random shadow
 residuals and additive wrapper options are rejected in fixed-block mode.
 Native CSR OpenCL dispatch is disabled in this mode. This is not a claim about
-all eigenvalue, managed/block Krylov, matrix-free, GPU, QUAD, MPI or user-defined
-algorithms. No guarantee across different executables, compilers, FP environments,
+managed/block Krylov, matrix-free, GPU, QUAD, MPI or user-defined algorithms.
+The standard and generalized eigensolver entry points reject fixed-block mode. No guarantee across different executables, compilers, FP environments,
 architectures, input ordering, initial guesses or application callbacks is made.
 Serial builds accept zero; nonzero is rejected in unsupported build variants.
 
 Standalone ordinary vector dot, non-Hermitian dot, 1/2/infinity norms and sum
 use fixed-block partials in ascending row order, then combine the partials in
 ascending block order. The call-local 1024-entry workspace (8 KiB for FP64)
-is reused across batches and requires no heap allocations or process-global
+is reused across batches within one OpenMP parallel region and requires no heap allocations or process-global
 mutable scratch. It supports tiny B without allocating an array proportional
 to the full block count. CSR transpose SpMV uses the existing serial scatter
 order to avoid a worker-dependent scatter reduction; adjoint-heavy solvers
@@ -50,7 +51,9 @@ norm's existing private maximum is explicitly initialized.
 Changing B changes the reduction grouping and the preconditioner. It can
 change convergence and setup cost; deterministic mode is not a guarantee of
 faster solves or identical results to the old one-thread preconditioner.
-Very small B can increase block metadata and synchronization overhead. No new
+Very small B can increase block metadata and synchronization overhead.
+Start with B=1024 (or larger, e.g. 4096, if factor metadata is significant);
+B=1 is a correctness edge case, not a recommended production setting. No new
 external dependency or public structure layout change is introduced.
 
 ## Reproduction
@@ -71,7 +74,14 @@ It also tests reduced teams, dynamic scheduling capacity, B=1, non-divisible
 and oversized blocks, explicit zero, malformed values, independent physical
 residuals, and unsupported options. A Fortran initialization and dot regression
 is included for the actual `lis_initialize` binding used by applications such
-as Yelmo.
+as Yelmo. CI uses B=127 on the 40 x 40 INT64 and sanitizer profiles (13
+logical blocks), and B=1024 on the 200 x 200 release profile. The regression
+checks split CSR against unsplit CSR and a deliberately modified split diagonal,
+verifies the residual using the original stencil and RHS, and exercises the
+eigen, storage, QUAD, scaling and additive-wrapper guards. Symmetric diagonal
+scaling can encounter a pre-existing final residual-certification failure
+with or without fixed blocks; it is outside this initial contract. The serial CI
+profile builds from the committed generated Autotools files without autoreconf.
 
 Initial local GCC/OpenMP FP64 test at B=1024, n=40000, tol=1e-10:
 

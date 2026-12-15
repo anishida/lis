@@ -2607,7 +2607,7 @@ lis_solver_check_user_hybrid_inner_precon(
 
 
 #undef __FUNC__
-#define __FUNC__ "lis_solver_check_user_matrix"
+#define __FUNC__ "lis_solver_check_fixed_blocks"
 /* Check before setup as well as before execution, including the managed
  * sequence path. Unsupported modes must not construct a different factor. */
 static LIS_INT lis_solver_check_fixed_blocks(LIS_MATRIX A, LIS_SOLVER solver)
@@ -2622,6 +2622,7 @@ static LIS_INT lis_solver_check_fixed_blocks(LIS_MATRIX A, LIS_SOLVER solver)
 	if(lis_omp_block_size>0 &&
 	   (A->matrix_type!=LIS_MATRIX_CSR || (storage!=0 && storage!=LIS_MATRIX_CSR) ||
 	    precision!=LIS_PRECISION_DOUBLE ||
+	    solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
 	    (nsolver!=LIS_SOLVER_CG && nsolver!=LIS_SOLVER_GMRES &&
 	     nsolver!=LIS_SOLVER_FGMRES && nsolver!=LIS_SOLVER_BICG &&
 	     nsolver!=LIS_SOLVER_BICGSTAB) ||
@@ -2636,13 +2637,15 @@ static LIS_INT lis_solver_check_fixed_blocks(LIS_MATRIX A, LIS_SOLVER solver)
 	    solver->ilut_ras_overlap>=0 || solver->ilut_schur))
 	{
 		LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-			"-omp_block_size: unsupported solver, storage, precision or preconditioner");
+			"-omp_block_size: unsupported solver, storage, precision, scaling or preconditioner");
 		solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
 		return LIS_ERR_NOT_IMPLEMENTED;
 	}
 	return LIS_SUCCESS;
 }
 
+#undef __FUNC__
+#define __FUNC__ "lis_solver_check_user_matrix"
 static LIS_INT lis_solver_check_user_matrix(LIS_MATRIX A, LIS_SOLVER solver,
                                             LIS_PRECON precon)
 {

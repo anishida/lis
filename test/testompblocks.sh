@@ -12,6 +12,8 @@ for bad in -1 1.5 1e3 1x 9223372036854775808 18446744073709551616; do
 done
 rc=0; "$exe" --init-only -omp_block_size || rc=$?
 [[ $rc == 2 ]] || { echo "missing block size not rejected cleanly (rc=$rc)" >&2; exit 1; }
+rc=0; "$exe" --init-only -omp_block_size 0 -omp_block_size 1 || rc=$?
+[[ $rc == 2 ]] || { echo "duplicate block size not rejected cleanly (rc=$rc)" >&2; exit 1; }
 "$exe" --init-only -omp_block_size 0
 if [[ ${3:-openmp} == serial ]]; then
     rc=0; "$exe" --init-only -omp_block_size 1024 || rc=$?
@@ -23,13 +25,15 @@ fi
 # Exact result comparison across independent processes.
 # Full 40k model in the release build; smaller for instrumented and INT64 CI.
 side=${4:-200}
+block=${5:-1024}
+echo "Main test: n=$((side*side)), B=$block, logical blocks=$(((side*side+block-1)/block))"
 for profile in 'cg jacobi' 'cg ssor' 'cg ilu' 'fgmres iluc' 'fgmres ilut' 'fgmres ilut-ras'; do
     read -r method precon <<<"$profile"
     for t in 1 2 4 8 16; do
-        OMP_NUM_THREADS=$t "$exe" "$out/$precon-$t.bin" "$side" "$method" "$precon" -omp_block_size 1024
+        OMP_NUM_THREADS=$t "$exe" "$out/$precon-$t.bin" "$side" "$method" "$precon" -omp_block_size "$block"
         cmp "$out/$precon-1.bin" "$out/$precon-$t.bin"
     done
-    OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=16 "$exe" "$out/$precon-limited.bin" "$side" "$method" "$precon" -omp_block_size 1024
+    OMP_THREAD_LIMIT=2 OMP_NUM_THREADS=16 "$exe" "$out/$precon-limited.bin" "$side" "$method" "$precon" -omp_block_size "$block"
     cmp "$out/$precon-1.bin" "$out/$precon-limited.bin"
     echo "BITWISE PASS: $profile, 1/2/4/8/16 and limited team"
 done
@@ -58,4 +62,10 @@ OMP_NUM_THREADS=4 OMP_DYNAMIC=TRUE "$exe" "$out/dynamic.bin" 40 cg ssor -omp_blo
 cmp "$out/edge-127-1.bin" "$out/dynamic.bin"
 # Unqualified solver/preconditioner combinations fail explicitly.
 LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilut -omp_block_size 127 -ilutp 1
+LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127 -adds true
+LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127 -storage bsr
+LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127 -f quad
+LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127 -scale jacobi
+LIS_TEST_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127 -scale symm_diag
+LIS_TEST_EIGEN_UNSUPPORTED=1 "$exe" "$out/unsupported.bin" 40 cg ilu -omp_block_size 127
 printf 'PASS: OpenMP fixed-block reproducibility and guards\n'

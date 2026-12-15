@@ -13,7 +13,18 @@ on:
       - 'src/matrix/lis_matrix_csr.c'
       - 'src/matvec/lis_matvec_csr.c'
       - 'src/precon/lis_precon_ilu*.c'
-      - 'src/solver/lis_solver.c'
+      - 'src/solver/**'
+      - 'src/esolver/**'
+      - 'src/precision/**'
+      - 'src/matrix/**'
+      - 'src/matvec/**'
+      - 'src/vector/**'
+      - 'src/precon/**'
+      - 'include/**'
+      - 'configure.ac'
+      - '**/Makefile.am'
+      - '**/Makefile.in'
+      - 'configure'
       - 'test/testompblocks*'
       - '.github/workflows/omp-fixed-blocks.yml'
   workflow_dispatch:
@@ -50,7 +61,7 @@ jobs:
             sanitizer) flags='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all'; link='-no-pie';;
             serial) extra='--disable-omp --disable-fortran --disable-f90';;
           esac
-          autoreconf -fiv
+          if [[ '${{ matrix.profile }}' != serial ]]; then autoreconf -fiv; fi
           ./configure --disable-mpi --disable-saamg --disable-shared --enable-static --enable-test $extra CFLAGS="$flags" LDFLAGS="$flags $link"
           make -j2
           omp=-fopenmp
@@ -61,10 +72,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/omp-results"
-          mode=openmp; side=40
+          mode=openmp; side=40; block=127
           if [[ '${{ matrix.profile }}' == serial ]]; then mode=serial; fi
-          if [[ '${{ matrix.profile }}' == openmp-fortran ]]; then side=200; fi
-          bash test/testompblocks.sh "$RUNNER_TEMP/testompblocks" "$RUNNER_TEMP/omp-results" "$mode" "$side"
+          if [[ '${{ matrix.profile }}' == openmp-fortran ]]; then side=200; block=1024; fi
+          bash test/testompblocks.sh "$RUNNER_TEMP/testompblocks" "$RUNNER_TEMP/omp-results" "$mode" "$side" "$block"
       - name: Fortran initialization and dot
         if: matrix.profile == 'openmp-fortran'
         shell: bash
