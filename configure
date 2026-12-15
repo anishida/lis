@@ -676,6 +676,8 @@ ENABLE_OOM_TESTS_FALSE
 ENABLE_OOM_TESTS_TRUE
 DISABLE_TEST_FALSE
 DISABLE_TEST_TRUE
+ARCH_X86_64_FALSE
+ARCH_X86_64_TRUE
 ENABLE_SSE2_FALSE
 ENABLE_SSE2_TRUE
 ENABLE_HALF_REAL_DOUBLE_FALSE
@@ -6059,7 +6061,7 @@ _ACEOF
 	# flags.
 	ac_save_CFLAGS=$CFLAGS
 	CFLAGS="$CFLAGS $ac_verb"
-	(eval echo $as_me:6062: \"$ac_link\") >&5
+	(eval echo $as_me:6064: \"$ac_link\") >&5
 	ac_c_v_output=`eval $ac_link 5>&1 2>&1 | grep -v 'Driving:'`
 	echo "$ac_c_v_output" >&5
 	CFLAGS=$ac_save_CFLAGS
@@ -6135,7 +6137,7 @@ _ACEOF
 	# flags.
 	ac_save_CFLAGS=$CFLAGS
 	CFLAGS="$CFLAGS $ac_cv_prog_c_v"
-	(eval echo $as_me:6138: \"$ac_link\") >&5
+	(eval echo $as_me:6140: \"$ac_link\") >&5
 	ac_c_v_output=`eval $ac_link 5>&1 2>&1 | grep -v 'Driving:'`
 	echo "$ac_c_v_output" >&5
 	CFLAGS=$ac_save_CFLAGS
@@ -23289,6 +23291,14 @@ else
   ENABLE_SSE2_FALSE=
 fi
 
+ if test x$host_cpu = xx86_64; then
+  ARCH_X86_64_TRUE=
+  ARCH_X86_64_FALSE='#'
+else
+  ARCH_X86_64_TRUE='#'
+  ARCH_X86_64_FALSE=
+fi
+
  if test x$enable_test = xno; then
   DISABLE_TEST_TRUE=
   DISABLE_TEST_FALSE='#'
@@ -23886,6 +23896,10 @@ Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${ENABLE_SSE2_TRUE}" && test -z "${ENABLE_SSE2_FALSE}"; then
   as_fn_error $? "conditional \"ENABLE_SSE2\" was never defined.
+Usually this means the macro was only invoked conditionally." "$LINENO" 5
+fi
+if test -z "${ARCH_X86_64_TRUE}" && test -z "${ARCH_X86_64_FALSE}"; then
+  as_fn_error $? "conditional \"ARCH_X86_64\" was never defined.
 Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${DISABLE_TEST_TRUE}" && test -z "${DISABLE_TEST_FALSE}"; then
