@@ -146,6 +146,9 @@ extern void lis_precon_operator_row_source_destroy(
 	extern LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,LIS_MATRIX old,LIS_INT *decision);
 	extern LIS_INT lis_precon_destroy_mfamg(LIS_PRECON precon);
 	extern LIS_INT lis_psolve_mfamg(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x);
+	/* Internal regression diagnostic; not part of the installed public API. */
+	extern LIS_INT lis_mfamg_terminal_spai_info_for_test(LIS_PRECON precon,
+		int *active, unsigned long *attempts, unsigned long *accepted);
 	extern LIS_INT lis_precon_create_none(LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_INT lis_psolve_none(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x);
 	extern LIS_INT lis_psolveh_none(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x);

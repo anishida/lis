@@ -657,3 +657,8 @@ FGCRO-DR on the signed retained matrix. Physical equations and defaults remain u
 
 See [CONTACT_EXTENSIONS.md](CONTACT_EXTENSIONS.md) for shared contracts,
 qualification scope and the review order.
+
+### Experimental sparse terminal SPAI for CA-MFAMG
+
+See [TERMINAL_SPAI.md](TERMINAL_SPAI.md) for the opt-in FGMRES terminal
+correction, its per-solver option, compatibility and validation limits.
