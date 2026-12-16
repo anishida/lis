@@ -629,3 +629,31 @@ See [ARC_LENGTH.md](ARC_LENGTH.md) for spherical and plane pseudo-arclength
 continuation, exact-fold tests and guided truss arrays with approximate
 bordered Schur preconditioning. This independent application-side driver
 is a qualification example, not a production nonlinear FE solver.
+
+### Bounded contact block congruence (experimental)
+
+See [CONTACT_BLOCK_CONGRUENCE.md](CONTACT_BLOCK_CONGRUENCE.md) for Gram and
+absolute-value block transformations using the USER matrix interface with MINRES.
+They preserve the original contact equations and require independent physical
+residual certification. No defaults or core preconditioner IDs are changed.
+
+### Continuous congruence MINRES (experimental)
+
+See [MINRES_CONTINUE.md](MINRES_CONTINUE.md) for a standalone application-owned
+short recurrence with complete checkpoint/restore and original residual audit.
+No change to the native LIS solver or ABI.
+
+### Bounded signed Schur reduction (experimental)
+
+See [SIGNED_REDUCTION.md](SIGNED_REDUCTION.md) for application-owned partial
+signed elimination, native FGCRO-DR on the retained operator and original-system
+residual certification. No global direct solver or core default is changed.
+
+### Signed Schur normal CA-MFAMG (experimental)
+
+See [SIGNED_CA_NORMAL.md](SIGNED_CA_NORMAL.md) for a bounded normal operator
+used solely inside an application-linked CA-MFAMG preconditioner for native
+FGCRO-DR on the signed retained matrix. Physical equations and defaults remain unchanged.
+
+See [CONTACT_EXTENSIONS.md](CONTACT_EXTENSIONS.md) for shared contracts,
+qualification scope and the review order.
