@@ -1240,6 +1240,8 @@ struct LIS_SOLVER_STRUCT
 	/* Experimental per-solver setup policy, appended to preserve offsets. */
 	LIS_INT ilut_ras_view, mfamg_galerkin_cache_mib;
 	LIS_INT sequence_precon_ilut_ras_view, sequence_precon_mfamg_galerkin_cache_mib;
+	/* Opt-in local nonlinear terminal correction, appended for existing offsets. */
+	LIS_INT mfamg_terminal_spai, sequence_precon_mfamg_terminal_spai;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

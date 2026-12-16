@@ -26,6 +26,23 @@
 #include "lislib.h"
 #include "lis_matrix_materialize.h"
 
+/* Experimental, local real FP64 int32 sparse terminal correction. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
+#define LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT 1
+static void mfamg_spai_tracked_free(void *p)
+{
+    if(p) lis_free(p);
+}
+#define LIS_SPAI_MALLOC(n) lis_malloc((n),"MFAMG terminal SPAI")
+#define LIS_SPAI_CALLOC(n,s) lis_calloc((size_t)(n)*(size_t)(s),"MFAMG terminal SPAI")
+#define LIS_SPAI_FREE(p) mfamg_spai_tracked_free(p)
+#include "lis_mfamg_spai.inc"
+#undef LIS_SPAI_MALLOC
+#undef LIS_SPAI_CALLOC
+#undef LIS_SPAI_FREE
+#endif
+
 
 extern uint16_t lis_half_from_double(double value);
 extern double lis_half_to_double(uint16_t value);
@@ -186,6 +203,16 @@ struct LIS_MFAMG_STRUCT
      * Ordinary MFAMG stays opt-in; explicit CA-MFAMG may auto-enable it. */
     LIS_INT sparse_terminal;
     LIS_INT sparse_terminal_passes;
+#ifdef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
+    LIS_INT terminal_spai_requested;
+    lis_spai_csr terminal_spai;
+    /* Borrow the immutable terminal CSR and remember its generation. */
+    LIS_MATRIX terminal_spai_matrix;
+    lis_spai_csr terminal_spai_source;
+    LIS_UNSIGNED_INT terminal_spai_structure, terminal_spai_values;
+    double *terminal_spai_work;
+    unsigned long terminal_spai_attempts, terminal_spai_accepted;
+#endif
 
     LIS_VECTOR alias_rhs;
 
@@ -525,6 +552,10 @@ lis_mfamg_state_free(
         return;
 
 
+#ifdef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
+    lis_spai_free(&state->terminal_spai);
+    mfamg_spai_tracked_free(state->terminal_spai_work);
+#endif
     lis_mfamg_star_destroy(state->star);
 
     if(state->levels)
@@ -10918,6 +10949,15 @@ lis_mfamg_v_cycle(
                     level,b,x,(smooth_pass==0) ? LIS_TRUE : LIS_FALSE);
                 if(err) return err;
             }
+#ifdef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
+            if(state->terminal_spai_work)
+            {
+                const lis_spai_csr *a=&state->terminal_spai_source;
+                state->terminal_spai_attempts++;
+                state->terminal_spai_accepted+=lis_spai_terminal_correct(a,
+                    &state->terminal_spai,b->value,x->value,state->terminal_spai_work);
+            }
+#endif
             return LIS_SUCCESS;
         }
 
@@ -14101,6 +14141,26 @@ lis_precon_create_mfamg_impl(
     A =
         solver->A;
 
+    if(solver->mfamg_terminal_spai!=0)
+    {
+#ifndef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "terminal SPAI requires a local real FP64 int32 non-OpenCL build\n");
+        return LIS_ERR_NOT_IMPLEMENTED;
+#else
+        if(solver->mfamg_terminal_spai!=1 || !solver->mfamg_contact_aware ||
+           solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+           solver->precon_half_mode!=LIS_PRECON_HALF_OFF || A->nprocs!=1)
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,
+                "terminal SPAI requires CA-MFAMG with FGMRES, FP64 and half off\n");
+            return LIS_ERR_ILL_ARG;
+        }
+#endif
+    }
+
+
 
     if(A->n<=0)
     {
@@ -15088,6 +15148,42 @@ lis_precon_create_mfamg_impl(
     }
 
 
+#ifdef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
+    /* The per-solver option is captured at setup. Rejected candidates leave
+     * the baseline terminal smoother untouched. */
+    state->terminal_spai_requested=solver->mfamg_terminal_spai;
+    {
+        if(state->terminal_spai_requested && state->sparse_terminal &&
+           solver->mfamg_contact_aware &&
+           solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES &&
+           solver->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
+           solver->precon_half_mode==LIS_PRECON_HALF_OFF && terminal_level->A &&
+           terminal_level->A->matrix_type==LIS_MATRIX_CSR &&
+           !terminal_level->A->is_splited &&
+           terminal_level->A->nprocs==1 && terminal_level->A->n==terminal_level->A->np)
+        {
+            LIS_MATRIX a=terminal_level->A;
+            lis_spai_csr view={a->n,a->nnz,a->ptr,a->index,a->value};
+            double mean=1;
+            if(lis_spai_terminal_setup(&view,&state->terminal_spai,
+                                        &state->terminal_spai_work,&mean))
+            {
+                err=lis_matrix_get_generation(a,&state->terminal_spai_structure,
+                                               &state->terminal_spai_values);
+                if(err)
+                {
+                    lis_mfamg_state_free(state);
+                    return err;
+                }
+                state->terminal_spai_matrix=a;
+                state->terminal_spai_source=view;
+            }
+            if(getenv("LIS_MFAMG_DIAG"))
+                fprintf(stderr,"MFAMG TERMINAL SPAI: active=%d n=%d nnz=%d mean_sq_defect=%.9g\n",
+                        state->terminal_spai_work!=NULL,(int)a->n,state->terminal_spai.nnz,mean);
+        }
+    }
+#endif
     state->half_mode = solver->precon_half_mode;
     lis_mfamg_compress_prolongation(state);
     lis_mfamg_compress_block_factors(state);
@@ -15911,6 +16007,12 @@ lis_precon_psd_update_mfamg(
     }
 
 
+#ifdef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
+    /* An active sparse inverse is tied to the old terminal matrix. Force
+     * full rebuilding if the caller changes contact-aware settings. */
+    if(precon->mfamg->terminal_spai_requested || solver->mfamg_terminal_spai)
+        same_pattern=LIS_FALSE;
+#endif
     /* Packed transfer coefficients require transactional rebuilding. */
     if(same_pattern && !solver->mfamg_contact_aware &&
        precon->mfamg->half_mode==LIS_PRECON_HALF_OFF &&
@@ -16066,6 +16168,36 @@ lis_psolve_mfamg(
     state =
         solver->precon->mfamg;
 
+#ifdef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
+    /* Validate before touching x, including explicit option changes after
+     * setup. Refresh rebuilds requested SPAI rather than recycling it. */
+    if(state->terminal_spai_requested!=solver->mfamg_terminal_spai ||
+       (state->terminal_spai_requested &&
+        (solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+         !solver->mfamg_contact_aware ||
+         solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+         solver->precon_half_mode!=LIS_PRECON_HALF_OFF)))
+        return LIS_ERR_ILL_ARG;
+    if(state->terminal_spai_work)
+    {
+        LIS_UNSIGNED_INT structure,values;
+        LIS_MATRIX a;
+        const lis_spai_csr *view=&state->terminal_spai_source;
+        if(!state->levels || state->nlevels<1) return LIS_ERR_ILL_ARG;
+        a=state->levels[state->nlevels-1].A;
+        if(!a || a!=state->terminal_spai_matrix ||
+           a->n!=view->n || a->nnz!=view->nnz || a->ptr!=view->p ||
+           a->index!=view->j || a->value!=view->a || a->is_splited ||
+           a->matrix_type!=LIS_MATRIX_CSR || a->np!=a->n ||
+           a->nprocs!=1 || lis_matrix_get_generation(a,&structure,&values) ||
+           structure!=state->terminal_spai_structure ||
+           values!=state->terminal_spai_values)
+            return LIS_ERR_ILL_ARG;
+    }
+#else
+    if(solver->mfamg_terminal_spai) return LIS_ERR_NOT_IMPLEMENTED;
+#endif
+
 
     if(
         state->nlevels<2
@@ -16115,6 +16247,20 @@ lis_psolve_mfamg(
 
 
     LIS_DEBUG_FUNC_OUT;
+    return LIS_SUCCESS;
+}
+
+/* Private regression diagnostic; not a public API. */
+LIS_INT lis_mfamg_terminal_spai_info_for_test(LIS_PRECON pc,int *active,
+                                             unsigned long *attempts,unsigned long *accepted)
+{
+    if(!pc || !pc->mfamg || !active || !attempts || !accepted) return LIS_ERR_ILL_ARG;
+    *active=0;*attempts=*accepted=0;
+#ifdef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
+    *active=pc->mfamg->terminal_spai_work!=NULL;
+    *attempts=pc->mfamg->terminal_spai_attempts;
+    *accepted=pc->mfamg->terminal_spai_accepted;
+#endif
     return LIS_SUCCESS;
 }
 

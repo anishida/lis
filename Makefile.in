@@ -439,6 +439,9 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
 	examples/fea_quickstart/fea_minres_continue.c \
 	examples/fea_quickstart/test_minres_continue.c \
 	examples/fea_quickstart/test_minres_continue_reference.py \
+	examples/fea_quickstart/TERMINAL_SPAI.md \
+	examples/fea_quickstart/test_terminal_spai.c \
+	examples/fea_quickstart/test_terminal_spai_native.c \
 	examples/fea_quickstart/SIGNED_REDUCTION.md \
 	examples/fea_quickstart/fea_signed_reduce.h \
 	examples/fea_quickstart/fea_signed_reduce.c \

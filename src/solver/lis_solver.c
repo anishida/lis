@@ -267,6 +267,8 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_galerkin_cache_mib = 0;
 	solver->sequence_precon_ilut_ras_view = 0;
 	solver->sequence_precon_mfamg_galerkin_cache_mib = 0;
+	solver->mfamg_terminal_spai = 0;
+	solver->sequence_precon_mfamg_terminal_spai = 0;
 	solver->ilut_schur = 0;
 	solver->sequence_precon_ilut_ras_overlap = -1;
 	solver->sequence_precon_ilut_ras_domains = 2;
@@ -2887,7 +2889,8 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 	   solver->sequence_precon_mfamg_fine_agg_factor!=solver->mfamg_fine_agg_factor ||
 	   solver->sequence_precon_mfamg_vcycle_smooth_steps!=solver->mfamg_vcycle_smooth_steps ||
 	   solver->sequence_precon_mfamg_deep_sibling_merge!=solver->mfamg_deep_sibling_merge ||
-	   solver->sequence_precon_mfamg_galerkin_cache_mib!=solver->mfamg_galerkin_cache_mib)
+	   solver->sequence_precon_mfamg_galerkin_cache_mib!=solver->mfamg_galerkin_cache_mib ||
+	   solver->sequence_precon_mfamg_terminal_spai!=solver->mfamg_terminal_spai)
 		return LIS_FALSE;
 
 	if( solver->sequence_precon_half_mode!=
@@ -2928,6 +2931,7 @@ static void lis_solver_sequence_precon_snapshot(
 	solver->sequence_precon_ilut_ras_domains = solver->ilut_ras_domains;
 	solver->sequence_precon_ilut_ras_view = solver->ilut_ras_view;
 	solver->sequence_precon_mfamg_galerkin_cache_mib = solver->mfamg_galerkin_cache_mib;
+	solver->sequence_precon_mfamg_terminal_spai = solver->mfamg_terminal_spai;
 	solver->sequence_precon_ilut_schur = solver->ilut_schur;
 	solver->sequence_precon_ilutp_enabled = solver->ilutp_enabled;
 	solver->sequence_precon_ilutp_threshold = solver->ilutp_threshold;
@@ -6065,6 +6069,19 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 			return LIS_ERR_ILL_ARG;
 		}
 		solver->mfamg_contact_aware = enabled;
+		return LIS_SUCCESS;
+	}
+
+	if(strcmp(arg1,"-mfamg_terminal_spai")==0)
+	{
+		if(arg2==NULL || (strcmp(arg2,"0")!=0 && strcmp(arg2,"1")!=0))
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG,"-mfamg_terminal_spai must be 0 or 1\n");
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_ERR_ILL_ARG;
+		}
+		solver->mfamg_terminal_spai = (arg2[0]=='1');
+		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}
 

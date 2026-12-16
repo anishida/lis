@@ -230,6 +230,14 @@ The number of iteration
 .RE
 
 Other Options:
+.IP "-mfamg_terminal_spai {0|1} [0]"
+Experimental per-solver correction for the sparse CA-MFAMG terminal.
+Use with -i fgmres -p ca-mfamg -scale none in local real-double int32,
+non-MPI, non-OpenCL builds with half storage disabled.
+0 disables the correction; 1 requests it if a sparse terminal is selected
+and the approximate inverse passes its setup and quality checks.
+Changing the option requires rebuilding the preconditioner.
+The correction is nonlinear and does not guarantee fewer iterations.
 .IP "-maxiter [1000]"
 The maximum number of iterations
 .IP "-tol [1.0e-12]"

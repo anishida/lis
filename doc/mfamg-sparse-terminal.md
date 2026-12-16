@@ -51,6 +51,38 @@ OpenMP inside a serial MPI rank remains independently configurable via
 Without the opt-in, existing MFAMG numerical paths and their coarse terminal
 factorizations are unchanged.
 
+## Experimental sparse approximate inverse correction (CA-MFAMG)
+
+Use the per-solver option `-mfamg_terminal_spai 1` with
+`-i fgmres -p ca-mfamg -scale none` to request an additional guarded SPAI
+correction after the existing sparse terminal smoothing passes. The default
+is 0 (disabled); only 0 and 1 are accepted. This option is separate from
+the existing sparse-terminal environment settings. It does not force a
+sparse terminal to be selected.
+
+Supported configurations: local real FP64 int32, non-MPI, non-OpenCL,
+half storage disabled, CA-MFAMG and FGMRES. Incompatible MFAMG setup is
+rejected. If a normal dense/star terminal is selected or the sparse
+candidate does not pass its setup/quality gate, the baseline terminal
+path is retained. The nonlinear correction is not a CG/MINRES
+preconditioner. After changing the policy, rebuild the preconditioner;
+even a requested but inactive factor conservatively retains the
+FGMRES-only setup contract. Sequence reuse includes this option.
+
+The implementation selects the last hierarchy level during setup and
+checks the same last-level matrix identity, CSR dimensions, storage
+pointers and generations before application. Use the usual matrix
+generation-marking contract for any mutation. The added solver fields
+preserve existing member offsets but change the public structure size:
+rebuild clients with matching headers. Do not mix binary versions.
+
+The integrated serial regression on a public 1152-row chain recorded
+29 versus 20 outer iterations, both successful, with original relative
+residuals below 1e-8. This does not establish wall-time improvement,
+general iteration reduction, or effectiveness on real contact data.
+See [the experimental example](../examples/fea_quickstart/TERMINAL_SPAI.md)
+for budgets, algorithm details and further validation.
+
 ## Diagnostics
 
 The following messages distinguish hierarchy stagnation from Krylov failure:
