@@ -110,6 +110,46 @@ static LIS_INT lis_ilutp_heap_pop(LIS_INT *a,LIS_INT *count)
     return first;
 }
 
+/* 3-level bit set priority queue, opt-in. The top word covers <=262144
+ * column indices. Each entry is unique due to the existing seen marker. */
+static inline void lis181_bits_push(uint64_t *b0,uint64_t *b1,uint64_t *top,LIS_INT *cnt,LIS_INT c)
+{
+    unsigned w=(unsigned)c>>6,h=w>>6;
+    b0[w]|=UINT64_C(1)<<((unsigned)c&63);
+    b1[h]|=UINT64_C(1)<<(w&63);
+    *top|=UINT64_C(1)<<h;
+    ++*cnt;
+}
+/* The bitmap helper is also compiled on non-GNU toolchains. */
+static inline unsigned lis181_ctz64(uint64_t x)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return (unsigned)__builtin_ctzll(x);
+#else
+    unsigned n=0;
+    while ((x & UINT64_C(1))==0) { x>>=1; ++n; }
+    return n;
+#endif
+}
+static inline LIS_INT lis181_bits_pop(uint64_t *b0,uint64_t *b1,uint64_t *top,LIS_INT *cnt)
+{
+    unsigned h=lis181_ctz64(*top);
+    unsigned w=(h<<6)+lis181_ctz64(b1[h]);
+    unsigned c=lis181_ctz64(b0[w]);
+    b0[w]&=b0[w]-UINT64_C(1);
+    if(!b0[w]) {
+        b1[h]&=b1[h]-UINT64_C(1);
+        if(!b1[h])*top&=*top-UINT64_C(1);
+    }
+    --*cnt;
+    return (LIS_INT)((w<<6)+c);
+}
+static int lis181_col_order(const void *va,const void *vb)
+{
+    const LIS_ILUTP_ENTRY *a=va,*b=vb;
+    return (a->col>b->col)-(a->col<b->col);
+}
+
 /* Experimental fixed-pattern full LU for symmetric CSR structure.
  * Numeric values need not be symmetric. No pivoting or dropping.
  * Separate symbolic reach allows a marker-free numeric scatter.
@@ -325,6 +365,8 @@ static LIS_INT lis_ilutp_view_find(const LIS_INT *map,LIS_INT n,LIS_INT col,int 
     return lo<n && map[lo]==col ? lo : -1;
 }
 
+#include "lis_ilutp_bounded_parallel.inc"
+
 static LIS_INT
 lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
     const LIS_INT *map,LIS_INT view_n,LIS_INT view_nnz)
@@ -352,6 +394,24 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         solver->precon_half_mode==LIS_PRECON_HALF_OFF && !solver->ilutp_reuse;
     LIS_ILU_ARENA_CURSOR lower_arena={0},upper_arena={0};
     uint64_t fill_used=0,fill_limit=0;
+    const char *exp_env=getenv("ILUTP_EXPERIMENTAL_BUDGET");
+    uint64_t exp_budget=0,exp_used=0,exp_drops=0;
+    if(exp_env){
+        char *end=NULL;
+        if(*exp_env<'0'||*exp_env>'9')return LIS_ERR_ILL_ARG;
+        errno=0;
+        exp_budget=strtoull(exp_env,&end,10);
+        if(errno==ERANGE||end==exp_env||*end||!exp_budget)return LIS_ERR_ILL_ARG;
+    }
+    int consistent_drop=getenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP")!=NULL;
+    const char *fast_env=getenv("ILUTP_EXPERIMENTAL_FAST");
+    unsigned fast=exp_budget&&fast_env?(unsigned)strtoul(fast_env,NULL,10):0;
+    int fast_bits=(fast&1)&&n>0&&n<=262144;
+    uint64_t *bits0=NULL,*bits1=NULL,top=0;
+
+    if(exp_budget && (full || map || exp_budget<(uint64_t)n || !solver->ilutp_threshold))
+        return LIS_ERR_ILL_ARG;
+
 #ifdef _OPENMP
     /* Existing ILU triangular kernels partition factors by OpenMP rank. */
     if(omp_get_max_threads()!=1 && !(full && solver->ilutp_symbolic))
@@ -469,6 +529,22 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         precon->ilutp_colperm=perm;
         return LIS_SUCCESS;
     }
+#if defined(LIS_ILUTP_BOUNDED_PARALLEL_ENABLED)
+    const char *thr_env=getenv("ILUTP_EXPERIMENTAL_THREADS");
+    int nth=thr_env?atoi(thr_env):1;
+    if(exp_budget && consistent_drop && (fast&7)==7 && nth>1 && !full && !map && arena_enabled) {
+        LIS_INT pstatus=lis181_parallel(solver,precon,cap,tau,drop,pivot_tol,exp_budget,nth);
+        if(pstatus==LIS_SUCCESS)return LIS_SUCCESS;
+        if(pstatus!=LIS_ERR_NOT_IMPLEMENTED)return pstatus;
+        if(getenv("LIS185_DROP_L")||getenv("LIS185_DROP_U")||getenv("LIS185_STORE_L"))
+            return LIS_ERR_NOT_IMPLEMENTED; /* never substitute a uniform drop silently */
+        fprintf(stderr,"LIS181_PARALLEL_FALLBACK serial dynamic pivoting\n");
+    }
+#endif
+    if(getenv("LIS185_DROP_L")||getenv("LIS185_DROP_U")||getenv("LIS185_STORE_L")) {
+        fprintf(stderr,"LIS185_UNSUPPORTED split drop requires opt-in parallel budget path\n");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
     perm=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),
                                "ILUTP column permutation");
     inv=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),
@@ -490,6 +566,11 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
     {
         err=LIS_OUT_OF_MEMORY;
         goto cleanup;
+    }
+    if(fast_bits){
+        bits0=calloc(((size_t)n+63)/64,sizeof(*bits0));
+        bits1=calloc(((size_t)n+4095)/4096,sizeof(*bits1));
+        if(!bits0 || !bits1){err=LIS_OUT_OF_MEMORY;goto cleanup;}
     }
     memset(seen,0,(size_t)n*sizeof(LIS_INT));
     for(i=0;i<n;i++) perm[i]=inv[i]=i;
@@ -541,7 +622,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
             {
                 seen[col]=stamp;
                 w[col]=(LIS_SCALAR)0.0;
-                if(col<i) lis_ilutp_heap_push(lower,&nlo,col);
+                if(col<i) {if(fast_bits) lis181_bits_push(bits0,bits1,&top,&nlo,col);else lis_ilutp_heap_push(lower,&nlo,col);}
                 else if(col>i) upper[nup++]=col;
             }
             w[col]+=A->value[k];
@@ -555,7 +636,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
          * smallest remaining column each time. */
         while(nlo>0)
         {
-            j=lis_ilutp_heap_pop(lower,&nlo);
+            j=fast_bits?lis181_bits_pop(bits0,bits1,&top,&nlo):lis_ilutp_heap_pop(lower,&nlo);
             /* Explicit CSR zeros and exact cancellation must not
              * propagate zero multipliers or introduce fake fill. */
             if(w[j]==0.0) continue;
@@ -568,13 +649,16 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
                 err=LIS_BREAKDOWN;
                 goto cleanup;
             }
+            if(exp_budget && consistent_drop && fabs(fact)<drop) {
+                w[j]=0;exp_drops++;continue;
+            }
             w[j]=fact;
 
             for(k=0;k<U->nnz[j];k++)
             {
                 /* Earlier U entries retain source-column labels until
                    all column pivot swaps are finished. */
-                col=inv[U->index[j][k]];
+                col=((fast&4)&&swaps==0)?U->index[j][k]:inv[U->index[j][k]];
                 delta=-fact*U->value[j][k];
                 if(!isfinite((double)delta))
                 {
@@ -589,7 +673,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
                     if(fabs(delta)<tolnorm) continue;
                     seen[col]=stamp;
                     w[col]=(LIS_SCALAR)0.0;
-                    if(col<i) lis_ilutp_heap_push(lower,&nlo,col);
+                    if(col<i) {if(fast_bits) lis181_bits_push(bits0,bits1,&top,&nlo,col);else lis_ilutp_heap_push(lower,&nlo,col);}
                     else if(col>i) upper[nup++]=col;
                 }
                 w[col]+=delta;
@@ -685,7 +769,16 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
             entries[m].magnitude=fabs(w[col]);
             m++;
         }
-        kept=full ? m : lis_ilutp_keep_largest(entries,m,cap);
+        kept=full ? m : ((fast&2)&&m<=cap ? m : lis_ilutp_keep_largest(entries,m,cap));
+        if(exp_budget) {
+            exp_drops+=(uint64_t)(m-kept);
+            if(exp_used+(uint64_t)kept+(uint64_t)n>exp_budget) {
+                fprintf(stderr,"EXPERIMENTAL_BUDGET_REJECT row=%d used=%llu kept=%d budget=%llu\n",
+                  (int)i,(unsigned long long)exp_used,(int)kept,(unsigned long long)exp_budget);
+                err=LIS_OUT_OF_MEMORY;goto cleanup;
+            }
+            exp_used+=(uint64_t)kept;
+        }
         if(kept)
         {
             if(arena_enabled)
@@ -717,12 +810,23 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         {
             col=upper[t];
             if(w[col]==0.0) continue;
+            if(exp_budget && consistent_drop && fabs(w[col])<tolnorm) {exp_drops++;continue;}
             entries[m].col=perm[col];
             entries[m].value=w[col];
             entries[m].magnitude=fabs(w[col]);
             m++;
         }
-        kept=full ? m : lis_ilutp_keep_largest(entries,m,cap);
+        kept=full ? m : ((fast&2)&&m<=cap ? m : lis_ilutp_keep_largest(entries,m,cap));
+        if((fast&2)&&kept>1)qsort(entries,(size_t)kept,sizeof(entries[0]),lis181_col_order);
+        if(exp_budget) {
+            exp_drops+=(uint64_t)(m-kept);
+            if(exp_used+(uint64_t)kept+(uint64_t)n>exp_budget) {
+                fprintf(stderr,"EXPERIMENTAL_BUDGET_REJECT row=%d used=%llu kept=%d budget=%llu\n",
+                  (int)i,(unsigned long long)exp_used,(int)kept,(unsigned long long)exp_budget);
+                err=LIS_OUT_OF_MEMORY;goto cleanup;
+            }
+            exp_used+=(uint64_t)kept;
+        }
         if(kept)
         {
             if(arena_enabled)
@@ -770,6 +874,9 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
     precon->D=D; D=NULL;
     precon->ilutp_colperm=perm; perm=NULL;
     precon->ilutp_swap_count=swaps;
+    if(fast)fprintf(stderr,"LIS181_FAST flags=%u bitmap=%d swaps=%d\n",fast,fast_bits,(int)swaps);
+    if(exp_budget) fprintf(stderr,"EXPERIMENTAL_BUDGET_OK slots=%llu dropped=%llu budget=%llu\n",
+        (unsigned long long)(exp_used+n),(unsigned long long)exp_drops,(unsigned long long)exp_budget);
 
 cleanup:
     lis_matrix_ilu_arena_finish(&lower_arena);
@@ -785,6 +892,7 @@ cleanup:
     lis_free(upper);
     lis_free(w);
     lis_free(entries);
+    free(bits0);free(bits1);
     return err;
 #endif
 }
