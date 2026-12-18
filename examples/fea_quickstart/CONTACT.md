@@ -76,8 +76,12 @@ certified; 10 numerical rejection (stop at first failure); 2 hard error;
 
 Build LIS from the experimental branch with CPU OpenMP enabled and compile
 the driver with `-fopenmp` as shown above. The other five profiles are
-unchanged; the bounded profile returns 77 in unsupported builds (Linux
-GNU-compatible, real FP64, int32, non-MPI, non-OpenCL only).
+unchanged; the bounded profile returns 77 on unsupported builds (Linux
+GNU-compatible or native Win64 MinGW-w64/GCC-compatible, real FP64,
+int32, non-MPI, non-OpenCL only). On Windows, use an OpenMP-enabled
+native MinGW-w64 build (CI uses MSYS2 UCRT64); link the application and
+LIS with the same CRT. The queue uses Windows condition variables.
+MSVC and 32-bit Windows are not enabled.
 
 ```sh
 examples/fea_quickstart/fea_contact contact-bounded-low-memory \

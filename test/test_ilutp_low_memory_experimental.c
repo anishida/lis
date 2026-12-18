@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(__linux__) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
+#if (defined(__linux__) || (defined(_WIN64) && defined(__MINGW32__))) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
 typedef struct {
     uint64_t hash, slots;
     LIS_INT iterations, swaps, fill, work_count, lower_slots, upper_slots;
@@ -39,6 +39,29 @@ static int error_priority_case(void)
     return 0;
 }
 
+/* All test values are short and the test owns its process environment.
+ * MinGW's native CRT exposes _putenv instead of POSIX setenv/unsetenv.
+ * The CRT copies NAME=value; NAME= removes an entry. Verify round-trip
+ * so a silently ineffective environment change cannot pass the test. */
+static void test_env(const char *name,const char *value)
+{
+    int rc;
+#if defined(_WIN64) && defined(__MINGW32__)
+    char assignment[128];
+    int len;
+    if(!value && !getenv(name))return;
+    len=snprintf(assignment,sizeof(assignment),"%s=%s",name,value?value:"");
+    rc=len<0||(size_t)len>=sizeof(assignment)?1:_putenv(assignment);
+#else
+    rc=value?setenv(name,value,1):unsetenv(name);
+#endif
+    const char *check=getenv(name);
+    if(rc || (value?(!check||strcmp(value,check)):(check!=NULL))){
+        fprintf(stderr,"FAIL: cannot update test environment %s\n",name);
+        exit(EXIT_FAILURE);
+    }
+}
+
 static void reset_config(void)
 {
     const char *names[] = {
@@ -49,7 +72,7 @@ static void reset_config(void)
         "LIS183_LAZY_FGMRES", "LIS186_LAZY_GMRES",
         "LIS_EXPERIMENTAL_TRACE", NULL
     };
-    for(int k=0;names[k];k++) unsetenv(names[k]);
+    for(int k=0;names[k];k++) test_env(names[k],NULL);
 }
 
 static uint64_t hash_word(uint64_t h,uint64_t x)
@@ -267,15 +290,15 @@ static int run_case_ex(const char *label,LIS_MATRIX A,LIS_VECTOR b,int flexible,
     reset_config();
     snprintf(budget,sizeof(budget),"%lld",(long long)(reject?A->n:3*A->nnz));
     snprintf(nth,sizeof(nth),"%d",threads);
-    setenv("ILUTP_EXPERIMENTAL_BUDGET",budget,1);
-    setenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1",1);
-    setenv("ILUTP_EXPERIMENTAL_FAST","7",1);
-    setenv("ILUTP_EXPERIMENTAL_THREADS",nth,1);
-    setenv("LIS184_DIRECT_CSR","1",1);
-    setenv("LIS184_ARENA_TARGET","65536",1);
-    if(lazy)setenv(flexible?"LIS183_LAZY_FGMRES":"LIS186_LAZY_GMRES","1",1);
-    if(name)setenv(name,value,1);
-    if(name2)setenv(name2,value2,1);
+    test_env("ILUTP_EXPERIMENTAL_BUDGET",budget);
+    test_env("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1");
+    test_env("ILUTP_EXPERIMENTAL_FAST","7");
+    test_env("ILUTP_EXPERIMENTAL_THREADS",nth);
+    test_env("LIS184_DIRECT_CSR","1");
+    test_env("LIS184_ARENA_TARGET","65536");
+    if(lazy)test_env(flexible?"LIS183_LAZY_FGMRES":"LIS186_LAZY_GMRES","1");
+    if(name)test_env(name,value);
+    if(name2)test_env(name2,value2);
     snprintf(opts,sizeof(opts),
         "-i %s -p ilut -ilutp 1 -ilutp_full 0 -ilutp_symbolic 0 "
         "-ilutp_reuse 0 -ilutp_threshold 0.1 -ilut_drop 1e-4 "
@@ -344,12 +367,12 @@ static int public_solve_case(LIS_MATRIX A,LIS_VECTOR b)
     char budget[40];
     reset_config();
     snprintf(budget,sizeof(budget),"%lld",(long long)3*A->nnz);
-    setenv("ILUTP_EXPERIMENTAL_BUDGET",budget,1);
-    setenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1",1);
-    setenv("ILUTP_EXPERIMENTAL_FAST","7",1);
-    setenv("ILUTP_EXPERIMENTAL_THREADS","4",1);
-    setenv("LIS184_DIRECT_CSR","1",1);
-    setenv("LIS186_LAZY_GMRES","1",1);
+    test_env("ILUTP_EXPERIMENTAL_BUDGET",budget);
+    test_env("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1");
+    test_env("ILUTP_EXPERIMENTAL_FAST","7");
+    test_env("ILUTP_EXPERIMENTAL_THREADS","4");
+    test_env("LIS184_DIRECT_CSR","1");
+    test_env("LIS186_LAZY_GMRES","1");
     if(lis_solver_create(&solver)||lis_vector_duplicate(A,&x)||
        lis_solver_set_option("-i gmres -p ilut -ilutp 1 -ilutp_full 0 -ilutp_symbolic 0 "
           "-ilutp_threshold 0.1 -ilut_drop 1e-4 -ilut_rate 1.6 "
@@ -362,7 +385,7 @@ static int public_solve_case(LIS_MATRIX A,LIS_VECTOR b)
     if(rc||status||omp_get_max_threads()!=4||physical_residual(A,b,x,&rho))goto done;
     /* The public solve entry point must propagate the distinct budget
        status, including retcode, and restore the caller's thread scope. */
-    setenv("ILUTP_EXPERIMENTAL_BUDGET","1",1);
+    test_env("ILUTP_EXPERIMENTAL_BUDGET","1");
     rc=lis_solve(A,b,x,solver);
     lis_solver_get_status(solver,&status);
     if(rc!=LIS_ERR_ILUTP_BUDGET||status!=LIS_ERR_ILUTP_BUDGET||
@@ -421,7 +444,7 @@ done:
 
 int main(int argc,char **argv)
 {
-#if defined(__linux__) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
+#if (defined(__linux__) || (defined(_WIN64) && defined(__MINGW32__))) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
     LIS_MATRIX A=NULL,P=NULL,S=NULL;
     LIS_VECTOR b=NULL,pb=NULL,sb=NULL;
     RESULT serial,par,eager,lazy,tmp,zero,pivot_serial,split;
@@ -443,6 +466,21 @@ int main(int argc,char **argv)
     if(!par.fill||par.iterations<4||par.slots!=tmp.slots||par.hash!=tmp.hash||
        serial.slots!=par.slots||serial.hash!=par.hash){
         fprintf(stderr,"FAIL: fill-in or canonical factor parity\n");goto done;
+    }
+    /* Repeatedly wake idle workers, reject limited budgets and build a
+       fresh valid factor. A stuck or lost condition wakeup must time out
+       in CI. Require the split policy so success cannot be serial fallback. */
+    {
+        int team=omp_get_thread_limit()>=8?8:4;
+        for(int repeat=0;repeat<6;repeat++){
+            if(run_case_ex("queue-stress-reject",A,b,0,team,0,20,1,
+                "LIS185_DROP_L","0.0001",NULL,NULL,LIS_ERR_ILUTP_BUDGET,&tmp)||
+               run_case_ex("queue-stress-split",A,b,0,team,0,80,0,
+                "LIS185_DROP_L","0.0001",repeat==0?"LIS_EXPERIMENTAL_TRACE":NULL,
+                repeat==0?"1":NULL,LIS_SUCCESS,&tmp)||
+               par.slots!=tmp.slots||par.hash!=tmp.hash)goto done;
+        }
+        printf("bounded queue stress workers=%d repeats=6 PASS\n",team);
     }
     if(run_case("split-parallel",A,b,0,4,0,80,0,"LIS185_DROP_L","0.0001",LIS_SUCCESS,&tmp)||
        par.hash!=tmp.hash||par.slots!=tmp.slots)goto done;
@@ -504,6 +542,6 @@ done:
     lis_finalize();
     return bad;
 #else
-    (void)argc;(void)argv;puts("SKIP: requires Linux real-double int32 OpenMP");return 77;
+    (void)argc;(void)argv;puts("SKIP: requires Linux or MinGW-w64 real-double int32 OpenMP");return 77;
 #endif
 }

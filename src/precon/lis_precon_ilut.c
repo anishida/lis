@@ -31,6 +31,15 @@
  *
  */
 
+/* The Win64 MinGW bounded setup uses Windows Vista+ condition
+ * variables. Set the API level before any system header is included. */
+#if defined(_WIN64) && defined(__MINGW32__) && defined(_OPENMP)
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#endif
+
 #ifdef HAVE_CONFIG_H
 	#include "lis_config.h"
 #else

@@ -10,9 +10,15 @@ names; the current stage-prefixed names are research-only.
 
 ## Supported initial scope
 
-The parallel candidate is limited to Linux GNU-compatible real-double,
-32-bit-index, non-MPI OpenMP builds, sorted structurally symmetric CSR
-matrices, up to 262144 columns, and 2–8 setup threads. The Krylov solve
+The parallel candidate supports Linux GNU-compatible and native 64-bit
+Windows MinGW-w64/GCC-compatible real-double, 32-bit-index, non-MPI
+OpenMP builds, sorted structurally symmetric CSR matrices, up to 262144
+columns, and 2–8 setup threads. Windows uses a native exclusive SRW lock
+and condition variable (Vista+ APIs) in place of pthreads, with the same
+locked wait predicate, wakeup, fail-fast arbitration and acquire/release
+row publication. Other Windows toolchains (including MSVC) remain
+unsupported. Native Windows applications using the experimental CRT
+environment controls must link LIS with the same CRT as the application. The Krylov solve
 continues to use a single solver thread. The existing incomplete ILUTP
 guard requires `omp_get_max_threads()==1` on entry to the factorization:
 use `OMP_NUM_THREADS=1`, or, with the public `lis_solve` API, call
@@ -81,8 +87,10 @@ with a budget, CONSISTENT_DROP=1, FAST=7 and THREADS in 2–8, subject to
 the eligibility checks above; otherwise uniform dropping uses the serial
 path. A split-drop setting without an eligible parallel candidate returns
 LIS_ERR_NOT_IMPLEMENTED, including a split request without a budget.
-GCC on Linux links pthread automatically with -fopenmp; other
-compiler/toolchain combinations require CI qualification.
+GCC on Linux links pthread automatically with -fopenmp. The Windows
+MinGW-w64 path uses native Windows synchronization, with no additional
+pthread linkage required for this queue. Native MSYS2 UCRT64 OpenMP CI
+must run the regression and the standalone FEA profile without a skip.
 
 Use ordinary GMRES only with a fixed linear preconditioner; use FGMRES when
 the preconditioner is variable or nonlinear. There is no universal
@@ -120,7 +128,11 @@ policy. The zero-valued consistent-drop flag rejects a split request.
 The test verifies live workspace ownership via the allocation registry
 after a successful native kernel solve and exercises partial-workspace
 destruction, including NULL slots. A four-thread arena regression
-creates, checks and destroys all 64 distinct chunks.
+creates, checks and destroys all 64 distinct chunks. Six interleaved
+budget cancellations and successful split-policy builds with 8 workers
+(4 if the configured thread limit is lower) check queue progress, exact
+slot rejection and factor parity; the Windows CI job explicitly requires
+8 workers, a successful public solve, and the bounded FEA profile.
 
 On the local GNU/OpenMP build the Laplacian retained 2752 slots (832
 fill-in entries), with identical fingerprints and 16 iterations compared
@@ -195,4 +207,5 @@ parent-only arena attachment change with unchanged factor fingerprints and
 slot counts.
 These checks are not a full upstream Autotools/CI run. Runtime results need broader CI,
 MPI/complex/quad/Windows/OpenCL/OOM qualification before merge or enabling
-these options by default.
+these options by default. Windows support is experimental; CI must
+establish native runtime behavior, not merely successful compilation.

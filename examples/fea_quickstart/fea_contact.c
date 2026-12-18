@@ -32,7 +32,7 @@
 #if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
 #define TRY(e) do {rc=(e);if(rc)goto done;}while(0)
 #define TOL 1e-8
-#if defined(__linux__) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
+#if (defined(__linux__) || (defined(_WIN64) && defined(__MINGW32__))) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
 #define CONTACT_BOUNDED_ENABLED 1
 #include "lislib.h"
 #endif
@@ -78,6 +78,18 @@ typedef struct {
 /* This standalone CLI owns the process environment. Never call this policy
  * from a library service with concurrent solvers; the kernel env controls
  * are experimental and process-wide. Set them at quiescent points only. */
+static int contact_setenv(const char *name,const char *value)
+{
+#if defined(_WIN64) && defined(__MINGW32__)
+    char assignment[128];
+    int len=snprintf(assignment,sizeof(assignment),"%s=%s",name,value);
+    if(len<0||(size_t)len>=sizeof(assignment)||_putenv(assignment))return 1;
+    const char *check=getenv(name);
+    return !check||strcmp(check,value);
+#else
+    return setenv(name,value,1);
+#endif
+}
 static LIS_INT bounded_env(uint64_t budget,int threads,const char *dl,const char *du)
 {
     char cap[32],nth[8];
@@ -85,15 +97,15 @@ static LIS_INT bounded_env(uint64_t budget,int threads,const char *dl,const char
     snprintf(nth,sizeof(nth),"%d",threads);
     /* All names and values are valid; treat failure to install the
        process environment as terminal allocation/resource failure. */
-    if(setenv("ILUTP_EXPERIMENTAL_BUDGET",cap,1)||
-       setenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1",1)||
-       setenv("ILUTP_EXPERIMENTAL_FAST","7",1)||
-       setenv("ILUTP_EXPERIMENTAL_THREADS",nth,1)||
-       setenv("LIS184_DIRECT_CSR","1",1)||
-       setenv("LIS184_ARENA_TARGET","65536",1)||
-       setenv("LIS185_DROP_L",dl,1)||setenv("LIS185_DROP_U",du,1)||
-       setenv("LIS185_STORE_L","0",1)||
-       setenv("LIS186_LAZY_GMRES","1",1)||setenv("LIS183_LAZY_FGMRES","0",1))
+    if(contact_setenv("ILUTP_EXPERIMENTAL_BUDGET",cap)||
+       contact_setenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1")||
+       contact_setenv("ILUTP_EXPERIMENTAL_FAST","7")||
+       contact_setenv("ILUTP_EXPERIMENTAL_THREADS",nth)||
+       contact_setenv("LIS184_DIRECT_CSR","1")||
+       contact_setenv("LIS184_ARENA_TARGET","65536")||
+       contact_setenv("LIS185_DROP_L",dl)||contact_setenv("LIS185_DROP_U",du)||
+       contact_setenv("LIS185_STORE_L","0")||
+       contact_setenv("LIS186_LAZY_GMRES","1")||contact_setenv("LIS183_LAZY_FGMRES","0"))
         return LIS_OUT_OF_MEMORY;
     return LIS_SUCCESS;
 }

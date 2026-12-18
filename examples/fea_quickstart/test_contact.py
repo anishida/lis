@@ -111,6 +111,7 @@ with tempfile.TemporaryDirectory() as work:
     # Older profiles remain available in non-OpenMP builds.
     probe=subprocess.run([str(exe),bounded,*map(str,a)],text=True,capture_output=True,timeout=90)
     if probe.returncode==77:
+        assert os.environ.get('FEA_CONTACT_REQUIRE_BOUNDED') != '1', (probe.stdout, probe.stderr)
         print('CONTACT bounded profile SKIP (unsupported build)')
     else:
         assert probe.returncode==0,(probe.returncode,probe.stdout,probe.stderr)
