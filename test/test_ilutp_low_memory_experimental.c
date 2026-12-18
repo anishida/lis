@@ -1,4 +1,5 @@
-/* Native bounded ILUTP/lazy Krylov regressions, no external matrices. */
+/* Internal bounded ILUTP/lazy Krylov regressions plus public solve smoke;
+   generated matrices only. */
 #if defined(__linux__)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -12,7 +13,8 @@
 #if defined(__linux__) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
 typedef struct {
     uint64_t hash, slots;
-    LIS_INT iterations, swaps, fill, work_count;
+    LIS_INT iterations, swaps, fill, work_count, lower_slots, upper_slots;
+    LIS_SCALAR diag[2];
 } RESULT;
 
 static void reset_config(void)
@@ -47,6 +49,7 @@ static void factor_stats(LIS_MATRIX A,LIS_PRECON pc,RESULT *out)
     out->hash=UINT64_C(14695981039346656037);
     out->slots=A->n;
     out->swaps=pc->ilutp_swap_count;
+    if(A->n==2){out->diag[0]=pc->D->value[0];out->diag[1]=pc->D->value[1];}
     for(LIS_INT i=0;i<A->n;i++){
         out->hash=hash_value(out->hash,pc->D->value[i]);
         out->hash=hash_word(out->hash,pc->ilutp_colperm[i]);
@@ -54,6 +57,7 @@ static void factor_stats(LIS_MATRIX A,LIS_PRECON pc,RESULT *out)
             LIS_MATRIX_ILU F=side?pc->U:pc->L;
             LIS_INT prev=-1;
             out->slots+=F->nnz[i];
+            if(side)out->upper_slots+=F->nnz[i];else out->lower_slots+=F->nnz[i];
             out->hash=hash_word(out->hash,F->nnz[i]);
             for(LIS_INT t=0;t<F->nnz[i];t++){
                 LIS_INT best=-1;
@@ -71,10 +75,164 @@ static void factor_stats(LIS_MATRIX A,LIS_PRECON pc,RESULT *out)
     }
 }
 
+enum { ROWS=64, THREADS=4 };
+static int arena_verify_destroy(LIS_MATRIX_ILU F,int *count_out)
+{
+    uintptr_t chunks[ROWS];
+    int bad=0,count=0;
+    for(void *c=F->chunk;c;){
+        if(count>=ROWS||!lis_is_malloc(c)){bad=1;break;}
+        chunks[count++]=(uintptr_t)c;
+        c=*(void **)c;
+    }
+    if(count!=ROWS)bad=1;
+    for(LIS_INT i=0;i<ROWS;i++){
+        if(F->nnz[i]!=3){bad=1;continue;}
+        for(LIS_INT k=0;k<3;k++)
+            if(F->index[i][k]!=k||F->value[i][k]!=(LIS_SCALAR)(3*i+k))bad=1;
+    }
+    lis_matrix_ilu_destroy(F);
+    for(int i=0;i<count;i++)if(lis_is_malloc((void *)chunks[i]))bad=1;
+    *count_out=count;
+    return bad;
+}
+
+
+/* Small target forces one chunk per row. Exercise ownership transfer
+   after a real four-worker team, verify every chunk is reachable once,
+   and verify all chunks leave the registry when the factor is destroyed. */
+static int arena_case(void)
+{
+    LIS_MATRIX_ILU F=NULL;
+    LIS_ILU_ARENA_CURSOR cursors[THREADS]={{0}};
+    int bad=0,count=0,actual=0;
+    if(lis_matrix_ilu_create(ROWS,1,&F)||lis_matrix_ilu_setCR(F)){
+        if(F)lis_matrix_ilu_destroy(F);
+        return 1;
+    }
+    #pragma omp parallel num_threads(THREADS) reduction(|:bad)
+    {
+        LIS_ILU_ARENA_CURSOR q={0};
+        q.target=4;q.deferred=1;
+        #pragma omp single
+        actual=omp_get_num_threads();
+        #pragma omp for schedule(static)
+        for(LIS_INT i=0;i<ROWS;i++){
+            if(lis_matrix_ilu_arena_row(F,&q,i,3)){
+                bad=1;continue;
+            }
+            for(LIS_INT k=0;k<3;k++){
+                F->index[i][k]=k;
+                F->value[i][k]=(LIS_SCALAR)(3*i+k);
+            }
+        }
+        cursors[omp_get_thread_num()]=q;
+    }
+    if(F->chunk||actual!=THREADS)bad=1;
+    for(int t=0;t<THREADS;t++)lis_matrix_ilu_arena_finish(&cursors[t]);
+    bad|=arena_verify_destroy(F,&count);
+    printf("arena workers=%d chunks=%d released=%s\n",actual,count,bad?"FAIL":"yes");
+    return bad;
+}
+
+#if defined(LIS_TEST_ARENA_TSAN)
+/* Optional GNU ThreadSanitizer diagnostic. This libgomp may be invisible
+   to TSan; annotate the existing named critical locks (not replacements)
+   at their actual acquire/release boundaries. Use pthread create/join
+   for the worker lifetime edges. This tests the real native arena API,
+   not the entire OpenMP ILUTP scheduler. Link a fully TSan-instrumented
+   static LIS archive with the two --wrap options in the documentation. */
+#if !defined(__SANITIZE_THREAD__)
+#error LIS_TEST_ARENA_TSAN requires GCC -fsanitize=thread
+#endif
+#include <pthread.h>
+#include <sanitizer/tsan_interface.h>
+extern void __real_GOMP_critical_name_start(void **);
+extern void __real_GOMP_critical_name_end(void **);
+void __wrap_GOMP_critical_name_start(void **lock)
+{
+    __real_GOMP_critical_name_start(lock);
+    __tsan_acquire(lock);
+}
+void __wrap_GOMP_critical_name_end(void **lock)
+{
+    __tsan_release(lock);
+    __real_GOMP_critical_name_end(lock);
+}
+
+typedef struct {
+    LIS_MATRIX_ILU F;
+    LIS_ILU_ARENA_CURSOR cursor;
+    int id,attach,failed;
+} ARENA_JOB;
+
+static void *arena_worker(void *arg)
+{
+    ARENA_JOB *j=arg;
+    j->cursor.target=4;
+    j->cursor.deferred=1;
+    for(LIS_INT i=j->id;i<ROWS;i+=THREADS){
+        if(lis_matrix_ilu_arena_row(j->F,&j->cursor,i,3)){
+            j->failed=1;break;
+        }
+        for(LIS_INT k=0;k<3;k++){
+            j->F->index[i][k]=k;
+            j->F->value[i][k]=(LIS_SCALAR)(3*i+k);
+        }
+    }
+    if(j->attach)lis_matrix_ilu_arena_finish(&j->cursor);
+    return NULL;
+}
+
+static int arena_tsan_case(void)
+{
+    for(int repeat=0;repeat<50;repeat++){
+        LIS_MATRIX_ILU F=NULL;
+        pthread_t threads[THREADS];
+        ARENA_JOB jobs[THREADS]={{0}};
+        int count,created=0,bad=0;
+        if(lis_matrix_ilu_create(ROWS,1,&F)||lis_matrix_ilu_setCR(F)){
+            if(F)lis_matrix_ilu_destroy(F);
+            return 1;
+        }
+        for(int i=0;i<THREADS;i++){
+            jobs[i].F=F;jobs[i].id=i;jobs[i].attach=repeat%2;
+            if(pthread_create(&threads[i],NULL,arena_worker,&jobs[i])){bad=1;break;}
+            created++;
+        }
+        for(int i=0;i<created;i++)pthread_join(threads[i],NULL);
+        if(!(repeat%2)&&F->chunk)bad=1;
+        for(int i=0;i<created;i++){
+            bad|=jobs[i].failed;
+            if(!(repeat%2))lis_matrix_ilu_arena_finish(&jobs[i].cursor);
+        }
+        bad|=arena_verify_destroy(F,&count);
+        if(bad)return 1;
+    }
+    puts("PASS: 50 arena runs, concurrent finish and parent-only finish, 3200 chunks");
+    return 0;
+}
+#endif
+
+static int physical_residual(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,long double *rho)
+{
+    long double res=0,bs=0;
+    for(LIS_INT i=0;i<A->n;i++){
+        long double r=-b->value[i];
+        for(LIS_INT k=A->ptr[i];k<A->ptr[i+1];k++)r+=(long double)A->value[k]*x->value[A->index[k]];
+        if(!isfinite(r))return 1;
+        res+=r*r;
+        bs+=(long double)b->value[i]*b->value[i];
+    }
+    if(bs<=0)return 1;
+    *rho=sqrtl(res/bs);
+    return !(*rho<=1e-8);
+}
+
 /* All requests use bounded ILUTP; expected failures must match exactly. */
-static int run_case(const char *label,LIS_MATRIX A,LIS_VECTOR b,int flexible,
+static int run_case_ex(const char *label,LIS_MATRIX A,LIS_VECTOR b,int flexible,
     int threads,int lazy,int restart,int reject,const char *name,const char *value,
-    LIS_INT expected,RESULT *out)
+    const char *name2,const char *value2,LIS_INT expected,RESULT *out)
 {
     LIS_SOLVER solver=NULL;
     LIS_PRECON pc=NULL;
@@ -82,7 +240,7 @@ static int run_case(const char *label,LIS_MATRIX A,LIS_VECTOR b,int flexible,
     LIS_INT rc=LIS_ERR_ILL_ARG,status=-1;
     char opts[512],budget[40],nth[8];
     int bad=1;
-    long double res=0,bs=0;
+    long double rho=0;
     memset(out,0,sizeof(*out));
     reset_config();
     snprintf(budget,sizeof(budget),"%lld",(long long)(reject?A->n:3*A->nnz));
@@ -95,6 +253,7 @@ static int run_case(const char *label,LIS_MATRIX A,LIS_VECTOR b,int flexible,
     setenv("LIS184_ARENA_TARGET","65536",1);
     if(lazy)setenv(flexible?"LIS183_LAZY_FGMRES":"LIS186_LAZY_GMRES","1",1);
     if(name)setenv(name,value,1);
+    if(name2)setenv(name2,value2,1);
     snprintf(opts,sizeof(opts),
         "-i %s -p ilut -ilutp 1 -ilutp_full 0 -ilutp_symbolic 0 "
         "-ilutp_reuse 0 -ilutp_threshold 0.1 -ilut_drop 1e-4 "
@@ -114,19 +273,25 @@ static int run_case(const char *label,LIS_MATRIX A,LIS_VECTOR b,int flexible,
     lis_solver_get_status(solver,&status);
     if(rc||status)goto done;
     out->iterations=solver->iter;
-    for(LIS_INT k=1;k<solver->worklen;k++)if(solver->work[k])out->work_count++;
-    /* Independent residual from original CSR, not solver recurrence. */
-    for(LIS_INT i=0;i<A->n;i++){
-        long double r=-b->value[i];
-        for(LIS_INT k=A->ptr[i];k<A->ptr[i+1];k++)r+=(long double)A->value[k]*x->value[A->index[k]];
-        if(!isfinite(r))goto done;
-        res+=r*r;
-        bs+=(long double)b->value[i]*b->value[i];
+    /* Native lis_solve_kernel deliberately retains its workspace on success.
+       Fail before dereferencing if the ownership/lifetime contract changes:
+       check the exact layout, registry, every live vector and its values. */
+    if(!solver->work||!lis_is_malloc(solver->work)||
+       solver->worklen!=(flexible?2*restart+5:restart+5))goto done;
+    for(LIS_INT k=0;k<solver->worklen;k++)if(solver->work[k]){
+        if(!lis_is_malloc(solver->work[k])||
+           !solver->work[k]->value||!lis_is_malloc(solver->work[k]->value))goto done;
+        if(k)out->work_count++;
     }
-    bad=!(sqrtl(res/bs)<=1e-8);
+    if(!solver->work[0]||out->work_count<2)goto done;
+    if(physical_residual(A,b,x,&rho))goto done;
+    /* Explicitly exercise NULL-tolerant destruction of partially populated
+       workspace and verify the owner is reset. */
+    if(lis_solver_work_destroy(solver)||solver->work||solver->worklen)goto done;
+    bad=0;
 done:
     printf("%s rc=%d status=%d rho=%.3Lg slots=%llu hash=%016llx iter=%d fill=%d swaps=%d work=%d\n",
-        label,(int)rc,(int)status,bs?sqrtl(res/bs):0.L,
+        label,(int)rc,(int)status,rho,
         (unsigned long long)out->slots,(unsigned long long)out->hash,
         (int)out->iterations,(int)out->fill,(int)out->swaps,(int)out->work_count);
     if(bad)fprintf(stderr,"FAIL: %s expected setup rc=%d\n",label,(int)expected);
@@ -137,24 +302,74 @@ done:
     return bad;
 }
 
+static int run_case(const char *label,LIS_MATRIX A,LIS_VECTOR b,int flexible,
+    int threads,int lazy,int restart,int reject,const char *name,const char *value,
+    LIS_INT expected,RESULT *out)
+{
+    return run_case_ex(label,A,b,flexible,threads,lazy,restart,reject,name,value,
+        NULL,NULL,expected,out);
+}
+
+/* Public solve API must scope an explicit solver-thread override even
+   when the caller's OpenMP setting is greater than one. */
+static int public_solve_case(LIS_MATRIX A,LIS_VECTOR b)
+{
+    LIS_SOLVER solver=NULL;
+    LIS_VECTOR x=NULL;
+    LIS_INT status=-1,rc=-1;
+    int bad=1,saved=omp_get_max_threads();
+    long double rho=0;
+    char budget[40];
+    reset_config();
+    snprintf(budget,sizeof(budget),"%lld",(long long)3*A->nnz);
+    setenv("ILUTP_EXPERIMENTAL_BUDGET",budget,1);
+    setenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1",1);
+    setenv("ILUTP_EXPERIMENTAL_FAST","7",1);
+    setenv("ILUTP_EXPERIMENTAL_THREADS","4",1);
+    setenv("LIS184_DIRECT_CSR","1",1);
+    setenv("LIS186_LAZY_GMRES","1",1);
+    if(lis_solver_create(&solver)||lis_vector_duplicate(A,&x)||
+       lis_solver_set_option("-i gmres -p ilut -ilutp 1 -ilutp_full 0 -ilutp_symbolic 0 "
+          "-ilutp_threshold 0.1 -ilut_drop 1e-4 -ilut_rate 1.6 "
+          "-ilut_equil 0 -ilut_row_scale 0 -scale none -restart 80 -maxiter 300 -tol 1e-10 -print none",solver)||
+       lis_solver_set_num_threads(solver,1))goto done;
+    lis_vector_set_all(0,x);
+    omp_set_num_threads(4);
+    rc=lis_solve(A,b,x,solver);
+    lis_solver_get_status(solver,&status);
+    if(rc||status||omp_get_max_threads()!=4||physical_residual(A,b,x,&rho))goto done;
+    bad=0;
+done:
+    omp_set_num_threads(saved);
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    reset_config();
+    printf("public-solve scoped rc=%d status=%d rho=%.3Lg %s\n",(int)rc,(int)status,rho,bad?"FAIL":"PASS");
+    return bad;
+}
+
 static int create_matrix(int side,LIS_MATRIX *A,LIS_VECTOR *b)
 {
-    LIS_INT n=side?side*side:2,k=0,*ptr=NULL,*idx=NULL;
+    LIS_INT n=side>0?side*side:2,k=0,*ptr=NULL,*idx=NULL;
     LIS_SCALAR *val=NULL;
     int bad=1;
     if(lis_matrix_create(LIS_COMM_WORLD,A)||lis_matrix_set_size(*A,0,n)||
-       lis_matrix_malloc_csr(n,side?5*n:4,&ptr,&idx,&val))goto done;
+       lis_matrix_malloc_csr(n,side>0?5*n:4,&ptr,&idx,&val))goto done;
     for(LIS_INT i=0;i<n;i++){
         ptr[i]=k;
-        if(side){
+        if(side>0){
             if(i>=side){idx[k]=i-side;val[k++]=-1;}
             if(i%side){idx[k]=i-1;val[k++]=-1;}
             idx[k]=i;val[k++]=4.05;
             if(i%side!=side-1){idx[k]=i+1;val[k++]=-1;}
             if(i+side<n){idx[k]=i+side;val[k++]=-1;}
-        }else{
+        }else if(side==0){
             idx[k]=0;val[k++]=i?1:1e-14;
             idx[k]=1;val[k++]=i?2:1;
+        }else{
+            /* Analytic reference: [4,-1;-1,4]. */
+            idx[k]=0;val[k++]=i?-1:4;
+            idx[k]=1;val[k++]=i?4:-1;
         }
     }
     ptr[n]=k;
@@ -178,14 +393,20 @@ done:
 int main(int argc,char **argv)
 {
 #if defined(__linux__) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
-    LIS_MATRIX A=NULL,P=NULL;
-    LIS_VECTOR b=NULL,pb=NULL;
-    RESULT serial,par,eager,lazy,tmp,zero;
+    LIS_MATRIX A=NULL,P=NULL,S=NULL;
+    LIS_VECTOR b=NULL,pb=NULL,sb=NULL;
+    RESULT serial,par,eager,lazy,tmp,zero,pivot_serial,split;
     int bad=1;
     if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8){puts("SKIP");return 77;}
     if(lis_initialize(&argc,&argv))return 1;
+    omp_set_dynamic(0);
     omp_set_num_threads(1);
-    if(create_matrix(20,&A,&b)||create_matrix(0,&P,&pb))goto done;
+    #if defined(LIS_TEST_ARENA_TSAN)
+    bad=arena_tsan_case();lis_finalize();return bad;
+    #endif
+    if(omp_get_thread_limit()<4){lis_finalize();puts("SKIP: requires four setup workers");return 77;}
+    if(lis_vector_destroy(NULL)||arena_case()||create_matrix(20,&A,&b)||
+       create_matrix(0,&P,&pb)||create_matrix(-1,&S,&sb))goto done;
     if(run_case("serial",A,b,0,1,0,80,0,NULL,NULL,LIS_SUCCESS,&serial)||
        run_case("parallel",A,b,0,4,0,80,0,NULL,NULL,LIS_SUCCESS,&par)||
        run_case("parallel-2",A,b,0,2,0,80,0,NULL,NULL,LIS_SUCCESS,&tmp))goto done;
@@ -195,13 +416,34 @@ int main(int argc,char **argv)
     }
     if(run_case("split-parallel",A,b,0,4,0,80,0,"LIS185_DROP_L","0.0001",LIS_SUCCESS,&tmp)||
        par.hash!=tmp.hash||par.slots!=tmp.slots)goto done;
+    if(run_case_ex("split-active",A,b,0,4,0,80,0,"LIS185_DROP_L","0.1",
+           "LIS185_STORE_L","0.2",LIS_SUCCESS,&split)||
+       split.hash==par.hash||split.slots>=par.slots||
+       run_case_ex("split-active-2",A,b,0,2,0,80,0,"LIS185_DROP_L","0.1",
+           "LIS185_STORE_L","0.2",LIS_SUCCESS,&tmp)||
+       split.hash!=tmp.hash||split.slots!=tmp.slots)goto done;
+    /* Hand-derived two-row reference: dropping the lower multiplier
+       -1/4 BEFORE elimination leaves the second diagonal 4; dropping
+       it only at storage retains the Schur-complement diagonal 15/4.
+       Both store no L entries, but keep the one U entry. */
+    if(run_case("split-reference-eliminate",S,sb,0,4,0,20,0,
+           "LIS185_DROP_L","0.3",LIS_SUCCESS,&tmp)||
+       tmp.slots!=3||tmp.lower_slots!=0||tmp.upper_slots!=1||fabs(tmp.diag[0]-0.25)>1e-14||fabs(tmp.diag[1]-0.25)>1e-14||
+       run_case_ex("split-reference-store",S,sb,0,4,0,20,0,
+           "LIS185_DROP_L","0.01","LIS185_STORE_L","0.3",LIS_SUCCESS,&tmp)||
+       tmp.slots!=3||tmp.lower_slots!=0||tmp.upper_slots!=1||fabs(tmp.diag[0]-0.25)>1e-14||fabs(tmp.diag[1]-4.0/15.0)>1e-14||
+       run_case("split-reference-upper",S,sb,0,4,0,20,0,
+           "LIS185_DROP_U","0.9",LIS_SUCCESS,&tmp)||
+       tmp.slots!=3||tmp.lower_slots!=1||tmp.upper_slots!=0||fabs(tmp.diag[1]-0.25)>1e-14)goto done;
+    if(public_solve_case(A,b))goto done;
     for(int flexible=0;flexible<2;flexible++){
         if(run_case(flexible?"fgmres-eager":"gmres-eager",A,b,flexible,4,0,80,0,NULL,NULL,LIS_SUCCESS,&eager)||
            run_case(flexible?"fgmres-lazy":"gmres-lazy",A,b,flexible,4,1,80,0,NULL,NULL,LIS_SUCCESS,&lazy)||
            eager.iterations!=lazy.iterations||eager.hash!=lazy.hash||
+           eager.work_count!=(flexible?164:84)||lazy.work_count!=(flexible?2*lazy.iterations+2:lazy.iterations+3)||
            lazy.work_count>=eager.work_count||lazy.iterations<4)goto done;
         if(run_case("lazy-restart",A,b,flexible,4,1,3,0,NULL,NULL,LIS_SUCCESS,&tmp)||
-           tmp.iterations<=3)goto done;
+           tmp.iterations<=3||tmp.work_count!=(flexible?8:6))goto done;
     }
     if(run_case("budget-OOM",A,b,0,4,0,20,1,NULL,NULL,LIS_OUT_OF_MEMORY,&tmp)||
        run_case("invalid-fast",A,b,0,4,0,20,0,"ILUTP_EXPERIMENTAL_FAST","7junk",LIS_ERR_ILL_ARG,&tmp)||
@@ -212,14 +454,21 @@ int main(int argc,char **argv)
        run_case("invalid-consistent",A,b,0,4,0,20,0,"ILUTP_EXPERIMENTAL_CONSISTENT_DROP","yes",LIS_ERR_ILL_ARG,&tmp)||
        run_case("split-rejected",A,b,0,1,0,20,0,"LIS185_DROP_L","0.01",LIS_ERR_NOT_IMPLEMENTED,&tmp)||
        run_case("consistent-zero",P,pb,0,4,0,20,0,"ILUTP_EXPERIMENTAL_CONSISTENT_DROP","0",LIS_SUCCESS,&zero)||zero.swaps<1||
-       run_case("pivot-fallback",P,pb,0,4,0,20,0,NULL,NULL,LIS_SUCCESS,&tmp)||tmp.swaps<1||tmp.slots==zero.slots||
+       run_case_ex("consistent-zero-split",A,b,0,4,0,20,0,
+           "ILUTP_EXPERIMENTAL_CONSISTENT_DROP","0","LIS185_DROP_L","0.01",LIS_ERR_NOT_IMPLEMENTED,&tmp)||
+       run_case("pivot-serial",P,pb,0,1,0,20,0,NULL,NULL,LIS_SUCCESS,&pivot_serial)||
+       run_case("pivot-fallback",P,pb,0,4,0,20,0,NULL,NULL,LIS_SUCCESS,&tmp)||
+       tmp.swaps<1||tmp.swaps!=pivot_serial.swaps||tmp.hash!=pivot_serial.hash||tmp.slots!=pivot_serial.slots||
        run_case("pivot-split-rejected",P,pb,0,4,0,20,0,"LIS185_DROP_L","0.0001",LIS_ERR_NOT_IMPLEMENTED,&tmp))goto done;
     bad=0;
 done:
+    if(bad)fprintf(stderr,"FAIL: bounded ILUTP regression\n");
     if(b)lis_vector_destroy(b);
     if(pb)lis_vector_destroy(pb);
+    if(sb)lis_vector_destroy(sb);
     if(A)lis_matrix_destroy(A);
     if(P)lis_matrix_destroy(P);
+    if(S)lis_matrix_destroy(S);
     reset_config();
     lis_finalize();
     return bad;

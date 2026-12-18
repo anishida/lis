@@ -126,7 +126,7 @@ static int lis181_ws_init(LIS181_WS *q,LIS_INT n,size_t target){
     return q->seen&&q->finished&&q->upper&&q->w&&q->entries&&q->bits0&&q->bits1&&q->up0&&q->up1;
 }
 static void lis181_ws_free(LIS181_WS *q){
-    lis_matrix_ilu_arena_finish(&q->lc);lis_matrix_ilu_arena_finish(&q->uc);
+    /* Arena cursors are transferred to the caller before scratch is freed. */
     free(q->seen);free(q->finished);free(q->upper);free(q->w);free(q->entries);free(q->bits0);free(q->bits1);free(q->up0);free(q->up1);
 }
 static int lis185_read_drop(const char *name,double fallback,double *out){
@@ -155,6 +155,8 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
     LIS_INT *parent=NULL,*anc=NULL,*lev=NULL,*rows=NULL,*perm=NULL;
     uint64_t used=(uint64_t)n,drops=0,allocated=0,chunks=0;
     int fail=0,actual=0;
+    const int trace=lis_ilutp_exp_trace(solver);
+    LIS_ILU_ARENA_CURSOR lower_cursors[8]={{0}},upper_cursors[8]={{0}};
     LIS_INT remaining=n,head=0,tail=0;pthread_mutex_t queue_lock;pthread_cond_t queue_ready;
     double drop_l,drop_u,store_l;
     if(!lis185_read_drop("LIS185_DROP_L",drop,&drop_l)||
@@ -166,7 +168,7 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
     for(i=0;i<n;i++)
         if(A->ptr[i]<0||A->ptr[i+1]<A->ptr[i]||A->ptr[i+1]>A->nnz)
             return LIS_ERR_ILL_ARG;
-    if(lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS185_DROP lower=%.17g upper=%.17g store_l=%.17g\n",drop_l,drop_u,store_l);
+    if(trace)fprintf(stderr,"LIS185_DROP lower=%.17g upper=%.17g store_l=%.17g\n",drop_l,drop_u,store_l);
     /* Require sorted, finite, structurally symmetric CSR. */
     for(i=0;i<n;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++){
         j=A->index[k];
@@ -189,9 +191,9 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
     for(i=0;i<n;i++){
         j=parent[i];if(j>=0){
             if(j<=i){err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
-            if(lev[j]<lev[i]+1)lev[j]=lev[i]+1;
+            if(trace && lev[j]<lev[i]+1)lev[j]=lev[i]+1;
         }
-        if(lev[i]>levelmax)levelmax=lev[i];
+        if(trace && lev[i]>levelmax)levelmax=lev[i];
     }
     if((err=lis_matrix_ilu_create(n,1,&L))||(err=lis_matrix_ilu_create(n,1,&U))||
        (err=lis_matrix_ilu_setCR(L))||(err=lis_matrix_ilu_setCR(U))||(err=lis_vector_duplicate(A,&D)))goto done;
@@ -232,19 +234,33 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
             pthread_mutex_unlock(&queue_lock);
         }
         drops+=q.drops;allocated+=q.alloc_slots;chunks+=q.alloc_chunks;
+        /* Transfer private chains into disjoint slots. The parent attaches
+           them only after the implicit join, even on failure. */
+        lower_cursors[omp_get_thread_num()]=q.lc;
+        upper_cursors[omp_get_thread_num()]=q.uc;
         lis181_ws_free(&q);
+    }
+    for(i=0;i<nth;i++){
+        lis_matrix_ilu_arena_finish(&lower_cursors[i]);
+        lis_matrix_ilu_arena_finish(&upper_cursors[i]);
     }
     pthread_cond_destroy(&queue_ready);pthread_mutex_destroy(&queue_lock);
     if(fail){err=fail;goto done;}
-    if(remaining||tail!=n||head!=n||used>budget){err=LIS_ERR_ILL_ARG;goto done;}
+    if(remaining||tail!=n||head!=n||used>budget){
+        LIS_SETERR(LIS_BREAKDOWN,"bounded ILUTP queue/budget invariant failed");
+        err=LIS_BREAKDOWN;goto done;
+    }
     /* Certify retained slots from published rows, not arena telemetry. */
     {
         uint64_t retained=(uint64_t)n;
         for(i=0;i<n;i++)retained+=(uint64_t)L->nnz[i]+(uint64_t)U->nnz[i];
-        if(retained!=used){err=LIS_ERR_ILL_ARG;goto done;}
+        if(retained!=used){
+            LIS_SETERR(LIS_BREAKDOWN,"bounded ILUTP retained-slot invariant failed");
+            err=LIS_BREAKDOWN;goto done;
+        }
     }
     pc->L=L;L=NULL;pc->U=U;U=NULL;pc->D=D;D=NULL;pc->ilutp_colperm=perm;perm=NULL;pc->ilutp_swap_count=0;
-    if(lis_ilutp_exp_trace(solver)){
+    if(trace){
         uint64_t retained=used-(uint64_t)n;
         fprintf(stderr,"LIS182_COND_TREE threads=%d levels=%d height=%d\n",actual,(int)levelmax+1,(int)levelmax);
         if(allocated<retained)
@@ -253,7 +269,7 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
         fprintf(stderr,"EXPERIMENTAL_BUDGET_OK slots=%llu dropped=%llu budget=%llu\n",(unsigned long long)used,(unsigned long long)drops,(unsigned long long)budget);
     }
 done:
-    if(err && lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS181_PARALLEL_REJECT status=%d reserved=%llu budget=%llu\n",err,(unsigned long long)used,(unsigned long long)budget);
+    if(err && trace)fprintf(stderr,"LIS181_PARALLEL_REJECT status=%d reserved=%llu budget=%llu\n",err,(unsigned long long)used,(unsigned long long)budget);
     if(L)lis_matrix_ilu_destroy(L);
     if(U)lis_matrix_ilu_destroy(U);
     if(D)lis_vector_destroy(D);

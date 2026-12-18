@@ -13,11 +13,25 @@ names; the current stage-prefixed names are research-only.
 The parallel candidate is limited to Linux GNU-compatible real-double,
 32-bit-index, non-MPI OpenMP builds, sorted structurally symmetric CSR
 matrices, up to 262144 columns, and 2–8 setup threads. The Krylov solve
-continues to use a single solver thread. Static elimination-tree scheduling
+continues to use a single solver thread. The existing incomplete ILUTP
+guard requires `omp_get_max_threads()==1` on entry to the factorization:
+use `OMP_NUM_THREADS=1`, or, with the public `lis_solve` API, call
+`lis_solver_set_num_threads(solver,1)` to scope and restore the caller's
+OpenMP setting. Direct internal `lis_precon_create` callers must establish
+the one-thread scope themselves; merely setting the solver override is not
+enough. The explicit setup team size is independent of that one-thread
+solver scope. Static elimination-tree scheduling
 never consumes an unpublished factor row; a needed dynamic column pivot or
 unsupported dependency rejects the candidate. A uniform-drop request can
-fall back to the serial implementation where supported. Explicit split-drop
+fall back to the serial implementation where supported. Late rejection can
+approach the cost of two setups (parallel attempt plus serial retry). Explicit split-drop
 requests fail rather than silently switch to uniform dropping.
+Each worker owns its deferred arena chains and writes only its assigned
+factor rows. After the OpenMP join, the parent attaches every worker's
+chains, including those from failed candidates, before any factor can be
+published or destroyed. The upstream arena API itself protects attachment
+with `omp critical(lis_ilu_arena_chain)` and the allocation registry with
+`omp critical(lis_memory_registry)`.
 
 - `ILUTP_EXPERIMENTAL_BUDGET`: positive decimal, hard limit on retained
   L+U+D slots (including the diagonal), not a process memory or arena byte
@@ -67,15 +81,56 @@ guarantee that a given fill budget or restart converges.
 make -C test check-ilutp-low-memory
 ```
 
-The test constructs a public 20×20 2D Laplacian with a limited-fill ILUTP
-factorization. It checks physical residuals, canonical factor fingerprints
+The internal regression constructs a generated 20×20 2D Laplacian with a limited-fill ILUTP
+factorization and also exercises the public `lis_solve` entry point under an
+explicit solver-thread override. It checks physical residuals, canonical factor fingerprints
 and slot counts for serial/2/4 setup threads, split dropping, eager versus
 lazy GMRES/FGMRES, restart cycles, exact budget rejection (LIS_OUT_OF_MEMORY),
 invalid settings, and a small-diagonal pivot case that requires serial
-dynamic pivoting or rejects explicit split dropping. The zero-valued
-consistent-drop flag is tested against the enabled policy. On the local
-GNU/OpenMP build the Laplacian retained 2752 slots (832 fill-in entries),
-with identical fingerprints and 16 iterations in the compared variants.
+dynamic pivoting or rejects explicit split dropping. The fallback must
+match explicitly selected serial factorization with the same numeric
+policy. The zero-valued consistent-drop flag rejects a split request.
+The test verifies live workspace ownership via the allocation registry
+after a successful native kernel solve and exercises partial-workspace
+destruction, including NULL slots. A four-thread arena regression
+creates, checks and destroys all 64 distinct chunks.
+
+On the local GNU/OpenMP build the Laplacian retained 2752 slots (832
+fill-in entries), with identical fingerprints and 16 iterations compared
+across serial/2/4 setup threads. Active split thresholds of 0.1 (lower
+elimination) and 0.2 (lower storage) retained 2300 slots with equal
+fingerprints at 2 and 4 setup threads, and physical relative residual
+3.39e-11. A hand-derived 2×2 reference distinguishes elimination dropping
+from storage dropping and checks the upper threshold separately.
+
+### Targeted arena sanitizer diagnostic
+
+GCC 14's local libgomp is not recognized by ThreadSanitizer for
+`omp critical` synchronization: even a minimal protected counter produced
+a race report. A raw TSan run of the full OpenMP regression is therefore
+inconclusive. For the actual native arena functions, a diagnostic mode
+uses pthread worker lifetimes and annotates the real GNU named-critical
+lock acquire/release boundaries. It changes no LIS library code and takes
+the real locks. It is not a full scheduler race check or a suppression of
+arbitrary races. Compile all native library objects with
+`-fsanitize=thread -g -O1 -fopenmp` and archive them into a **static**
+instrumented library, then run (adjust include/config/library paths):
+
+```sh
+gcc -g -O1 -fsanitize=thread -fopenmp -no-pie \
+  -DLIS_TEST_ARENA_TSAN -Iinclude -DHAVE_CONFIG_H -I. \
+  test/test_ilutp_low_memory_experimental.c /path/to/tsan/liblis.a \
+  -Wl,--wrap=GOMP_critical_name_start \
+  -Wl,--wrap=GOMP_critical_name_end -lm -o /tmp/lis_arena_tsan
+OMP_NUM_THREADS=1 TSAN_OPTIONS=halt_on_error=1 /tmp/lis_arena_tsan
+```
+
+The targeted mode passed 50 runs (3200 chunks), alternating concurrent
+attachment and attachment only after joining workers. The expanded
+standard regression passed ASan/UBSan with leak detection disabled
+(the sandbox cannot run LeakSanitizer); chunk release was independently
+checked against the LIS allocation registry. Full OpenMP TSan with a
+compatible runtime and complete leak checking remain open.
 
 ## Evidence and limits
 
@@ -103,7 +158,10 @@ The C/OpenMP build compiled 119 translation units. The same 15 Contact
 cases were independently certified with exactly matching retained factor
 counts and coefficient/index fingerprints; after adding explicit dispatch
 and budget parsing guards, Contact 03, 05 and 11 were repeated successfully.
-The replacement public regression passed on the local GNU/OpenMP build.
+The expanded internal regression and public solve smoke passed on the local
+GNU/OpenMP build. All 15 Contact cases were re-certified after the
+parent-only arena attachment change with unchanged factor fingerprints and
+slot counts.
 These checks are not a full upstream Autotools/CI run. Runtime results need broader CI,
 MPI/complex/quad/Windows/OpenCL/OOM qualification before merge or enabling
 these options by default.
