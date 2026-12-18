@@ -110,7 +110,7 @@ static LIS_INT lis181_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_ILU U,LIS_VEC
     return LIS_SUCCESS;
 }
 
-static int lis181_ws_init(LIS181_WS *q,LIS_INT n){
+static int lis181_ws_init(LIS181_WS *q,LIS_INT n,size_t target){
     memset(q,0,sizeof(*q));
     q->seen=calloc((size_t)n,sizeof(*q->seen));
     q->finished=malloc((size_t)n*sizeof(*q->finished));
@@ -121,8 +121,6 @@ static int lis181_ws_init(LIS181_WS *q,LIS_INT n){
     q->bits1=calloc(((size_t)n+4095)/4096,sizeof(*q->bits1));
     q->up0=calloc(((size_t)n+63)/64,sizeof(*q->up0));
     q->up1=calloc(((size_t)n+4095)/4096,sizeof(*q->up1));
-    size_t target=4096;const char *v=getenv("LIS184_ARENA_TARGET");
-    if(v){char *end=NULL;unsigned long x=strtoul(v,&end,10);if(end!=v&&!*end&&x>=4096&&x<=262144)target=(size_t)x;}
     q->lc.target=q->uc.target=target<(size_t)n?target:(size_t)n;
     q->lc.deferred=q->uc.deferred=1;
     return q->seen&&q->finished&&q->upper&&q->w&&q->entries&&q->bits0&&q->bits1&&q->up0&&q->up1;
@@ -134,16 +132,27 @@ static void lis181_ws_free(LIS181_WS *q){
 static int lis185_read_drop(const char *name,double fallback,double *out){
     const char *v=getenv(name);char *end=NULL;
     if(!v){*out=fallback;return 1;}
-    double x=strtod(v,&end);if(end==v||*end||!isfinite(x)||x<0||x>1)return 0;
+    errno=0;
+    double x=strtod(v,&end);if(errno==ERANGE||end==v||*end||!isfinite(x)||x<0||x>1)return 0;
     *out=x;return 1;
 }
+/* All failure publishers hold the same mutex used by the condition
+   predicate, including workspace allocation failures. Preserve first error. */
+static void lis181_queue_fail(int *fail,int rc,pthread_mutex_t *lock,pthread_cond_t *ready)
+{
+    int zero=0;
+    pthread_mutex_lock(lock);
+    __atomic_compare_exchange_n(fail,&zero,rc,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+    pthread_cond_broadcast(ready);
+    pthread_mutex_unlock(lock);
+}
 static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
-    double tau,double drop,double reg,uint64_t budget,int nth)
+    double tau,double drop,double reg,uint64_t budget,int nth,size_t arena_target)
 {
     LIS_MATRIX A=solver->A;
     LIS_MATRIX_ILU L=NULL,U=NULL;LIS_VECTOR D=NULL;
     LIS_INT n=A->n,i,j,k,lo,hi,mid,next,levelmax=0,err=LIS_SUCCESS;
-    LIS_INT *parent=NULL,*anc=NULL,*lev=NULL,*ptr=NULL,*rows=NULL,*cur=NULL,*perm=NULL;
+    LIS_INT *parent=NULL,*anc=NULL,*lev=NULL,*rows=NULL,*perm=NULL;
     uint64_t used=(uint64_t)n,drops=0,allocated=0,chunks=0;
     int fail=0,actual=0;
     LIS_INT remaining=n,head=0,tail=0;pthread_mutex_t queue_lock;pthread_cond_t queue_ready;
@@ -157,7 +166,7 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
     for(i=0;i<n;i++)
         if(A->ptr[i]<0||A->ptr[i+1]<A->ptr[i]||A->ptr[i+1]>A->nnz)
             return LIS_ERR_ILL_ARG;
-    fprintf(stderr,"LIS185_DROP lower=%.17g upper=%.17g store_l=%.17g\n",drop_l,drop_u,store_l);
+    if(lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS185_DROP lower=%.17g upper=%.17g store_l=%.17g\n",drop_l,drop_u,store_l);
     /* Require sorted, finite, structurally symmetric CSR. */
     for(i=0;i<n;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++){
         j=A->index[k];
@@ -184,11 +193,6 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
         }
         if(lev[i]>levelmax)levelmax=lev[i];
     }
-    ptr=calloc((size_t)levelmax+2,sizeof(*ptr));cur=malloc(((size_t)levelmax+1)*sizeof(*cur));
-    if(!ptr||!cur){err=LIS_OUT_OF_MEMORY;goto done;}
-    for(i=0;i<n;i++)ptr[lev[i]+1]++;
-    for(i=0;i<=levelmax;i++){ptr[i+1]+=ptr[i];cur[i]=ptr[i];}
-    for(i=0;i<n;i++)rows[cur[lev[i]]++]=i;
     if((err=lis_matrix_ilu_create(n,1,&L))||(err=lis_matrix_ilu_create(n,1,&U))||
        (err=lis_matrix_ilu_setCR(L))||(err=lis_matrix_ilu_setCR(U))||(err=lis_vector_duplicate(A,&D)))goto done;
     /* Reuse allocated arrays: anc = pending children, lev = publication,
@@ -204,8 +208,8 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
     #pragma omp parallel num_threads(nth) reduction(+:drops,allocated,chunks)
     {
         LIS181_WS q;
-        int ok=lis181_ws_init(&q,n);
-        if(!ok)__atomic_store_n(&fail,LIS_OUT_OF_MEMORY,__ATOMIC_RELAXED);
+        int ok=lis181_ws_init(&q,n,arena_target);
+        if(!ok)lis181_queue_fail(&fail,LIS_OUT_OF_MEMORY,&queue_lock,&queue_ready);
         #pragma omp single
         actual=omp_get_num_threads();
         while(ok&&!__atomic_load_n(&fail,__ATOMIC_RELAXED)){
@@ -218,7 +222,7 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
             pthread_mutex_unlock(&queue_lock);
             if(!left||job<0)break;
             LIS_INT rc=lis181_row(A,L,U,D,lev,job,cap,tau,drop_l,drop_u,store_l,reg,&used,budget,&q);
-            if(rc){pthread_mutex_lock(&queue_lock);int zero=0;__atomic_compare_exchange_n(&fail,&zero,rc,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);pthread_cond_broadcast(&queue_ready);pthread_mutex_unlock(&queue_lock);break;}
+            if(rc){lis181_queue_fail(&fail,rc,&queue_lock,&queue_ready);break;}
             __atomic_store_n(&lev[job],1,__ATOMIC_RELEASE);
             pthread_mutex_lock(&queue_lock);
             remaining--;
@@ -232,18 +236,29 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
     }
     pthread_cond_destroy(&queue_ready);pthread_mutex_destroy(&queue_lock);
     if(fail){err=fail;goto done;}
-    if(remaining||tail!=n||head!=n||allocated<used-(uint64_t)n){err=LIS_ERR_ILL_ARG;goto done;}
+    if(remaining||tail!=n||head!=n||used>budget){err=LIS_ERR_ILL_ARG;goto done;}
+    /* Certify retained slots from published rows, not arena telemetry. */
+    {
+        uint64_t retained=(uint64_t)n;
+        for(i=0;i<n;i++)retained+=(uint64_t)L->nnz[i]+(uint64_t)U->nnz[i];
+        if(retained!=used){err=LIS_ERR_ILL_ARG;goto done;}
+    }
     pc->L=L;L=NULL;pc->U=U;U=NULL;pc->D=D;D=NULL;pc->ilutp_colperm=perm;perm=NULL;pc->ilutp_swap_count=0;
-    fprintf(stderr,"LIS182_COND_TREE threads=%d levels=%d height=%d\n",actual,(int)levelmax+1,(int)levelmax);
-    fprintf(stderr,"LIS184_ARENA allocated=%llu retained=%llu chunks=%llu slack_slots=%llu\n",(unsigned long long)allocated,(unsigned long long)(used-(uint64_t)n),(unsigned long long)chunks,(unsigned long long)(allocated-(used-(uint64_t)n)));
-    fprintf(stderr,"EXPERIMENTAL_BUDGET_OK slots=%llu dropped=%llu budget=%llu\n",(unsigned long long)used,(unsigned long long)drops,(unsigned long long)budget);
+    if(lis_ilutp_exp_trace(solver)){
+        uint64_t retained=used-(uint64_t)n;
+        fprintf(stderr,"LIS182_COND_TREE threads=%d levels=%d height=%d\n",actual,(int)levelmax+1,(int)levelmax);
+        if(allocated<retained)
+            fprintf(stderr,"LIS184_ARENA telemetry mismatch: allocated below retained\n");
+        fprintf(stderr,"LIS184_ARENA allocated=%llu retained=%llu chunks=%llu slack_slots=%llu\n",(unsigned long long)allocated,(unsigned long long)retained,(unsigned long long)chunks,(unsigned long long)(allocated>=retained?allocated-retained:0));
+        fprintf(stderr,"EXPERIMENTAL_BUDGET_OK slots=%llu dropped=%llu budget=%llu\n",(unsigned long long)used,(unsigned long long)drops,(unsigned long long)budget);
+    }
 done:
-    if(err)fprintf(stderr,"LIS181_PARALLEL_REJECT status=%d reserved=%llu budget=%llu\n",err,(unsigned long long)used,(unsigned long long)budget);
+    if(err && lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS181_PARALLEL_REJECT status=%d reserved=%llu budget=%llu\n",err,(unsigned long long)used,(unsigned long long)budget);
     if(L)lis_matrix_ilu_destroy(L);
     if(U)lis_matrix_ilu_destroy(U);
     if(D)lis_vector_destroy(D);
     if(perm)lis_free(perm);
-    free(parent);free(anc);free(lev);free(ptr);free(cur);free(rows);
+    free(parent);free(anc);free(lev);free(rows);
     return err;
 }
 #endif

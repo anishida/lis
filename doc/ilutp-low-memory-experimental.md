@@ -3,7 +3,10 @@
 This is an opt-in research implementation. With the environment variables
 below unset, existing ILUTP/GMRES defaults and their existing dispatch are
 preserved. These variables are experimental, process-wide controls, not a
-stable public API or per-solver option contract.
+stable public API or per-solver option contract. Set them before starting any
+solver or worker and never call setenv/unsetenv concurrently with a solve.
+A supported public interface requires per-solver options and descriptive
+names; the current stage-prefixed names are research-only.
 
 ## Supported initial scope
 
@@ -18,43 +21,61 @@ requests fail rather than silently switch to uniform dropping.
 
 - `ILUTP_EXPERIMENTAL_BUDGET`: positive decimal, hard limit on retained
   L+U+D slots (including the diagonal), not a process memory or arena byte
-  limit. A budget violation returns an error.
+  limit. A budget violation returns LIS_OUT_OF_MEMORY. Arena slack and
+  per-worker scratch (typically about 44 bytes per row per setup thread on LP64)
+  are outside this bound.
 - `ILUTP_EXPERIMENTAL_CONSISTENT_DROP=1`: consistent numeric dropping.
 - `ILUTP_EXPERIMENTAL_FAST=7`: activates the experimental bitmap / limited
   selection / no-swap fast path.
 - `ILUTP_EXPERIMENTAL_THREADS=4`: four setup threads; retain one solver
-  thread.
+  thread. Valid range is 1–8.
 - `LIS184_DIRECT_CSR=1`: avoid the redundant identity CSR copy for validated
-  eligible inputs.
+  eligible inputs. CSR type and row bounds are checked before direct access.
 - `LIS184_ARENA_TARGET=65536`: preferred factor arena chunk target.
+  Decimal integer 4096–262144, default 4096.
 - `LIS185_DROP_L`, `LIS185_DROP_U`, `LIS185_STORE_L`: optional split
   lower elimination, upper and lower storage thresholds in [0,1].
 - `LIS183_LAZY_FGMRES=1` or `LIS186_LAZY_GMRES=1`: allocate real CPU
   Krylov basis vectors on first use and retain across restart cycles.
   Non-default precision, MPI, complex and OpenCL paths remain eager.
+  Only an early termination before a full restart saves basis memory;
+  after any full restart all vectors are allocated and retained.
+- `LIS_EXPERIMENTAL_TRACE=1`: explicitly enable experimental diagnostics
+  (also emitted with `-print out` or `-print all`).
+
+For a bounded request, consistent-drop accepts 0 (disabled) or 1, FAST
+accepts a decimal bitmask 0–7, DIRECT_CSR accepts 0 or 1, and invalid
+integer/range values return
+LIS_ERR_ILL_ARG. THREADS defaults to 1. Parallel setup is selected only
+with a budget, CONSISTENT_DROP=1, FAST=7 and THREADS in 2–8, subject to
+the eligibility checks above; otherwise uniform dropping uses the serial
+path. A split-drop setting without an eligible parallel candidate returns
+LIS_ERR_NOT_IMPLEMENTED, including a split request without a budget.
+GCC on Linux links pthread automatically with -fopenmp; other
+compiler/toolchain combinations require CI qualification.
 
 Use ordinary GMRES only with a fixed linear preconditioner; use FGMRES when
 the preconditioner is variable or nonlinear. There is no universal
 guarantee that a given fill budget or restart converges.
 
-## Public smoke test
+## Native regression
 
-After building a real-double, int32, non-MPI OpenMP LIS, compile and run
-the standalone test (adjust include and library paths for the installation):
+`make check` runs the focused `check-ilutp-low-memory` target, with exit
+77 treated as a skip on unsupported builds. To run it independently:
 
 ```sh
-cc -std=gnu11 -fopenmp -Iinclude -DHAVE_CONFIG_H -I. \
-  test/test_ilutp_low_memory_experimental.c -Lsrc/.libs -llis -lm \
-  -o /tmp/test_ilutp_low_memory_experimental
-OMP_NUM_THREADS=1 LD_LIBRARY_PATH=src/.libs \
-  /tmp/test_ilutp_low_memory_experimental
+make -C test check-ilutp-low-memory
 ```
 
-The test constructs a small public tridiagonal matrix, checks independently
-computed physical residuals with both eager and opt-in lazy GMRES/FGMRES,
-and checks rejection of an insufficient retained-slot budget. It returns 77
-on unsupported build modes. This standalone test is not yet incorporated
-into the default CI matrix.
+The test constructs a public 20×20 2D Laplacian with a limited-fill ILUTP
+factorization. It checks physical residuals, canonical factor fingerprints
+and slot counts for serial/2/4 setup threads, split dropping, eager versus
+lazy GMRES/FGMRES, restart cycles, exact budget rejection (LIS_OUT_OF_MEMORY),
+invalid settings, and a small-diagonal pivot case that requires serial
+dynamic pivoting or rejects explicit split dropping. The zero-valued
+consistent-drop flag is tested against the enabled policy. On the local
+GNU/OpenMP build the Laplacian retained 2752 slots (832 fill-in entries),
+with identical fingerprints and 16 iterations in the compared variants.
 
 ## Evidence and limits
 
@@ -82,7 +103,7 @@ The C/OpenMP build compiled 119 translation units. The same 15 Contact
 cases were independently certified with exactly matching retained factor
 counts and coefficient/index fingerprints; after adding explicit dispatch
 and budget parsing guards, Contact 03, 05 and 11 were repeated successfully.
-The public smoke test passed including an insufficient-budget rejection.
+The replacement public regression passed on the local GNU/OpenMP build.
 These checks are not a full upstream Autotools/CI run. Runtime results need broader CI,
 MPI/complex/quad/Windows/OpenCL/OOM qualification before merge or enabling
 these options by default.

@@ -579,6 +579,18 @@ test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
 
+CLEANFILES += test_ilutp_low_memory_experimental$(EXEEXT) test_ilutp_low_memory_experimental.$(OBJEXT)
+# Bounded ILUTP and lazy Krylov regression; 77 means unsupported build.
+check-local: check-ilutp-low-memory
+.PHONY: check-ilutp-low-memory test_ilutp_low_memory_experimental$(EXEEXT)
+check-ilutp-low-memory: test_ilutp_low_memory_experimental$(EXEEXT)
+	@set -e; t=test_ilutp_low_memory_experimental$(EXEEXT); \
+	  rc=0; OMP_NUM_THREADS=1 ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac
+test_ilutp_low_memory_experimental$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/test_ilutp_low_memory_experimental.c -o test_ilutp_low_memory_experimental.$(OBJEXT)
+	$(LINK) test_ilutp_low_memory_experimental.$(OBJEXT) $(LDADD) $(LIBS)
+
 CLEANFILES += testompblocks$(EXEEXT) testompblocks.$(OBJEXT)
 # Focused OpenMP reproducibility regression (issue #330).
 check-local: check-omp-fixed-blocks

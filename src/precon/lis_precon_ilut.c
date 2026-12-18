@@ -491,6 +491,7 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
     LIS_SCALAR *weights=NULL,*colweights=NULL;
     LIS_REAL *colmax=NULL;
     int md=solver->ilutp_md;
+    const char *nocopy;
 
     if(A->nprocs!=1 || A->is!=0 || A->n!=A->gn ||
        A->matrix_type!=LIS_MATRIX_CSR ||
@@ -523,7 +524,7 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
     /* Identity internal ordering and scaling: build from original sorted
        CSR directly. Keep the existing identity metadata and work vectors
        so column-pivot semantics and adjoint apply remain unchanged. */
-    const char *nocopy=getenv("LIS184_DIRECT_CSR");
+    nocopy=getenv("LIS184_DIRECT_CSR");
     if(nocopy && !strcmp(nocopy,"1") && !solver->ilut_rcm &&
        !solver->ilut_row_scale && !solver->ilut_equil && !md &&
        solver->ilutp_enabled==LIS_ILUTP_FP64 && !solver->ilutp_full &&
@@ -542,7 +543,7 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
         }
         if(eligible){
             for(i=0;i<n;i++){perm[i]=i;weights[i]=1;}
-            fprintf(stderr,"LIS184_DIRECT_CSR n=%d nnz=%d\n",(int)n,(int)A->nnz);
+            if(lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS184_DIRECT_CSR n=%d nnz=%d\n",(int)n,(int)A->nnz);
             err=lis_precon_create_ilutp_csr(solver,precon);
             if(err)goto cleanup;
             goto attach;

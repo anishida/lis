@@ -365,6 +365,26 @@ static LIS_INT lis_ilutp_view_find(const LIS_INT *map,LIS_INT n,LIS_INT col,int 
     return lo<n && map[lo]==col ? lo : -1;
 }
 
+/* Experimental controls are parsed before launching workers. */
+static int lis_ilutp_exp_uint(const char *name,unsigned long fallback,
+    unsigned long min,unsigned long max,unsigned long *out)
+{
+    const char *v=getenv(name);
+    char *end=NULL;
+    unsigned long x;
+    if(!v){*out=fallback;return 1;}
+    if(*v<'0'||*v>'9')return 0;
+    errno=0;
+    x=strtoul(v,&end,10);
+    if(errno==ERANGE||end==v||*end||x<min||x>max)return 0;
+    *out=x;return 1;
+}
+static int lis_ilutp_exp_trace(LIS_SOLVER solver)
+{
+    const char *v=getenv("LIS_EXPERIMENTAL_TRACE");
+    return (solver->options[LIS_OPTIONS_OUTPUT]&LIS_PRINT_OUT) ||
+        (v && !strcmp(v,"1"));
+}
 #include "lis_ilutp_bounded_parallel.inc"
 
 static LIS_INT
@@ -403,14 +423,22 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         exp_budget=strtoull(exp_env,&end,10);
         if(errno==ERANGE||end==exp_env||*end||!exp_budget)return LIS_ERR_ILL_ARG;
     }
-    int consistent_drop=getenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP")!=NULL;
-    const char *fast_env=getenv("ILUTP_EXPERIMENTAL_FAST");
-    unsigned fast=exp_budget&&fast_env?(unsigned)strtoul(fast_env,NULL,10):0;
+    unsigned long consistent=0,fast_value=0,nth=1,arena_target=4096,direct=0;
+    if(exp_budget &&
+       (!lis_ilutp_exp_uint("ILUTP_EXPERIMENTAL_CONSISTENT_DROP",0,0,1,&consistent) ||
+        !lis_ilutp_exp_uint("ILUTP_EXPERIMENTAL_FAST",0,0,7,&fast_value) ||
+        !lis_ilutp_exp_uint("ILUTP_EXPERIMENTAL_THREADS",1,1,8,&nth) ||
+        !lis_ilutp_exp_uint("LIS184_ARENA_TARGET",4096,4096,262144,&arena_target) ||
+        !lis_ilutp_exp_uint("LIS184_DIRECT_CSR",0,0,1,&direct)))
+        return LIS_ERR_ILL_ARG;
+    int consistent_drop=(int)consistent;
+    unsigned fast=(unsigned)fast_value;
     int fast_bits=(fast&1)&&n>0&&n<=262144;
     uint64_t *bits0=NULL,*bits1=NULL,top=0;
 
-    if(exp_budget && (full || map || exp_budget<(uint64_t)n || !solver->ilutp_threshold))
+    if(exp_budget && (full || map || !solver->ilutp_threshold))
         return LIS_ERR_ILL_ARG;
+    if(exp_budget && exp_budget<(uint64_t)n)return LIS_OUT_OF_MEMORY;
 
 #ifdef _OPENMP
     /* Existing ILU triangular kernels partition factors by OpenMP rank. */
@@ -530,19 +558,17 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         return LIS_SUCCESS;
     }
 #if defined(LIS_ILUTP_BOUNDED_PARALLEL_ENABLED)
-    const char *thr_env=getenv("ILUTP_EXPERIMENTAL_THREADS");
-    int nth=thr_env?atoi(thr_env):1;
     if(exp_budget && consistent_drop && (fast&7)==7 && nth>1 && !full && !map && arena_enabled) {
-        LIS_INT pstatus=lis181_parallel(solver,precon,cap,tau,drop,pivot_tol,exp_budget,nth);
+        LIS_INT pstatus=lis181_parallel(solver,precon,cap,tau,drop,pivot_tol,exp_budget,(int)nth,(size_t)arena_target);
         if(pstatus==LIS_SUCCESS)return LIS_SUCCESS;
         if(pstatus!=LIS_ERR_NOT_IMPLEMENTED)return pstatus;
         if(getenv("LIS185_DROP_L")||getenv("LIS185_DROP_U")||getenv("LIS185_STORE_L"))
             return LIS_ERR_NOT_IMPLEMENTED; /* never substitute a uniform drop silently */
-        fprintf(stderr,"LIS181_PARALLEL_FALLBACK serial dynamic pivoting\n");
+        if(lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS181_PARALLEL_FALLBACK serial dynamic pivoting\n");
     }
 #endif
     if(getenv("LIS185_DROP_L")||getenv("LIS185_DROP_U")||getenv("LIS185_STORE_L")) {
-        fprintf(stderr,"LIS185_UNSUPPORTED split drop requires opt-in parallel budget path\n");
+        if(lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS185_UNSUPPORTED split drop requires opt-in parallel budget path\n");
         return LIS_ERR_NOT_IMPLEMENTED;
     }
     perm=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),
@@ -773,7 +799,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         if(exp_budget) {
             exp_drops+=(uint64_t)(m-kept);
             if(exp_used+(uint64_t)kept+(uint64_t)n>exp_budget) {
-                fprintf(stderr,"EXPERIMENTAL_BUDGET_REJECT row=%d used=%llu kept=%d budget=%llu\n",
+                if(lis_ilutp_exp_trace(solver))fprintf(stderr,"EXPERIMENTAL_BUDGET_REJECT row=%d used=%llu kept=%d budget=%llu\n",
                   (int)i,(unsigned long long)exp_used,(int)kept,(unsigned long long)exp_budget);
                 err=LIS_OUT_OF_MEMORY;goto cleanup;
             }
@@ -821,7 +847,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         if(exp_budget) {
             exp_drops+=(uint64_t)(m-kept);
             if(exp_used+(uint64_t)kept+(uint64_t)n>exp_budget) {
-                fprintf(stderr,"EXPERIMENTAL_BUDGET_REJECT row=%d used=%llu kept=%d budget=%llu\n",
+                if(lis_ilutp_exp_trace(solver))fprintf(stderr,"EXPERIMENTAL_BUDGET_REJECT row=%d used=%llu kept=%d budget=%llu\n",
                   (int)i,(unsigned long long)exp_used,(int)kept,(unsigned long long)exp_budget);
                 err=LIS_OUT_OF_MEMORY;goto cleanup;
             }
@@ -874,8 +900,8 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
     precon->D=D; D=NULL;
     precon->ilutp_colperm=perm; perm=NULL;
     precon->ilutp_swap_count=swaps;
-    if(fast)fprintf(stderr,"LIS181_FAST flags=%u bitmap=%d swaps=%d\n",fast,fast_bits,(int)swaps);
-    if(exp_budget) fprintf(stderr,"EXPERIMENTAL_BUDGET_OK slots=%llu dropped=%llu budget=%llu\n",
+    if(fast && lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS181_FAST flags=%u bitmap=%d swaps=%d\n",fast,fast_bits,(int)swaps);
+    if(exp_budget && lis_ilutp_exp_trace(solver)) fprintf(stderr,"EXPERIMENTAL_BUDGET_OK slots=%llu dropped=%llu budget=%llu\n",
         (unsigned long long)(exp_used+n),(unsigned long long)exp_drops,(unsigned long long)exp_budget);
 
 cleanup:
