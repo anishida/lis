@@ -83,6 +83,8 @@ static LIS_INT bounded_env(uint64_t budget,int threads,const char *dl,const char
     char cap[32],nth[8];
     snprintf(cap,sizeof(cap),"%llu",(unsigned long long)budget);
     snprintf(nth,sizeof(nth),"%d",threads);
+    /* All names and values are valid; treat failure to install the
+       process environment as terminal allocation/resource failure. */
     if(setenv("ILUTP_EXPERIMENTAL_BUDGET",cap,1)||
        setenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1",1)||
        setenv("ILUTP_EXPERIMENTAL_FAST","7",1)||
@@ -134,13 +136,13 @@ done:return rc;
  * residual must both pass; factors are destroyed before another candidate. */
 static LIS_INT bounded_attempt(LIS_MATRIX p,LIS_VECTOR g,LIS_VECTOR y,
     uint64_t budget,int threads,const char *dl,const char *du,int maxiter,
-    LIS_INT *it,uint64_t *slots)
+    LIS_INT *it,uint64_t *slots,int *invariant_failed)
 {
     LIS_SOLVER s=NULL;
     LIS_PRECON pc=NULL;
     LIS_INT rc=LIS_SUCCESS,status=-1;
     char opts[512];
-    *it=0;*slots=0;
+    *it=0;*slots=0;*invariant_failed=0;
     TRY(bounded_env(budget,threads,dl,du));
     TRY(lis_solver_create(&s));
     snprintf(opts,sizeof(opts),"-i gmres -p ilut -ilutp 1 -ilutp_full 0 "
@@ -156,7 +158,10 @@ static LIS_INT bounded_attempt(LIS_MATRIX p,LIS_VECTOR g,LIS_VECTOR y,
     if(!pc->L||!pc->U||!pc->D||pc->ilutp_swap_count){rc=LIS_ERR_NOT_IMPLEMENTED;goto done;}
     *slots=(uint64_t)p->n;
     for(LIS_INT i=0;i<p->n;i++)*slots+=(uint64_t)pc->L->nnz[i]+pc->U->nnz[i];
-    if(*slots>budget){rc=LIS_ERR_ILL_ARG;goto done;}
+    if(*slots>budget){
+        fprintf(stderr,"bounded FEA retained-slot invariant failed\n");
+        *slots=0;*invariant_failed=1;rc=LIS_BREAKDOWN;goto done;
+    }
     rc=lis_solve_kernel(p,g,y,s,pc);
     if(lis_solver_get_status(s,&status)||lis_solver_get_iter(s,it)){rc=LIS_ERR_ILL_ARG;goto done;}
     if(!rc&&status)rc=status;
@@ -201,12 +206,13 @@ static LIS_INT bounded_solve(LIS_MATRIX a,LIS_VECTOR b,LIS_VECTOR x,int limit,in
     /* main establishes the one-thread caller scope before any solver
        calls. This policy is a standalone CLI, not a library entry point. */
     for(k=0;k<4;k++){
-        int stage_max=k==0&&maxiter>80?80:maxiter;
+        int invariant_failed=0,stage_max=k==0&&maxiter>80?80:maxiter;
         report->drop_l=policies[k][0];report->drop_u=policies[k][1];
         (*attempts)++;
         rc=bounded_attempt(p,g,y,budget,threads,report->drop_l,report->drop_u,
-            stage_max,&nit,&report->slots);
+            stage_max,&nit,&report->slots,&invariant_failed);
         *it+=nit;
+        if(invariant_failed){*rel=INFINITY;break;}
         if(report->slots)(*rebuilds)++;
         *rel=INFINITY;
         if(rc==LIS_SUCCESS||rc==LIS_MAXITER||rc==LIS_BREAKDOWN){
@@ -338,6 +344,11 @@ int main(int argc,char **argv){int mode,i=2,limit=60000000,maxiter=100,threads=4
     if(argc-i<2||(argc-i)%2)goto usage;
 #ifdef CONTACT_BOUNDED_ENABLED
     if(mode==BOUNDED){
+        /* Example compile flags need not match the linked LIS library. */
+        if(!lis_ilutp_bounded_profile_supported_internal()){
+            fprintf(stderr,"contact-bounded-low-memory is unsupported by the linked LIS build\n");
+            return 77;
+        }
         if(omp_get_thread_limit()<threads){
             fprintf(stderr,"contact-bounded-low-memory requires %d setup workers; OMP_THREAD_LIMIT permits %d\n",threads,omp_get_thread_limit());
             return 77;

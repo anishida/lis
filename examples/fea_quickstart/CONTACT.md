@@ -126,6 +126,14 @@ complete-fill fallback. Only native success **and** an independently
 computed original-system relative residual <= 1e-8 (absolute for zero
 RHS) certify a snapshot. Failure stops the sequence.
 
+The CLI also queries the linked library's private capability before using
+the bounded profile, even if the example was compiled with OpenMP. It
+returns 77 with a diagnostic if the linked build lacks support. A factor
+requiring dynamic column swaps is outside this fixed-order profile and
+returns `LIS_ERR_NOT_IMPLEMENTED`; it is never accepted as a bounded
+candidate. An observed retained-slot invariant violation is a terminal
+`LIS_BREAKDOWN` with a diagnostic, not a reason to retry.
+
 The CLI owns the process: it sets one caller OpenMP thread and disables
 dynamic teams for this profile, with separate setup workers. If the
 OpenMP thread limit is too low, it exits 77 with a diagnostic. The

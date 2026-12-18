@@ -144,12 +144,10 @@ static void lis181_queue_fail(int *fail,int rc,pthread_mutex_t *lock,pthread_con
     int prior;
     pthread_mutex_lock(lock);
     prior=__atomic_load_n(fail,__ATOMIC_RELAXED);
-    /* In-flight workers may fail after a budget rejection. A real
-       allocation failure (or any other non-budget error) must not be
-       hidden by that retriable status. Preserve OOM over other errors. */
-    if(!prior||rc==LIS_OUT_OF_MEMORY||
-       (prior==LIS_ERR_ILUTP_BUDGET&&rc!=LIS_ERR_ILUTP_BUDGET))
-        __atomic_store_n(fail,rc,__ATOMIC_RELAXED);
+    /* Use the same total order in either arrival order. Only already
+       dispatched work can contribute another error after cancellation. */
+    __atomic_store_n(fail,lis_ilutp_bounded_preferred_error_internal(prior,rc),
+        __ATOMIC_RELAXED);
     pthread_cond_broadcast(ready);
     pthread_mutex_unlock(lock);
 }

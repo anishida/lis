@@ -33,12 +33,27 @@ published or destroyed. The upstream arena API itself protects attachment
 with `omp critical(lis_ilu_arena_chain)` and the allocation registry with
 `omp critical(lis_memory_registry)`.
 
+When multiple in-flight workers report errors, the queue selects the
+highest observed priority, independently of notification order: allocation
+failure, invalid argument, numerical breakdown, other hard errors
+(ties: lower numeric code), unsupported/pivot rejection, then slot-limit
+rejection. This preserves terminal allocation failures and prevents a
+breakdown from being replaced by a serial-pivot fallback. The queue stops
+dispatching new work immediately: which rows have started can still vary
+with scheduling, so failures in unexecuted rows are not discoverable and
+the status is not a deterministic diagnosis of every row in the matrix.
+The retained-slot cap and no-publication-on-failure guarantees are unchanged.
+
 - `ILUTP_EXPERIMENTAL_BUDGET`: positive decimal, hard limit on retained
   L+U+D slots (including the diagonal), not a process memory or arena byte
   limit. A budget violation returns `LIS_ERR_ILUTP_BUDGET`; real allocation
   failures still return `LIS_OUT_OF_MEMORY`. Arena slack and
   per-worker scratch (typically about 44 bytes per row per setup thread on LP64)
-  are outside this bound.
+  are outside this bound. Code 7 is an additive public return status
+  (`lis.h` and the generated Fortran `lisf.h`); existing values and
+  structure layouts are unchanged. Callers with an exhaustive status
+  switch or a hard-coded status table must handle this additional
+  nonzero value when opting in; it is not an allocation failure.
 - `ILUTP_EXPERIMENTAL_CONSISTENT_DROP=1`: consistent numeric dropping.
 - `ILUTP_EXPERIMENTAL_FAST=7`: activates the experimental bitmap / limited
   selection / no-swap fast path.
@@ -96,7 +111,9 @@ factorization and also exercises the public `lis_solve` entry point under an
 explicit solver-thread override. It checks physical residuals, canonical factor fingerprints
 and slot counts for serial/2/4 setup threads, split dropping, eager versus
 lazy GMRES/FGMRES, restart cycles, exact budget rejection (LIS_ERR_ILUTP_BUDGET),
-invalid settings, and a small-diagonal pivot case that requires serial
+invalid settings, all ordered error priority pairs and triples (including
+OOM versus budget and breakdown versus pivot rejection), and a
+small-diagonal pivot case that requires serial
 dynamic pivoting or rejects explicit split dropping. The fallback must
 match explicitly selected serial factorization with the same numeric
 policy. The zero-valued consistent-drop flag rejects a split request.
@@ -134,6 +151,10 @@ gcc -g -O1 -fsanitize=thread -fopenmp -no-pie \
   -Wl,--wrap=GOMP_critical_name_end -lm -o /tmp/lis_arena_tsan
 OMP_NUM_THREADS=1 TSAN_OPTIONS=halt_on_error=1 /tmp/lis_arena_tsan
 ```
+
+The priority regression directly tests the production arbitration function;
+a simultaneous real allocation failure and budget rejection in distinct
+in-flight rows is not a fault-injection test of the full scheduler.
 
 The targeted mode passed 50 runs (3200 chunks), alternating concurrent
 attachment and attachment only after joining workers. The expanded

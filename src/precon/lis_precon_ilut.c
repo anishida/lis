@@ -481,9 +481,45 @@ LIS_INT lis_ilut_permute_internal(LIS_MATRIX A,LIS_MATRIX P,const LIS_INT *perm,
     return lis_ilut_md_permute(A,P,perm,inv,weights,colweights);
 }
 #else
+/* Same private link symbols on unsupported builds; no access to inputs. */
+LIS_INT lis_ilut_order_select_internal(LIS_MATRIX A,LIS_INT *perm,uint64_t limit)
+{ (void)A;(void)perm;(void)limit;return LIS_ERR_NOT_IMPLEMENTED; }
+LIS_INT lis_ilut_permute_internal(LIS_MATRIX A,LIS_MATRIX P,const LIS_INT *perm,
+    const LIS_INT *inv,const LIS_SCALAR *weights,const LIS_SCALAR *colweights)
+{ (void)A;(void)P;(void)perm;(void)inv;(void)weights;(void)colweights;return LIS_ERR_NOT_IMPLEMENTED; }
 LIS_INT lis_ilutp_refresh_attached(LIS_SOLVER s,LIS_PRECON p) { (void)s;(void)p;return LIS_ERR_NOT_IMPLEMENTED; }
 void lis_ilutp_destroy_attached(LIS_PRECON p) { (void)p; }
 #endif
+
+int lis_ilutp_bounded_profile_supported_internal(void)
+{
+#if defined(LIS_ILUTP_BOUNDED_PARALLEL_ENABLED) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
+    return sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8;
+#else
+    return 0;
+#endif
+}
+
+/* Total priority among OBSERVED failures: no allocation failure or hard
+ * error may be hidden by a pivot fallback or a retriable slot limit.
+ * Use numeric order solely to break ties among other hard errors. */
+static int lis_ilutp_bounded_error_rank(int rc)
+{
+    switch(rc) {
+    case LIS_SUCCESS: return 0;
+    case LIS_ERR_ILUTP_BUDGET: return 1;
+    case LIS_ERR_NOT_IMPLEMENTED: return 2;
+    case LIS_BREAKDOWN: return 4;
+    case LIS_ERR_ILL_ARG: return 5;
+    case LIS_OUT_OF_MEMORY: return 6;
+    default: return 3;
+    }
+}
+int lis_ilutp_bounded_preferred_error_internal(int prior,int rc)
+{
+    int a=lis_ilutp_bounded_error_rank(prior),b=lis_ilutp_bounded_error_rank(rc);
+    return b>a || (b==a && rc<prior) ? rc : prior;
+}
 static LIS_INT
 lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
 {

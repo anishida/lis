@@ -17,6 +17,28 @@ typedef struct {
     LIS_SCALAR diag[2];
 } RESULT;
 
+/* The exact arbitration function used under the queue mutex must be
+   commutative and associative. Ascending order, including all built-in
+   statuses and an unexpected hard failure. In particular test OOM versus
+   budget and breakdown versus pivot rejection in both arrival orders. */
+static int error_priority_case(void)
+{
+    const int codes[]={LIS_SUCCESS,LIS_ERR_ILUTP_BUDGET,LIS_ERR_NOT_IMPLEMENTED,
+        123,LIS_ERR_FILE_IO,LIS_MAXITER,LIS_FAILS,LIS_BREAKDOWN,LIS_ERR_ILL_ARG,LIS_OUT_OF_MEMORY};
+    const size_t n=sizeof(codes)/sizeof(codes[0]);
+    for(size_t i=0;i<n;i++)for(size_t j=0;j<n;j++){
+        int expected=codes[i>j?i:j];
+        int ij=lis_ilutp_bounded_preferred_error_internal(codes[i],codes[j]);
+        if(ij!=expected)return 1;
+        for(size_t k=0;k<n;k++){
+            size_t top=i>j?i:j; if(k>top)top=k;
+            if(lis_ilutp_bounded_preferred_error_internal(ij,codes[k])!=codes[top])return 1;
+        }
+    }
+    puts("bounded error priority all ordered pairs and triples PASS");
+    return 0;
+}
+
 static void reset_config(void)
 {
     const char *names[] = {
@@ -412,7 +434,8 @@ int main(int argc,char **argv)
     bad=arena_tsan_case();lis_finalize();return bad;
     #endif
     if(omp_get_thread_limit()<4){lis_finalize();puts("SKIP: requires four setup workers");return 77;}
-    if(lis_vector_destroy(NULL)||arena_case()||create_matrix(20,&A,&b)||
+    if(!lis_ilutp_bounded_profile_supported_internal()||error_priority_case()||
+       lis_vector_destroy(NULL)||arena_case()||create_matrix(20,&A,&b)||
        create_matrix(0,&P,&pb)||create_matrix(-1,&S,&sb))goto done;
     if(run_case("serial",A,b,0,1,0,80,0,NULL,NULL,LIS_SUCCESS,&serial)||
        run_case("parallel",A,b,0,4,0,80,0,NULL,NULL,LIS_SUCCESS,&par)||

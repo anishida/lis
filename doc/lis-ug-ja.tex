@@ -4282,7 +4282,11 @@ DNS形式の配列を行列$A$に関連付けるには, 関数
 \item[\tt LIS\_MAXITER(4)] ~~~~~最大反復回数超過
 \item[\tt LIS\_NOT\_IMPLEMENTED(5)] ~~~~~未実装
 \item[\tt LIS\_ERR\_FILE\_IO(6)] ~~~~~ファイルI/Oエラー
+\item[\tt LIS\_ERR\_ILUTP\_BUDGET(7)] ~~~~~実験的ILUTPの保持要素数の上限超過
 \end{namelist}
+
+追加の終了コード7は，上限を指定した実験的ILUTPで用いられ，メモリ確保失敗とは異なる．
+既存の終了コードの値は変更されない．終了コードの分岐や固定長の表を用いる場合は，この追加コードに対応する必要がある．
 
 \newpage
 \subsection{ベクトルの操作}

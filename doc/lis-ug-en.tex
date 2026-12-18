@@ -4650,7 +4650,12 @@ The statuses of the solvers are defined as follows:
 \item[\tt LIS\_MAXITER(4)] ~~~~~Maximum number of iterations
 \item[\tt LIS\_NOT\_IMPLEMENTED(5)] ~~~~~Not implemented
 \item[\tt LIS\_ERR\_FILE\_IO(6)] ~~~~~File I/O error
+\item[\tt LIS\_ERR\_ILUTP\_BUDGET(7)] ~~~~~Experimental ILUTP retained-slot limit exceeded
 \end{namelist}
+
+The additional status 7 is used by opt-in bounded ILUTP; it is not an allocation failure.
+Existing status values are unchanged. Applications using exhaustive status switches
+or fixed status tables must account for the additional nonzero return value.
 
 \newpage
 \subsection{Operating Vector Elements}

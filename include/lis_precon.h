@@ -241,7 +241,11 @@ extern void lis_precon_operator_row_source_destroy(
 /* ILUT            */
 /*******************/
 
-#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    /* Private bounded-profile capability and failure arbitration.
+     * The capability uses the LINKED library's build configuration and
+     * is callable before any LIS_INT/LIS_SCALAR-dependent entry point. */
+    extern int lis_ilutp_bounded_profile_supported_internal(void);
+    extern int lis_ilutp_bounded_preferred_error_internal(int prior,int rc);
     /* Private native ordering adapter for in-tree real FEA examples.
      * Caller supplies assembled sorted local CSR, validated permutation
      * and inverse, weights, and an empty destination CSR of the same size.
@@ -250,7 +254,6 @@ extern void lis_precon_operator_row_source_destroy(
     extern LIS_INT lis_ilut_permute_internal(LIS_MATRIX A, LIS_MATRIX P,
         const LIS_INT *perm, const LIS_INT *inv, const LIS_SCALAR *weights,
         const LIS_SCALAR *colweights);
-#endif
 	extern LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_INT lis_precon_ilut_factor_stats(LIS_PRECON precon, LIS_INT *nnz_l,
 		LIS_INT *nnz_u, LIS_REAL *min_pivot, LIS_REAL *max_pivot);
