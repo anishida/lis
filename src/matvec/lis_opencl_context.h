@@ -910,6 +910,49 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
     return 1;
 }
 
+/* 0 permits a blocking write, -1 rejects this trial after a successful map.
+ * The caller publishes the shadow only after device completion. */
+static int lis_opencl_mapped_upload(lis_opencl_state *s, int slot,
+                                    const void *host, int stage)
+{
+    const lis_cl_api *api=&s->cl;
+    size_t bytes=s->sizes[slot];
+    cl_mem dst=s->buffers[slot], buf=dst;
+    cl_event ready=NULL, copy=NULL;
+    cl_int err;
+    void *ptr;
+    int result=0;
+    if(!api->clEnqueueMapBuffer || !api->clEnqueueUnmapMemObject ||
+       !api->clWaitForEvents || (stage && !api->clEnqueueCopyBuffer)) return 0;
+    if(stage) {
+        buf=api->clCreateBuffer(s->context,CL_MEM_ALLOC_HOST_PTR|CL_MEM_READ_ONLY,
+                                bytes,NULL,&err);
+        if(!buf || err!=CL_SUCCESS) goto done;
+    }
+    ptr=api->clEnqueueMapBuffer(s->queue,buf,CL_TRUE,CL_MAP_WRITE_INVALIDATE_REGION,
+                                0,bytes,0,NULL,NULL,&err);
+    if(!ptr || err!=CL_SUCCESS) goto done;
+    result=-1;
+    memcpy(ptr,host,bytes);
+    if(api->clEnqueueUnmapMemObject(s->queue,buf,ptr,0,NULL,&ready)!=CL_SUCCESS ||
+       !ready) goto done;
+    if(stage && (api->clEnqueueCopyBuffer(s->queue,buf,dst,0,0,bytes,1,&ready,&copy)
+                 !=CL_SUCCESS || !copy)) goto done;
+
+    /* Only OpenCL-owned storage is in flight during the host snapshot. */
+    if(api->clFlush && api->clFlush(s->queue)!=CL_SUCCESS) goto done;
+    memcpy(s->shadow[slot],host,bytes);
+    if(lis_cl_command_event(api,&ready,1)!=1 ||
+       (stage && lis_cl_command_event(api,&copy,1)!=1)) goto done;
+    result=1;
+done:
+    if(copy) api->clReleaseEvent(copy);
+    if(ready) api->clReleaseEvent(ready);
+    if(stage && buf) api->clReleaseMemObject(buf);
+    if(result<0) s->disabled=1;
+    return result;
+}
+
 static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
                                     const void *host)
 {
@@ -921,10 +964,20 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
         lis_opencl_sell_invalidate(s);
     }else if(slot==2 && s->sell_buffers[3])s->sell_values_dirty=1;
     s->valid[slot]=0;
-    if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
-                            0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
-        return 0;
-    memcpy(s->shadow[slot], host, bytes);
+    const char *mode=getenv("LIS_OPENCL_CSR_UPLOAD");
+    int mapped=0;
+    if(mode && (!strcmp(mode,"map") || !strcmp(mode,"stage"))) {
+        mapped=lis_opencl_mapped_upload(s,slot,host,!strcmp(mode,"stage"));
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: CSR upload slot=%d bytes=%zu mode=%s %s\n",
+                    slot,bytes,mode,mapped>0?"complete":mapped<0?"failed":"fallback to write");
+        if(mapped<0) return 0;
+    }
+    if(!mapped) {
+        if(s->cl.clEnqueueWriteBuffer(s->queue,s->buffers[slot],CL_TRUE,
+                                      0,bytes,host,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        memcpy(s->shadow[slot],host,bytes);
+    }
     if(slot==0) s->spmv_vector_rows=0;
     s->valid[slot] = 1;
     ++s->matrix_uploads;

@@ -32,6 +32,9 @@ typedef struct {
     LIS_CL_MEMBER(clCreateCommandQueueWithProperties)
     LIS_CL_MEMBER(clGetExtensionFunctionAddressForPlatform)
     LIS_CL_MEMBER(clWaitForEvents)
+    LIS_CL_MEMBER(clEnqueueMapBuffer)
+    LIS_CL_MEMBER(clEnqueueUnmapMemObject)
+    LIS_CL_MEMBER(clEnqueueCopyBuffer)
     LIS_CL_MEMBER(clFlush)
     LIS_CL_MEMBER(clCreateProgramWithIL)
     LIS_CL_MEMBER(clGetKernelInfo)
@@ -152,6 +155,9 @@ static int lis_cl_load(lis_cl_api *api)
     api->clCreateCommandQueueWithProperties = LIS_CL_SYMBOL(clCreateCommandQueueWithProperties);
     api->clGetExtensionFunctionAddressForPlatform = LIS_CL_SYMBOL(clGetExtensionFunctionAddressForPlatform);
     api->clWaitForEvents = LIS_CL_SYMBOL(clWaitForEvents);
+    api->clEnqueueMapBuffer = LIS_CL_SYMBOL(clEnqueueMapBuffer);
+    api->clEnqueueUnmapMemObject = LIS_CL_SYMBOL(clEnqueueUnmapMemObject);
+    api->clEnqueueCopyBuffer = LIS_CL_SYMBOL(clEnqueueCopyBuffer);
     api->clFlush = LIS_CL_SYMBOL(clFlush);
     api->clCreateProgramWithIL = LIS_CL_SYMBOL(clCreateProgramWithIL);
     api->clGetKernelInfo = LIS_CL_SYMBOL(clGetKernelInfo);

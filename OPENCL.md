@@ -112,6 +112,51 @@ back to CPU. These settings are per process, not per thread.
   A failed or exhausted trial restarts the CPU method from the original
   state. The speculative trial is limited independently of the CPU budget.
 
+### Experimental FP64 CSR transfers
+
+`LIS_OPENCL_CSR_UPLOAD` controls changes to row pointers (slot 0), column
+indices (1) and values (2) in the shared FP64 CSR uploader. Unchanged slots
+retain their existing snapshot within a solve. This setting does not change
+factor, vector, SELL-specific or independent FP32 uploads.
+
+* `write` (default, also used for unknown values) keeps blocking writes.
+* `map` maps and overwrites the destination via OpenCL.
+* `stage` maps a temporary CL_MEM_ALLOC_HOST_PTR buffer and queues a copy
+  into the original device buffer. Allow extra memory for one changed slot.
+
+The map is blocking. Unmap and optional copy can overlap host snapshot
+creation. Completion is checked before marking each snapshot valid.
+A missing entry point, staging allocation failure or rejected map falls back
+to a blocking write. Later errors reject the device trial. With
+`LIS_OPENCL_VERBOSE=1`, check for `CSR upload slot=2` and the selected mode
+followed by `complete`. A mapped pointer may refer to a driver-managed copy.
+Neither mode requires, detects or guarantees PCIe Resizable BAR or zero-copy.
+
+Build from a clean LIS 2.2.0 tree after applying the patch. In MSYS2 or sh:
+
+```sh
+sh configure-opencl.sh --enable-omp --disable-shared
+make -j
+make -C test test_opencl_csr bench_opencl_native
+./test/test_opencl_csr --upload-test
+export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_RECYCLE=1
+export LIS_OPENCL_BENCH_REUSE_REPEATS=6
+for mode in write map stage; do
+    export LIS_OPENCL_CSR_UPLOAD="$mode"
+    ./test/test_opencl_csr || exit $?
+    ./test/bench_opencl_native matrix.mtx known gcrodr ilu 1e-5 >"$mode.csv" 2>"$mode.log" || exit $?
+done
+```
+
+Use a representative nonsingular Matrix Market system in place of matrix.mtx.
+The upload probe runs without a GPU. The full CSR test returns 77 if no
+suitable GPU is found. Check the benchmark logs for resident GCRO-DR
+certification on each run and exclude mapped modes that fell back to write.
+Compare independent residuals and median wall_s after warm-up, repeating
+with a different mode order. To measure a ReBAR effect separately, repeat
+the same tests with verified platform settings and the same GPU and driver.
+Rebuild statically linked clients with matching LIS headers and library.
+
 ### Limit speculative GPU work
 
 `LIS_OPENCL_TRIAL_MAXITER` limits the resident GPU trial, not the native
