@@ -35,7 +35,8 @@ with `omp critical(lis_ilu_arena_chain)` and the allocation registry with
 
 - `ILUTP_EXPERIMENTAL_BUDGET`: positive decimal, hard limit on retained
   L+U+D slots (including the diagonal), not a process memory or arena byte
-  limit. A budget violation returns LIS_OUT_OF_MEMORY. Arena slack and
+  limit. A budget violation returns `LIS_ERR_ILUTP_BUDGET`; real allocation
+  failures still return `LIS_OUT_OF_MEMORY`. Arena slack and
   per-worker scratch (typically about 44 bytes per row per setup thread on LP64)
   are outside this bound.
 - `ILUTP_EXPERIMENTAL_CONSISTENT_DROP=1`: consistent numeric dropping.
@@ -94,7 +95,7 @@ The internal regression constructs a generated 20×20 2D Laplacian with a limite
 factorization and also exercises the public `lis_solve` entry point under an
 explicit solver-thread override. It checks physical residuals, canonical factor fingerprints
 and slot counts for serial/2/4 setup threads, split dropping, eager versus
-lazy GMRES/FGMRES, restart cycles, exact budget rejection (LIS_OUT_OF_MEMORY),
+lazy GMRES/FGMRES, restart cycles, exact budget rejection (LIS_ERR_ILUTP_BUDGET),
 invalid settings, and a small-diagonal pivot case that requires serial
 dynamic pivoting or rejects explicit split dropping. The fallback must
 match explicitly selected serial factorization with the same numeric

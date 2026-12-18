@@ -468,6 +468,18 @@ LIS_INT lis_precon_update_ilut_frozen(
 #include "lis_ilut_nested_dissection.inc"
 #include "lis_ilut_order_select.inc"
 #include "lis_ilutp_refactor.inc"
+
+/* Keep ordering implementation in the library; the in-tree FEA adapter
+ * shares exactly the same implementation as native ordered ILUT. */
+LIS_INT lis_ilut_order_select_internal(LIS_MATRIX A,LIS_INT *perm,uint64_t limit)
+{
+    return lis_ilut_nd_select(A,perm,limit);
+}
+LIS_INT lis_ilut_permute_internal(LIS_MATRIX A,LIS_MATRIX P,const LIS_INT *perm,
+    const LIS_INT *inv,const LIS_SCALAR *weights,const LIS_SCALAR *colweights)
+{
+    return lis_ilut_md_permute(A,P,perm,inv,weights,colweights);
+}
 #else
 LIS_INT lis_ilutp_refresh_attached(LIS_SOLVER s,LIS_PRECON p) { (void)s;(void)p;return LIS_ERR_NOT_IMPLEMENTED; }
 void lis_ilutp_destroy_attached(LIS_PRECON p) { (void)p; }

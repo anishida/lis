@@ -438,7 +438,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
 
     if(exp_budget && (full || map || !solver->ilutp_threshold))
         return LIS_ERR_ILL_ARG;
-    if(exp_budget && exp_budget<(uint64_t)n)return LIS_OUT_OF_MEMORY;
+    if(exp_budget && exp_budget<(uint64_t)n)return LIS_ERR_ILUTP_BUDGET;
 
 #ifdef _OPENMP
     /* Existing ILU triangular kernels partition factors by OpenMP rank. */
@@ -801,7 +801,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
             if(exp_used+(uint64_t)kept+(uint64_t)n>exp_budget) {
                 if(lis_ilutp_exp_trace(solver))fprintf(stderr,"EXPERIMENTAL_BUDGET_REJECT row=%d used=%llu kept=%d budget=%llu\n",
                   (int)i,(unsigned long long)exp_used,(int)kept,(unsigned long long)exp_budget);
-                err=LIS_OUT_OF_MEMORY;goto cleanup;
+                err=LIS_ERR_ILUTP_BUDGET;goto cleanup;
             }
             exp_used+=(uint64_t)kept;
         }
@@ -849,7 +849,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
             if(exp_used+(uint64_t)kept+(uint64_t)n>exp_budget) {
                 if(lis_ilutp_exp_trace(solver))fprintf(stderr,"EXPERIMENTAL_BUDGET_REJECT row=%d used=%llu kept=%d budget=%llu\n",
                   (int)i,(unsigned long long)exp_used,(int)kept,(unsigned long long)exp_budget);
-                err=LIS_OUT_OF_MEMORY;goto cleanup;
+                err=LIS_ERR_ILUTP_BUDGET;goto cleanup;
             }
             exp_used+=(uint64_t)kept;
         }

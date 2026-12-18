@@ -338,13 +338,20 @@ static int public_solve_case(LIS_MATRIX A,LIS_VECTOR b)
     rc=lis_solve(A,b,x,solver);
     lis_solver_get_status(solver,&status);
     if(rc||status||omp_get_max_threads()!=4||physical_residual(A,b,x,&rho))goto done;
+    /* The public solve entry point must propagate the distinct budget
+       status, including retcode, and restore the caller's thread scope. */
+    setenv("ILUTP_EXPERIMENTAL_BUDGET","1",1);
+    rc=lis_solve(A,b,x,solver);
+    lis_solver_get_status(solver,&status);
+    if(rc!=LIS_ERR_ILUTP_BUDGET||status!=LIS_ERR_ILUTP_BUDGET||
+       omp_get_max_threads()!=4)goto done;
     bad=0;
 done:
     omp_set_num_threads(saved);
     if(solver)lis_solver_destroy(solver);
     if(x)lis_vector_destroy(x);
     reset_config();
-    printf("public-solve scoped rc=%d status=%d rho=%.3Lg %s\n",(int)rc,(int)status,rho,bad?"FAIL":"PASS");
+    printf("public-solve certification and budget propagation rc=%d status=%d rho=%.3Lg %s\n",(int)rc,(int)status,rho,bad?"FAIL":"PASS");
     return bad;
 }
 
@@ -445,11 +452,12 @@ int main(int argc,char **argv)
         if(run_case("lazy-restart",A,b,flexible,4,1,3,0,NULL,NULL,LIS_SUCCESS,&tmp)||
            tmp.iterations<=3||tmp.work_count!=(flexible?8:6))goto done;
     }
-    if(run_case("budget-OOM",A,b,0,4,0,20,1,NULL,NULL,LIS_OUT_OF_MEMORY,&tmp)||
+    if(run_case("budget-reject-parallel",A,b,0,4,0,20,1,NULL,NULL,LIS_ERR_ILUTP_BUDGET,&tmp)||
+       run_case("budget-reject-serial",A,b,0,1,0,20,1,NULL,NULL,LIS_ERR_ILUTP_BUDGET,&tmp)||
        run_case("invalid-fast",A,b,0,4,0,20,0,"ILUTP_EXPERIMENTAL_FAST","7junk",LIS_ERR_ILL_ARG,&tmp)||
        run_case("invalid-threads",A,b,0,4,0,20,0,"ILUTP_EXPERIMENTAL_THREADS","9",LIS_ERR_ILL_ARG,&tmp)||
        run_case("invalid-arena",A,b,0,4,0,20,0,"LIS184_ARENA_TARGET","1",LIS_ERR_ILL_ARG,&tmp)||
-       run_case("budget-below-diagonal",A,b,0,4,0,20,0,"ILUTP_EXPERIMENTAL_BUDGET","1",LIS_OUT_OF_MEMORY,&tmp)||
+       run_case("budget-below-diagonal",A,b,0,4,0,20,0,"ILUTP_EXPERIMENTAL_BUDGET","1",LIS_ERR_ILUTP_BUDGET,&tmp)||
        run_case("invalid-direct",A,b,0,4,0,20,0,"LIS184_DIRECT_CSR","2",LIS_ERR_ILL_ARG,&tmp)||
        run_case("invalid-consistent",A,b,0,4,0,20,0,"ILUTP_EXPERIMENTAL_CONSISTENT_DROP","yes",LIS_ERR_ILL_ARG,&tmp)||
        run_case("split-rejected",A,b,0,1,0,20,0,"LIS185_DROP_L","0.01",LIS_ERR_NOT_IMPLEMENTED,&tmp)||

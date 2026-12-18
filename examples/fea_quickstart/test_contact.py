@@ -15,6 +15,9 @@ legacy_names = {'contact-symbolic','contact-symbolic-reuse','contact-symbolic-ad
 bounded = 'contact-bounded-low-memory'
 names = legacy_names | {bounded}
 assert set(subprocess.check_output([str(exe),'--list'], text=True).splitlines()) == names
+codes=dict(line.split('=',1) for line in subprocess.check_output(
+    [str(exe),'--status-codes'],text=True).splitlines())
+assert codes['LIS_ERR_ILUTP_BUDGET'] != codes['LIS_OUT_OF_MEMORY']
 
 def run(*args, expected=0):
     p = subprocess.run([str(exe),*map(str,args)], text=True, capture_output=True, timeout=90)
@@ -126,12 +129,34 @@ with tempfile.TemporaryDirectory() as work:
         r2=run(bounded,'--setup-threads','2',*g)[0]
         r4=run(bounded,'--setup-threads','4',*g)[0]
         assert int(r2['factor_slots'])==int(r4['factor_slots']) and int(r2['iterations'])==int(r4['iterations'])
+        assert math.isclose(float(r2['relative_residual']),float(r4['relative_residual']),
+                            rel_tol=1e-6,abs_tol=1e-14),(r2,r4)
+        # A known weak coupling is dropped in trial 1 but retained in trial 2.
+        # With one Krylov iteration per trial, the first diagonal factors
+        # cannot certify; the second candidate gives exact LU.
+        retry_a=p/'retry.csr';retry_b=p/'retry.rhs'
+        retry_a.write_bytes(struct.pack('<2i3i4i4d',2,4,0,2,4,0,1,0,1,1.,.0008,.0008,1.))
+        retry_b.write_bytes(struct.pack('<2d',1.,2.))
+        retry=run(bounded,'--maxiter','1',retry_a,retry_b)[0]
+        assert retry['attempts']=='2' and retry['rebuilds']=='2' and retry['factor_slots']=='4',retry
+        assert float(retry['drop_l'])==float(retry['drop_u'])==.0006,retry
+        # Only the diagonal fits. Trial 1 is numerical nonconvergence,
+        # trial 2 rejects the slot cap, and trial 3 is reached but also
+        # rejected. No fourth attempt, no fallback, no bogus residual.
+        retry=run(bounded,'--maxiter','1','--fill-limit','2',retry_a,retry_b,expected=2)[0]
+        assert retry['api_status']==codes['LIS_ERR_ILUTP_BUDGET'] and retry['certified']=='0',retry
+        assert retry['attempts']=='3' and retry['rebuilds']=='1' and retry['slot_budget']=='2',retry
+        assert retry['factor_slots']=='0' and float(retry['drop_l'])==float(retry['drop_u'])==.001, retry
+        assert math.isinf(float(retry['relative_residual'])),retry
         # Explicit impossible budget must never fall back to unbounded LU.
         rows=run(bounded,'--fill-limit','1',*a,expected=2)
-        assert len(rows)==1 and rows[0]['api_status']=='3' and rows[0]['certified']=='0'
+        assert len(rows)==1 and rows[0]['api_status']==codes['LIS_ERR_ILUTP_BUDGET'] and rows[0]['certified']=='0'
         assert rows[0]['slot_budget']=='1' and rows[0]['factor_slots']=='0'
         rows=run(bounded,*asym,expected=2)
-        assert len(rows)==1 and rows[0]['api_status']=='5' and rows[0]['certified']=='0'
+        assert len(rows)==1 and rows[0]['api_status']==codes['LIS_ERR_NOT_IMPLEMENTED'] and rows[0]['certified']=='0'
         run(bounded,'--setup-threads','9',*a,expected=2)
-        print('CONTACT bounded profile sequence, 2/4 setup workers, hard cap and input guards PASS')
+        limited=subprocess.run([str(exe),bounded,'--setup-threads','4',*map(str,a)],
+            text=True,capture_output=True,timeout=90,env={**os.environ,'OMP_THREAD_LIMIT':'2'})
+        assert limited.returncode==77 and 'OMP_THREAD_LIMIT' in limited.stderr,limited
+        print('CONTACT bounded profile sequence, numeric and budget retries, 2/4 setup workers, hard cap and input guards PASS')
 

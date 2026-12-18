@@ -241,6 +241,16 @@ extern void lis_precon_operator_row_source_destroy(
 /* ILUT            */
 /*******************/
 
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    /* Private native ordering adapter for in-tree real FEA examples.
+     * Caller supplies assembled sorted local CSR, validated permutation
+     * and inverse, weights, and an empty destination CSR of the same size.
+     * Not part of the stable public API. */
+    extern LIS_INT lis_ilut_order_select_internal(LIS_MATRIX A, LIS_INT *perm, uint64_t limit);
+    extern LIS_INT lis_ilut_permute_internal(LIS_MATRIX A, LIS_MATRIX P,
+        const LIS_INT *perm, const LIS_INT *inv, const LIS_SCALAR *weights,
+        const LIS_SCALAR *colweights);
+#endif
 	extern LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_INT lis_precon_ilut_factor_stats(LIS_PRECON precon, LIS_INT *nnz_l,
 		LIS_INT *nnz_u, LIS_REAL *min_pivot, LIS_REAL *max_pivot);

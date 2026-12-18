@@ -35,15 +35,6 @@
 #if defined(__linux__) && defined(_OPENMP) && (defined(__GNUC__) || defined(__clang__)) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
 #define CONTACT_BOUNDED_ENABLED 1
 #include "lislib.h"
-/* Reuse the native ordering/permutation implementations, not a second algorithm.
- * Their existing compact style has two warnings under the example's stricter flags. */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmisleading-indentation"
-#pragma GCC diagnostic ignored "-Wunused-variable"
-#include "../../src/precon/lis_ilut_min_degree.inc"
-#include "../../src/precon/lis_ilut_nested_dissection.inc"
-#include "../../src/precon/lis_ilut_order_select.inc"
-#pragma GCC diagnostic pop
 #endif
 static const char *names[]={"contact-symbolic","contact-symbolic-reuse","contact-symbolic-adaptive","contact-robust","contact-low-memory","contact-bounded-low-memory"};
 enum { COLD, REUSE, ADAPTIVE, ROBUST, LOW, BOUNDED, PROFILE_COUNT };
@@ -111,10 +102,10 @@ static LIS_INT bounded_env(uint64_t budget,int threads,const char *dl,const char
 static LIS_INT bounded_prepare(LIS_MATRIX a,LIS_VECTOR b,LIS_MATRIX *p,LIS_VECTOR *g,
     LIS_INT *perm,LIS_INT *inv,LIS_SCALAR *d)
 {
-    LIS_INT rc,i,k,old;
+    LIS_INT rc=LIS_SUCCESS,i,k,old;
     uint64_t order_limit=(uint64_t)6*a->nnz;
     if(a->n>262144||!symmetric_pattern(a))return LIS_ERR_NOT_IMPLEMENTED;
-    TRY(lis_ilut_nd_select(a,perm,order_limit));
+    TRY(lis_ilut_order_select_internal(a,perm,order_limit));
     for(i=0;i<a->n;i++)inv[i]=-1;
     for(i=0;i<a->n;i++){
         old=perm[i];
@@ -128,7 +119,7 @@ static LIS_INT bounded_prepare(LIS_MATRIX a,LIS_VECTOR b,LIS_MATRIX *p,LIS_VECTO
     TRY(lis_matrix_create(LIS_COMM_WORLD,p));
     TRY(lis_matrix_set_size(*p,0,a->n));
     TRY(lis_matrix_set_type(*p,LIS_MATRIX_CSR));
-    TRY(lis_ilut_md_permute(a,*p,perm,inv,d,d));
+    TRY(lis_ilut_permute_internal(a,*p,perm,inv,d,d));
     (*p)->is_sorted=LIS_TRUE;
     TRY(lis_vector_duplicate(*p,g));
     for(i=0;i<a->n;i++){
@@ -179,14 +170,16 @@ done:
 static LIS_INT bounded_solve(LIS_MATRIX a,LIS_VECTOR b,LIS_VECTOR x,int limit,int maxiter,
     int threads,LIS_INT *it,LIS_INT *attempts,LIS_INT *rebuilds,double *rel,BOUNDED_REPORT *report)
 {
+    *it=*attempts=*rebuilds=0;
+    *rel=INFINITY;
+    *report=(BOUNDED_REPORT){0,0,"",""};
 #ifndef CONTACT_BOUNDED_ENABLED
     (void)a;(void)b;(void)x;(void)limit;(void)maxiter;(void)threads;
-    (void)it;(void)attempts;(void)rebuilds;(void)rel;(void)report;
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
     /* Fixed finite schedule, independent of file names or contact IDs.
        The first attempt favors lower fill; the others target the available
-       budget. A budget/OOM rejection never enlarges the slot limit. */
+       budget. A budget rejection never enlarges the slot limit. */
     static const char *policies[][2]={{"0.001","0.003"},{"0.0006","0.0006"},
         {"0.001","0.001"},{"0.000697137","0.000697137"}};
     LIS_MATRIX p=NULL;
@@ -197,7 +190,7 @@ static LIS_INT bounded_solve(LIS_MATRIX a,LIS_VECTOR b,LIS_VECTOR x,int limit,in
     int k;
     if(budget>(uint64_t)limit)budget=(uint64_t)limit;
     report->budget=budget;report->slots=0;report->drop_l=report->drop_u="";
-    if(budget<(uint64_t)a->n)return LIS_OUT_OF_MEMORY;
+    if(budget<(uint64_t)a->n)return LIS_ERR_ILUTP_BUDGET;
     if(a->n>262144||!symmetric_pattern(a))return LIS_ERR_NOT_IMPLEMENTED;
     perm=malloc((size_t)a->n*sizeof(*perm));
     inv=malloc((size_t)a->n*sizeof(*inv));
@@ -205,10 +198,8 @@ static LIS_INT bounded_solve(LIS_MATRIX a,LIS_VECTOR b,LIS_VECTOR x,int limit,in
     if(!perm||!inv||!d){rc=LIS_OUT_OF_MEMORY;goto done;}
     TRY(bounded_prepare(a,b,&p,&g,perm,inv,d));
     TRY(lis_vector_duplicate(p,&y));
-    /* Public lis_solve scopes threads itself; the internal preconditioner
-       API used here requires an explicit one-thread caller scope. */
-    omp_set_num_threads(1);
-    omp_set_dynamic(0);
+    /* main establishes the one-thread caller scope before any solver
+       calls. This policy is a standalone CLI, not a library entry point. */
     for(k=0;k<4;k++){
         int stage_max=k==0&&maxiter>80?80:maxiter;
         report->drop_l=policies[k][0];report->drop_u=policies[k][1];
@@ -226,10 +217,10 @@ static LIS_INT bounded_solve(LIS_MATRIX a,LIS_VECTOR b,LIS_VECTOR x,int limit,in
             if(rc==LIS_SUCCESS&&isfinite(*rel)&&*rel<=TOL)break;
             if(rc==LIS_SUCCESS)rc=LIS_MAXITER;
         }
-        /* Only retry numerical rejection or a single lower-drop OOM with
-           tighter uniform dropping. Never retry invalid/unsupported input,
-           an initial allocation failure or an already tighter-budget OOM. */
-        if(rc==LIS_OUT_OF_MEMORY){if(k==1)continue;break;}
+        /* Only retry numerical rejection or the second candidate's
+           explicit slot-limit rejection with tighter uniform dropping.
+           Actual allocation failures are terminal on every attempt. */
+        if(rc==LIS_ERR_ILUTP_BUDGET){if(k==1)continue;break;}
         if(rc!=LIS_MAXITER&&rc!=LIS_BREAKDOWN)break;
     }
 done:
@@ -322,6 +313,11 @@ done:
 }
 int main(int argc,char **argv){int mode,i=2,limit=60000000,maxiter=100,threads=4,ac=1,rc;uint32_t one=1;char *av[]={argv[0],NULL},**args=av;
     if(sizeof(LIS_INT)!=4||sizeof(LIS_SCALAR)!=8||*(unsigned char*)&one!=1)return 77;
+    if(argc==2&&!strcmp(argv[1],"--status-codes")){
+        printf("LIS_SUCCESS=%d\nLIS_OUT_OF_MEMORY=%d\nLIS_MAXITER=%d\nLIS_ERR_NOT_IMPLEMENTED=%d\nLIS_ERR_ILUTP_BUDGET=%d\n",
+            LIS_SUCCESS,LIS_OUT_OF_MEMORY,LIS_MAXITER,LIS_ERR_NOT_IMPLEMENTED,LIS_ERR_ILUTP_BUDGET);
+        return 0;
+    }
     if(argc==2&&!strcmp(argv[1],"--list")){for(mode=0;mode<PROFILE_COUNT;mode++)puts(names[mode]);return 0;}
     if(argc<4)goto usage;
     for(mode=0;mode<PROFILE_COUNT;mode++)if(!strcmp(argv[1],names[mode]))break;
@@ -342,7 +338,11 @@ int main(int argc,char **argv){int mode,i=2,limit=60000000,maxiter=100,threads=4
     if(argc-i<2||(argc-i)%2)goto usage;
 #ifdef CONTACT_BOUNDED_ENABLED
     if(mode==BOUNDED){
-        if(omp_get_thread_limit()<threads)return 77;
+        if(omp_get_thread_limit()<threads){
+            fprintf(stderr,"contact-bounded-low-memory requires %d setup workers; OMP_THREAD_LIMIT permits %d\n",threads,omp_get_thread_limit());
+            return 77;
+        }
+        /* CLI owns the process and runs one selected profile. */
         omp_set_num_threads(1);omp_set_dynamic(0);
     }
 #endif

@@ -117,14 +117,21 @@ experimental thresholds were selected from earlier contact research and
 are not a universal optimal policy. The first attempt has at most
 min(80, requested maxiter) iterations; later attempts have the requested
 maxiter (default 300) **per attempt**, not a total-work limit. Numerical
-rejection may trigger the next candidate. An OOM from the second candidate
-can trigger the tighter third candidate (the native code does not
-distinguish a budget rejection from allocation failure); other OOMs and
+rejection may trigger the next candidate. An explicit retained-slot rejection (`LIS_ERR_ILUTP_BUDGET`) from the
+second candidate can trigger the tighter third candidate; all other budget
+rejections, actual allocation failures (`LIS_OUT_OF_MEMORY`) and
 invalid/unsupported inputs stop. The budget is never raised, all trial
 factors are destroyed before another trial, and there is no silent
 complete-fill fallback. Only native success **and** an independently
 computed original-system relative residual <= 1e-8 (absolute for zero
 RHS) certify a snapshot. Failure stops the sequence.
+
+The CLI owns the process: it sets one caller OpenMP thread and disables
+dynamic teams for this profile, with separate setup workers. If the
+OpenMP thread limit is too low, it exits 77 with a diagnostic. The
+in-tree adapter calls private native ordering helper declarations in
+`lis_precon.h` rather than compiling the library implementation again;
+this is not solely a public-API example.
 
 The bounded profile appends `factor_slots`, `slot_budget`, `drop_l` and
 `drop_u` to its CSV. The legacy schema is unchanged. For stage 3,
@@ -133,13 +140,16 @@ The bounded profile appends `factor_slots`, `slot_budget`, `drop_l` and
 factor builds; there is no sequence factor reuse. The reported slots and
 thresholds refer to the final attempt, not a sum; `solve_s` includes
 ordering, scaling, failed attempts and original-system certification.
+An unavailable residual is emitted as `inf` on an uncertified row.
+Use `fea_contact --status-codes` to obtain the named native status codes.
 
 Local qualification against the same 15 private Contact snapshots
 certified 15/15 with all retained factor counts within the 3*nnz cap.
 This is a regression on previously studied systems, not out-of-sample
 statistical evidence. The generated public regressions also exercise
-2/4 setup threads, impossible-budget rejection, unsupported sparsity and
-snapshot sequence changes. Full upstream CI remains required.
+2/4 setup threads and residual parity, numerical retry and explicit budget
+retry on a two-equation weak-coupling example, impossible-budget rejection,
+unsupported sparsity and snapshot sequence changes. Full upstream CI remains required.
 
 On the private CalculiX contact dataset (60,265 equations, 15 snapshots,
 12 unique matrices), the earlier single-snapshot complete-fill symbolic

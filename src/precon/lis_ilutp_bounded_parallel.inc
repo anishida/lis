@@ -86,7 +86,7 @@ static LIS_INT lis181_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_ILU U,LIS_VEC
     }
     kept=m<=cap?m:lis_ilutp_keep_largest(entries,m,cap);
     q->drops+=(uint64_t)(m-kept);
-    if(!lis181_reserve(used,limit,kept))return LIS_OUT_OF_MEMORY;
+    if(!lis181_reserve(used,limit,kept))return LIS_ERR_ILUTP_BUDGET;
     if(kept){
         int newchunk=!q->lc.values || (size_t)kept>q->lc.capacity-q->lc.used;
         LIS_INT err=lis_matrix_ilu_arena_row(L,&q->lc,i,kept);if(err)return err;
@@ -100,7 +100,7 @@ static LIS_INT lis181_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_ILU U,LIS_VEC
     kept=m<=cap?m:lis_ilutp_keep_largest(entries,m,cap);
     if(m>cap&&kept>1)qsort(entries,(size_t)kept,sizeof(entries[0]),lis181_col_order);
     q->drops+=(uint64_t)(m-kept);
-    if(!lis181_reserve(used,limit,kept))return LIS_OUT_OF_MEMORY;
+    if(!lis181_reserve(used,limit,kept))return LIS_ERR_ILUTP_BUDGET;
     if(kept){
         int newchunk=!q->uc.values || (size_t)kept>q->uc.capacity-q->uc.used;
         LIS_INT err=lis_matrix_ilu_arena_row(U,&q->uc,i,kept);if(err)return err;
@@ -137,12 +137,19 @@ static int lis185_read_drop(const char *name,double fallback,double *out){
     *out=x;return 1;
 }
 /* All failure publishers hold the same mutex used by the condition
-   predicate, including workspace allocation failures. Preserve first error. */
+   predicate, including workspace allocation failures. Do not mask an OOM
+   with a retriable slot-limit rejection. */
 static void lis181_queue_fail(int *fail,int rc,pthread_mutex_t *lock,pthread_cond_t *ready)
 {
-    int zero=0;
+    int prior;
     pthread_mutex_lock(lock);
-    __atomic_compare_exchange_n(fail,&zero,rc,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+    prior=__atomic_load_n(fail,__ATOMIC_RELAXED);
+    /* In-flight workers may fail after a budget rejection. A real
+       allocation failure (or any other non-budget error) must not be
+       hidden by that retriable status. Preserve OOM over other errors. */
+    if(!prior||rc==LIS_OUT_OF_MEMORY||
+       (prior==LIS_ERR_ILUTP_BUDGET&&rc!=LIS_ERR_ILUTP_BUDGET))
+        __atomic_store_n(fail,rc,__ATOMIC_RELAXED);
     pthread_cond_broadcast(ready);
     pthread_mutex_unlock(lock);
 }
