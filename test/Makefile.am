@@ -3,7 +3,7 @@ AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_FFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_LDFLAGS = $(AMDEFS)
 
-EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
+EXTRA_DIST = test_ilutp_low_memory_experimental.c ../doc/ilutp-low-memory-experimental.md gen_ilutp_fullfill_case.py gen_stokes_saddle.py benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
              testmatrixgeneration.c testsplitviewreal64.c testsequence.c \
              test_opencl_block_pencil.c test_opencl_isai_ls.c test_opencl_native_precon.c \
              test_opencl_partition.c test_opencl_recycle_precon.c test_opencl_recycle_composite.c test_opencl_adaptive.c
@@ -578,6 +578,18 @@ check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
 test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
+
+CLEANFILES += test_ilutp_low_memory_experimental$(EXEEXT) test_ilutp_low_memory_experimental.$(OBJEXT)
+# Bounded ILUTP and lazy Krylov regression; 77 means unsupported build.
+check-local: check-ilutp-low-memory
+.PHONY: check-ilutp-low-memory test_ilutp_low_memory_experimental$(EXEEXT)
+check-ilutp-low-memory: test_ilutp_low_memory_experimental$(EXEEXT)
+	@set -e; t=test_ilutp_low_memory_experimental$(EXEEXT); \
+	  rc=0; OMP_NUM_THREADS=1 ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac
+test_ilutp_low_memory_experimental$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/test_ilutp_low_memory_experimental.c -o test_ilutp_low_memory_experimental.$(OBJEXT)
+	$(LINK) test_ilutp_low_memory_experimental.$(OBJEXT) $(LDADD) $(LIBS)
 
 CLEANFILES += testompblocks$(EXEEXT) testompblocks.$(OBJEXT)
 # Focused OpenMP reproducibility regression (issue #330).

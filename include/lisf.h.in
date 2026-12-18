@@ -77,6 +77,9 @@
 #define LIS_TRUE 1
 #define LIS_FALSE 0
 
+/* Experimental retained-slot limit (C lis.h status 7, not OOM). */
+#define LIS_ERR_ILUTP_BUDGET 7
+
 #define LIS_PRECON_TYPE_NONE 0
 #define LIS_PRECON_TYPE_JACOBI 1
 #define LIS_PRECON_TYPE_ILU 2

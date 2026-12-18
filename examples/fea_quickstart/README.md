@@ -611,9 +611,10 @@ separately from the existing 26 + 7 quickstart catalogue.
 
 ### Contact snapshot qualification
 
-The optional `fea_contact` driver adds five explicit A/b profiles, described
-in [CONTACT.md](CONTACT.md). They bring P1 to 17 procedures; after P2 and arc-length are included,
-the complete catalogue has 59 named profiles/procedures. Symbolic LU is opt-in and limited by a caller-set fill cap;
+The optional `fea_contact` driver adds six explicit A/b profiles, described
+in [CONTACT.md](CONTACT.md). The experimental `contact-bounded-low-memory` profile uses bounded native
+ILUTP and lazy GMRES (opt-in CPU OpenMP). The earlier catalogue of 59
+profiles/procedures gains this additional experimental profile. Symbolic LU is opt-in and limited by a caller-set fill cap;
 limited-fill failures do not imply failure of complete-fill symbolic LU.
 
 

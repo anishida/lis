@@ -2255,6 +2255,8 @@ extern void lis_gesolve_matrix_session_destroy(
 #define LIS_MAXITER 4
 #define LIS_ERR_NOT_IMPLEMENTED	5
 #define LIS_ERR_FILE_IO	6
+/* Experimental incomplete ILUTP retained-slot limit (not allocation failure). */
+#define LIS_ERR_ILUTP_BUDGET 7
 
 
 #if 1

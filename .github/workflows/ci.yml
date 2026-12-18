@@ -528,7 +528,7 @@ jobs:
             openmp_package: ''
             options: ''
           - mode: openmp
-            openmp_package: mingw-w64-ucrt-x86_64-libgomp
+            openmp_package: mingw-w64-ucrt-x86_64-libgomp mingw-w64-ucrt-x86_64-python
             options: '--enable-omp'
     defaults:
       run:
@@ -570,6 +570,25 @@ jobs:
 
       - name: Build
         run: make -j2
+
+      - name: Verify bounded ILUTP and lazy Krylov on native Windows
+        if: matrix.mode == 'openmp'
+        run: |
+          set -euo pipefail
+          make -C test test_ilutp_low_memory_experimental.exe
+          OMP_DYNAMIC=FALSE OMP_NUM_THREADS=1 OMP_THREAD_LIMIT=8 \
+            ./test/test_ilutp_low_memory_experimental.exe 2>&1 | tee bounded-ilutp-msys2.log
+          grep -q '^LIS182_COND_TREE threads=8 ' bounded-ilutp-msys2.log
+          grep -q '^bounded queue stress workers=8 repeats=6 PASS$' bounded-ilutp-msys2.log
+          grep -q '^public-solve certification and budget propagation .* PASS$' bounded-ilutp-msys2.log
+          # Actual native application profile, not just a compile/link test.
+          ./libtool --tag=CC --mode=link gcc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 \
+            examples/fea_quickstart/fea_contact.c src/liblis.la -lm \
+            -o examples/fea_quickstart/fea_contact.exe
+          FEA_CONTACT_EXE="$(cygpath -w "$PWD/examples/fea_quickstart/fea_contact.exe")" \
+            FEA_CONTACT_REQUIRE_BOUNDED=1 OMP_THREAD_LIMIT=8 \
+            python3 examples/fea_quickstart/test_contact.py | tee bounded-fea-msys2.log
+          grep -q '^CONTACT bounded profile sequence.*PASS$' bounded-fea-msys2.log
 
       - name: Run Automake test suite
         run: make -j2 check
@@ -623,6 +642,8 @@ jobs:
             config.log
             test/test-suite.log
             test/*.log
+            bounded-ilutp-msys2.log
+            bounded-fea-msys2.log
           if-no-files-found: ignore
 
 
