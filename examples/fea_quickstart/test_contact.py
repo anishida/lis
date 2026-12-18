@@ -11,7 +11,9 @@ import tempfile
 
 root = pathlib.Path(__file__).resolve().parent
 exe = pathlib.Path(os.environ.get('FEA_CONTACT_EXE', str(root/'fea_contact'))).resolve()
-names = {'contact-symbolic','contact-symbolic-reuse','contact-symbolic-adaptive','contact-robust','contact-low-memory'}
+legacy_names = {'contact-symbolic','contact-symbolic-reuse','contact-symbolic-adaptive','contact-robust','contact-low-memory'}
+bounded = 'contact-bounded-low-memory'
+names = legacy_names | {bounded}
 assert set(subprocess.check_output([str(exe),'--list'], text=True).splitlines()) == names
 
 def run(*args, expected=0):
@@ -43,7 +45,7 @@ with tempfile.TemporaryDirectory() as work:
     a=write(p/'a',n,edges);b=write(p/'b',n,edges,rhs_scale=2.)
     c=write(p/'c',n,edges,diag=4.01);d=write(p/'d',n,edges+[(0,n-1,-.1),(n-1,0,-.2)])
     z=write(p/'zero',n,edges,zero=True)
-    for name in sorted(names):
+    for name in sorted(legacy_names):
         rows=run(name,*a,*b,*c,*d,*z)
         assert [r['change'] for r in rows]==['initial','rhs','values','structure','structure'],rows
         if name in ('contact-symbolic-reuse','contact-symbolic-adaptive'):
@@ -102,3 +104,34 @@ with tempfile.TemporaryDirectory() as work:
     run('contact-symbolic',truncated,a[1],expected=2)
     run('contact-symbolic','--fill-limit','0',*a,expected=2)
     print('CONTACT pattern gate, numerical pivot fallback, zero RHS and input guards PASS')
+    # The new mode is experimental only in the GNU/Linux real64 OpenMP build.
+    # Older profiles remain available in non-OpenMP builds.
+    probe=subprocess.run([str(exe),bounded,*map(str,a)],text=True,capture_output=True,timeout=90)
+    if probe.returncode==77:
+        print('CONTACT bounded profile SKIP (unsupported build)')
+    else:
+        assert probe.returncode==0,(probe.returncode,probe.stdout,probe.stderr)
+        rows=run(bounded,*a,*b,*c,*d,*z)
+        assert [r['change'] for r in rows]==['initial','rhs','values','structure','structure'],rows
+        assert all(r['stage']=='3' and 0<int(r['factor_slots'])<=int(r['slot_budget'])==3*int(r['nnz'])
+                   and int(r['attempts'])>=1 and r['drop_l'] and r['drop_u'] for r in rows),rows
+        # A two-dimensional graph has nontrivial fill and exercises restart
+        # rather than relying exclusively on a tridiagonal chain.
+        side=12
+        grid=[]
+        for i in range(side*side):
+            for j in (i+1 if i%side+1<side else -1,i+side if i+side<side*side else -1):
+                if j>=0:grid.extend([(i,j,-1.),(j,i,-1.)])
+        g=write(p/'grid',side*side,grid,diag=4.05)
+        r2=run(bounded,'--setup-threads','2',*g)[0]
+        r4=run(bounded,'--setup-threads','4',*g)[0]
+        assert int(r2['factor_slots'])==int(r4['factor_slots']) and int(r2['iterations'])==int(r4['iterations'])
+        # Explicit impossible budget must never fall back to unbounded LU.
+        rows=run(bounded,'--fill-limit','1',*a,expected=2)
+        assert len(rows)==1 and rows[0]['api_status']=='3' and rows[0]['certified']=='0'
+        assert rows[0]['slot_budget']=='1' and rows[0]['factor_slots']=='0'
+        rows=run(bounded,*asym,expected=2)
+        assert len(rows)==1 and rows[0]['api_status']=='5' and rows[0]['certified']=='0'
+        run(bounded,'--setup-threads','9',*a,expected=2)
+        print('CONTACT bounded profile sequence, 2/4 setup workers, hard cap and input guards PASS')
+

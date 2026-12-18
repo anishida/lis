@@ -72,6 +72,15 @@ Use ordinary GMRES only with a fixed linear preconditioner; use FGMRES when
 the preconditioner is variable or nonlinear. There is no universal
 guarantee that a given fill budget or restart converges.
 
+## FEA application profile
+
+The existing `examples/fea_quickstart/fea_contact` CLI includes
+`contact-bounded-low-memory`, an opt-in application-side profile with
+automated ordering, diagonal scaling, a retained-factor budget and
+independent physical residual certification. See
+[Contact snapshot profiles](../examples/fea_quickstart/CONTACT.md).
+It does not change library defaults or create a per-solver option API.
+
 ## Native regression
 
 `make check` runs the focused `check-ilutp-low-memory` target, with exit
