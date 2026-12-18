@@ -63,6 +63,57 @@
 LIS_INT lis_input_option(LIS_MATRIX_INPUT_OPTION *option, char *path);
 
 #undef __FUNC__
+#define __FUNC__ "lis_input_read_header"
+/* Read one header line into buf[BUFSIZE] and check that its first
+ * ntokens whitespace-delimited tokens are present and at most maxlen
+ * bytes long.  A scanf field width alone is not enough for this: it
+ * leaves the rest of an overlong token in the input, so the next
+ * conversion reads the continuation as if it were a separate field,
+ * and a final field is silently truncated.  Checking the tokens first
+ * lets the caller reject such a header instead, before any conversion
+ * runs on it.  Reading byte by byte, rather than with fgets, is what
+ * lets this reject a line longer than the buffer and a line with an
+ * embedded NUL; fgets hides both, and the unread remainder would
+ * reach the next record reader.  A line that exactly fills the buffer
+ * is fine when a newline or the end of the file follows it. */
+LIS_INT lis_input_read_header(FILE *file, char *buf, LIS_INT ntokens, LIS_INT maxlen)
+{
+	LIS_INT i,len,n;
+	char *p;
+	int c;
+
+	memset(buf,0,BUFSIZE);
+	n = 0;
+	while( (c=fgetc(file))!=EOF )
+	{
+		if( c=='\0' ) return LIS_FAILS;
+		if( n==BUFSIZE-1 )
+		{
+			if( c=='\n' ) break;
+			if( c=='\r' && (c=fgetc(file))=='\n' ) break;
+			return LIS_FAILS;
+		}
+		buf[n++] = (char)c;
+		if( c=='\n' ) break;
+	}
+	if( n==0 || ferror(file) ) return LIS_FAILS;
+	buf[n] = '\0';
+
+	p = buf;
+	for(i=0;i<ntokens;i++)
+	{
+		while( *p!='\0' && isspace((unsigned char)*p) ) p++;
+		if( *p=='\0' ) return LIS_FAILS;
+		len = 0;
+		while( p[len]!='\0' && !isspace((unsigned char)p[len]) ) len++;
+		if( len>maxlen ) return LIS_FAILS;
+		p += len;
+	}
+	return LIS_SUCCESS;
+}
+
+
+#undef __FUNC__
 #define __FUNC__ "lis_input"
 LIS_INT lis_input(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, char *filename)
 {
@@ -101,7 +152,8 @@ LIS_INT lis_input(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, char *filename)
 		fclose(file);
 		return LIS_ERR_FILE_IO;
 	}
-	sscanf(buf, "%s", banner);
+	banner[0] = '\0';
+	sscanf(buf, "%127s", banner);
 	if( strncmp(banner, MM_BANNER, strlen(MM_BANNER)) == 0)
 	{
 		fileformat = LIS_FMT_MM;
@@ -213,7 +265,8 @@ LIS_INT lis_input_vector(LIS_VECTOR v, char *filename)
 		fclose(file);
 		return LIS_ERR_FILE_IO;
 	}
-	sscanf(buf, "%s", banner);
+	banner[0] = '\0';
+	sscanf(buf, "%127s", banner);
 	if( strncmp(banner, MM_BANNER, strlen(MM_BANNER)) == 0)
 	{
 		fileformat = LIS_FMT_MM;
@@ -265,17 +318,17 @@ LIS_INT lis_input_vector_mm(LIS_VECTOR v, FILE *file)
 
 
 	/* check banner */
-	if( fgets(buf, BUFSIZE, file) == NULL )
+	if( lis_input_read_header(file,buf,5,63)!=LIS_SUCCESS ||
+	    sscanf(buf, "%63s %63s %63s %63s %63s", banner, mtx, fmt, dtype, dstruct)!=5 )
 	{
 		LIS_SETERR_FIO;
 		return LIS_ERR_FILE_IO;
 	}
-	sscanf(buf, "%s %s %s %s %s", banner, mtx, fmt, dtype, dstruct);
 
-	for(p=mtx;*p!='\0';p++)     *p = (char)tolower(*p);
-	for(p=fmt;*p!='\0';p++)     *p = (char)tolower(*p);
-	for(p=dtype;*p!='\0';p++)   *p = (char)tolower(*p);
-	for(p=dstruct;*p!='\0';p++) *p = (char)tolower(*p);
+	for(p=mtx;*p!='\0';p++)     *p = (char)tolower((unsigned char)*p);
+	for(p=fmt;*p!='\0';p++)     *p = (char)tolower((unsigned char)*p);
+	for(p=dtype;*p!='\0';p++)   *p = (char)tolower((unsigned char)*p);
+	for(p=dstruct;*p!='\0';p++) *p = (char)tolower((unsigned char)*p);
 
 	if( strncmp(banner, MM_BANNER, strlen(MM_BANNER))!=0 || strncmp(mtx, MM_VEC, strlen(MM_VEC))!=0 )
 	{
@@ -454,13 +507,14 @@ LIS_INT lis_input_vector_lis(LIS_VECTOR v, char *filename, FILE *file)
 	char buf[BUFSIZE],banner[128],mode[128],mattype[128];
 	LIS_INT in_mode;
 
-	if( fgets(buf, BUFSIZE, file) == NULL )
+	if( lis_input_read_header(file,buf,0,0)!=LIS_SUCCESS )
 	{
 		LIS_SETERR_FIO;
 		return LIS_ERR_FILE_IO;
 	}
 	buf[10] = '\0';
-	sscanf(buf, "%s %s %s", banner, mode, mattype);
+	banner[0] = mode[0] = mattype[0] = '\0';
+	sscanf(buf, "%127s %127s %127s", banner, mode, mattype);
 	if( strncmp(banner, LISBanner, strlen(LISBanner)) != 0)
 	{
 		LIS_SETERR(LIS_ERR_FILE_IO,"not lis file format\n");

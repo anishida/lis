@@ -290,6 +290,7 @@ LIS_INT lis_matrix_set_size(LIS_MATRIX Amat, LIS_INT local_n, LIS_INT global_n)
 	}
 
 	Amat->status      = LIS_MATRIX_NULL;
+	if( Amat->ranges ) lis_free(Amat->ranges);
 	Amat->ranges      = ranges;
 	Amat->n           = local_n;
 	Amat->gn          = global_n;

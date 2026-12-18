@@ -329,17 +329,17 @@ LIS_INT lis_input_mm_banner(FILE *file, LIS_INT *mmfmt, LIS_INT *mmtype, LIS_INT
 	LIS_DEBUG_FUNC_IN;
 
 	/* check banner */
-	if( fgets(buf, BUFSIZE, file) == NULL )
+	if( lis_input_read_header(file,buf,5,63)!=LIS_SUCCESS ||
+	    sscanf(buf, "%63s %63s %63s %63s %63s", banner, mtx, fmt, dtype, dstruct)!=5 )
 	{
 		LIS_SETERR_FIO;
 		return LIS_ERR_FILE_IO;
 	}
-	sscanf(buf, "%s %s %s %s %s", banner, mtx, fmt, dtype, dstruct);
 
-	for(p=mtx;*p!='\0';p++)     *p = (char)tolower(*p);
-	for(p=fmt;*p!='\0';p++)     *p = (char)tolower(*p);
-	for(p=dtype;*p!='\0';p++)   *p = (char)tolower(*p);
-	for(p=dstruct;*p!='\0';p++) *p = (char)tolower(*p);
+	for(p=mtx;*p!='\0';p++)     *p = (char)tolower((unsigned char)*p);
+	for(p=fmt;*p!='\0';p++)     *p = (char)tolower((unsigned char)*p);
+	for(p=dtype;*p!='\0';p++)   *p = (char)tolower((unsigned char)*p);
+	for(p=dstruct;*p!='\0';p++) *p = (char)tolower((unsigned char)*p);
 
 	if( strncmp(banner, MM_BANNER, strlen(MM_BANNER))!=0 || strncmp(mtx, MM_MTX, strlen(MM_MTX))!=0 )
 	{
