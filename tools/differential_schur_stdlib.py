@@ -246,15 +246,28 @@ def run_cases(lib, count=500):
     print(f'STDLIB DIFFERENTIAL: {verified}/{count} cases PASS, zero-block={zero_block}, cross-block rejected={rejected_cross}, REUSE_ALL mismatch rejected={rejected_reuse}; independent dense reference, zero external numerical dependencies')
 
 
+def run_worker(lib):
+    dll=C.CDLL(str(lib))
+    setup(dll)
+    run_cases(dll,500)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='ca_mfamg_diff_') as t:
-        lib=Path(t)/'libcondense.so'
+        lib=Path(t)/('libcondense.dll' if os.name=='nt' else 'libcondense.so')
         subprocess.run([os.environ.get('CC','cc'),'-std=c99','-O2','-Wall','-Wextra','-Werror',
                         '-shared','-fPIC','-I'+str(ROOT/'include'),
                         str(ROOT/'src/matrix/lis_condense_core.c'),'-o',str(lib),'-lm'],check=True)
-        dll=C.CDLL(str(lib))
-        setup(dll)
-        run_cases(dll,500)
+        # Native Windows cannot unlink a loaded DLL. Keep the parent free of
+        # library handles and wait for the worker (also on failure) before
+        # TemporaryDirectory cleans up. check=True preserves test failures.
+        subprocess.run([sys.executable,str(Path(__file__).resolve()),
+                        '--worker',str(lib)],check=True)
 
 if __name__=='__main__':
-    main()
+    if len(sys.argv)==3 and sys.argv[1]=='--worker':
+        run_worker(Path(sys.argv[2]))
+    elif len(sys.argv)==1:
+        main()
+    else:
+        raise SystemExit('usage: differential_schur_stdlib.py [--worker LIBRARY]')
