@@ -1997,7 +1997,9 @@ LDADD = -L$(top_builddir)/src -llis@LIBSUFFIX@
 AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_FFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_LDFLAGS = $(AMDEFS)
-EXTRA_DIST = test_ilutp_low_memory_experimental.c ../doc/ilutp-low-memory-experimental.md gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
+EXTRA_DIST = test_ilutp_low_memory_experimental.c \
+	../doc/ilutp-low-memory-experimental.md \
+	gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx \
 	testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
 	testmatrixgeneration.c testsplitviewreal64.c testsequence.c \
@@ -2178,7 +2180,8 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) $(DEFAULT
 CLEANFILES = *.il test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
 	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
 	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT) \
-	test_ilutp_low_memory_experimental$(EXEEXT) test_ilutp_low_memory_experimental.$(OBJEXT) \
+	test_ilutp_low_memory_experimental$(EXEEXT) \
+	test_ilutp_low_memory_experimental.$(OBJEXT) \
 	testompblocks$(EXEEXT) testompblocks.$(OBJEXT)
 TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \
                     enable_f90=$(enable_f90) \
@@ -5662,7 +5665,6 @@ check-ilutp-low-memory: test_ilutp_low_memory_experimental$(EXEEXT)
 test_ilutp_low_memory_experimental$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/test_ilutp_low_memory_experimental.c -o test_ilutp_low_memory_experimental.$(OBJEXT)
 	$(LINK) test_ilutp_low_memory_experimental.$(OBJEXT) $(LDADD) $(LIBS)
-
 # Focused OpenMP reproducibility regression (issue #330).
 check-local: check-omp-fixed-blocks
 .PHONY: check-omp-fixed-blocks testompblocks$(EXEEXT)
