@@ -335,8 +335,10 @@ static int run_case_ex(const char *label,LIS_MATRIX A,LIS_VECTOR b,int flexible,
     if(lis_solver_work_destroy(solver)||solver->work||solver->worklen)goto done;
     bad=0;
 done:
-    printf("%s rc=%d status=%d rho=%.3Lg slots=%llu hash=%016llx iter=%d fill=%d swaps=%d work=%d\n",
-        label,(int)rc,(int)status,rho,
+    /* Keep extended precision in certification, but print a double to
+       avoid native MinGW CRT long-double varargs formatting differences. */
+    printf("%s rc=%d status=%d rho=%.3g slots=%llu hash=%016llx iter=%d fill=%d swaps=%d work=%d\n",
+        label,(int)rc,(int)status,(double)rho,
         (unsigned long long)out->slots,(unsigned long long)out->hash,
         (int)out->iterations,(int)out->fill,(int)out->swaps,(int)out->work_count);
     if(bad)fprintf(stderr,"FAIL: %s expected setup rc=%d\n",label,(int)expected);
@@ -396,7 +398,7 @@ done:
     if(solver)lis_solver_destroy(solver);
     if(x)lis_vector_destroy(x);
     reset_config();
-    printf("public-solve certification and budget propagation rc=%d status=%d rho=%.3Lg %s\n",(int)rc,(int)status,rho,bad?"FAIL":"PASS");
+    printf("public-solve certification and budget propagation rc=%d status=%d rho=%.3g %s\n",(int)rc,(int)status,(double)rho,bad?"FAIL":"PASS");
     return bad;
 }
 
