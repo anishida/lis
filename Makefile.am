@@ -834,3 +834,5 @@ EXTRA_DIST += doc/opencl-fp32.md doc/opencl-upstream-review.md tools/qualify_ope
 EXTRA_DIST += tools/install_opencl_autotools.sh tools/regenerate_opencl_autotools.sh
 
 EXTRA_DIST += doc/opencl-recycling-stage6.md tools/qualify_opencl_recycling.py
+
+EXTRA_DIST += doc/opencl-lazy-gmres.md test/test_opencl_lazy.c
