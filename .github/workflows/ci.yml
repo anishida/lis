@@ -581,6 +581,7 @@ jobs:
           grep -q '^LIS182_COND_TREE threads=8 ' bounded-ilutp-msys2.log
           grep -q '^bounded queue stress workers=8 repeats=6 PASS$' bounded-ilutp-msys2.log
           grep -q '^public-solve certification and budget propagation .* PASS$' bounded-ilutp-msys2.log
+          grep -q '^per-solver memory options: isolation, validation, profile reset, sequence rebuild PASS$' bounded-ilutp-msys2.log
           # Actual native application profile, not just a compile/link test.
           ./libtool --tag=CC --mode=link gcc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 \
             examples/fea_quickstart/fea_contact.c src/liblis.la -lm \

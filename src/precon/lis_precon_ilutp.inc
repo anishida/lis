@@ -365,6 +365,30 @@ static LIS_INT lis_ilutp_view_find(const LIS_INT *map,LIS_INT n,LIS_INT col,int 
     return lo<n && map[lo]==col ? lo : -1;
 }
 
+/* The explicit ILUTP option group is authoritative, even at budget=0.
+ * The legacy environment is read only when that group was never set. */
+static int lis_ilutp_exp_requested(LIS_SOLVER solver)
+{
+    if(solver->ilutp_memory.configured)return solver->ilutp_memory.budget!=0;
+    return getenv("ILUTP_EXPERIMENTAL_BUDGET") || getenv("LIS185_DROP_L") ||
+           getenv("LIS185_DROP_U") || getenv("LIS185_STORE_L");
+}
+static int lis_ilutp_exp_direct(LIS_SOLVER solver)
+{
+    if(solver->ilutp_memory.configured)
+        return solver->ilutp_memory.budget && solver->ilutp_memory.direct_csr;
+    const char *v=getenv("LIS184_DIRECT_CSR");
+    return v && !strcmp(v,"1") && getenv("ILUTP_EXPERIMENTAL_BUDGET");
+}
+static int lis_ilutp_exp_split(LIS_SOLVER solver)
+{
+    if(solver->ilutp_memory.configured)
+        return solver->ilutp_memory.budget &&
+               (solver->ilutp_memory.drop_l>=0 || solver->ilutp_memory.drop_u>=0 ||
+                solver->ilutp_memory.store_l>=0);
+    return getenv("LIS185_DROP_L") || getenv("LIS185_DROP_U") || getenv("LIS185_STORE_L");
+}
+
 /* Experimental controls are parsed before launching workers. */
 static int lis_ilutp_exp_uint(const char *name,unsigned long fallback,
     unsigned long min,unsigned long max,unsigned long *out)
@@ -381,7 +405,7 @@ static int lis_ilutp_exp_uint(const char *name,unsigned long fallback,
 }
 static int lis_ilutp_exp_trace(LIS_SOLVER solver)
 {
-    const char *v=getenv("LIS_EXPERIMENTAL_TRACE");
+    const char *v=solver->ilutp_memory.configured ? NULL : getenv("LIS_EXPERIMENTAL_TRACE");
     return (solver->options[LIS_OPTIONS_OUTPUT]&LIS_PRINT_OUT) ||
         (v && !strcmp(v,"1"));
 }
@@ -414,7 +438,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         solver->precon_half_mode==LIS_PRECON_HALF_OFF && !solver->ilutp_reuse;
     LIS_ILU_ARENA_CURSOR lower_arena={0},upper_arena={0};
     uint64_t fill_used=0,fill_limit=0;
-    const char *exp_env=getenv("ILUTP_EXPERIMENTAL_BUDGET");
+    const char *exp_env=solver->ilutp_memory.configured ? NULL : getenv("ILUTP_EXPERIMENTAL_BUDGET");
     uint64_t exp_budget=0,exp_used=0,exp_drops=0;
     if(exp_env){
         char *end=NULL;
@@ -424,13 +448,23 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         if(errno==ERANGE||end==exp_env||*end||!exp_budget)return LIS_ERR_ILL_ARG;
     }
     unsigned long consistent=0,fast_value=0,nth=1,arena_target=4096,direct=0;
-    if(exp_budget &&
+    if(solver->ilutp_memory.configured){
+        exp_budget=solver->ilutp_memory.budget;
+        consistent=solver->ilutp_memory.consistent_drop;
+        fast_value=solver->ilutp_memory.fast;
+        nth=solver->ilutp_memory.threads;
+        arena_target=solver->ilutp_memory.arena_target;
+        direct=solver->ilutp_memory.direct_csr;
+    } else if(exp_budget &&
        (!lis_ilutp_exp_uint("ILUTP_EXPERIMENTAL_CONSISTENT_DROP",0,0,1,&consistent) ||
         !lis_ilutp_exp_uint("ILUTP_EXPERIMENTAL_FAST",0,0,7,&fast_value) ||
         !lis_ilutp_exp_uint("ILUTP_EXPERIMENTAL_THREADS",1,1,8,&nth) ||
         !lis_ilutp_exp_uint("LIS184_ARENA_TARGET",4096,4096,262144,&arena_target) ||
         !lis_ilutp_exp_uint("LIS184_DIRECT_CSR",0,0,1,&direct)))
         return LIS_ERR_ILL_ARG;
+    if(solver->ilutp_memory.configured && !exp_budget){
+        consistent=fast_value=direct=0;nth=1;arena_target=4096;
+    }
     int consistent_drop=(int)consistent;
     unsigned fast=(unsigned)fast_value;
     int fast_bits=(fast&1)&&n>0&&n<=262144;
@@ -562,12 +596,12 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
         LIS_INT pstatus=lis181_parallel(solver,precon,cap,tau,drop,pivot_tol,exp_budget,(int)nth,(size_t)arena_target);
         if(pstatus==LIS_SUCCESS)return LIS_SUCCESS;
         if(pstatus!=LIS_ERR_NOT_IMPLEMENTED)return pstatus;
-        if(getenv("LIS185_DROP_L")||getenv("LIS185_DROP_U")||getenv("LIS185_STORE_L"))
+        if(lis_ilutp_exp_split(solver))
             return LIS_ERR_NOT_IMPLEMENTED; /* never substitute a uniform drop silently */
         if(lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS181_PARALLEL_FALLBACK serial dynamic pivoting\n");
     }
 #endif
-    if(getenv("LIS185_DROP_L")||getenv("LIS185_DROP_U")||getenv("LIS185_STORE_L")) {
+    if(lis_ilutp_exp_split(solver)) {
         if(lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS185_UNSUPPORTED split drop requires opt-in parallel budget path\n");
         return LIS_ERR_NOT_IMPLEMENTED;
     }

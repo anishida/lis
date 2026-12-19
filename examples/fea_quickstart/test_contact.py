@@ -19,8 +19,8 @@ codes=dict(line.split('=',1) for line in subprocess.check_output(
     [str(exe),'--status-codes'],text=True).splitlines())
 assert codes['LIS_ERR_ILUTP_BUDGET'] != codes['LIS_OUT_OF_MEMORY']
 
-def run(*args, expected=0):
-    p = subprocess.run([str(exe),*map(str,args)], text=True, capture_output=True, timeout=90)
+def run(*args, expected=0, env=None):
+    p = subprocess.run([str(exe),*map(str,args)], text=True, capture_output=True, timeout=90, env=env)
     assert p.returncode == expected,(args,p.returncode,p.stdout,p.stderr)
     reader=csv.DictReader(io.StringIO(p.stdout))
     rows=list(reader)
@@ -132,6 +132,12 @@ with tempfile.TemporaryDirectory() as work:
         assert int(r2['factor_slots'])==int(r4['factor_slots']) and int(r2['iterations'])==int(r4['iterations'])
         assert math.isclose(float(r2['relative_residual']),float(r4['relative_residual']),
                             rel_tol=1e-6,abs_tol=1e-14),(r2,r4)
+        # The standalone profile must ignore hostile legacy environment.
+        hostile={**os.environ,'ILUTP_EXPERIMENTAL_BUDGET':'1',
+                 'ILUTP_EXPERIMENTAL_FAST':'bad','LIS185_DROP_U':'bad',
+                 'LIS186_LAZY_GMRES':'0'}
+        isolated=run(bounded,'--setup-threads','4',*a,env=hostile)[0]
+        assert isolated['certified']=='1' and isolated['factor_slots']!='0',isolated
         # A known weak coupling is dropped in trial 1 but retained in trial 2.
         # With one Krylov iteration per trial, the first diagonal factors
         # cannot certify; the second candidate gives exact LU.

@@ -124,6 +124,8 @@ lis_mfamg_ilutp_create_child(LIS_SOLVER outer, LIS_INT kind,
     else
     {
         /* The composite always uses pivoted native ILUTP, not legacy ILUT. */
+        child->ilutp_memory=outer->ilutp_memory;
+        child->krylov_lazy=outer->krylov_lazy;
         child->ilutp_enabled=1;
         child->ilutp_threshold=outer->ilutp_threshold;
         child->ilutp_full=outer->ilutp_full;

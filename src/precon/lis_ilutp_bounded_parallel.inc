@@ -218,7 +218,11 @@ static LIS_INT lis181_parallel(LIS_SOLVER solver,LIS_PRECON pc,LIS_INT cap,
     LIS_ILU_ARENA_CURSOR lower_cursors[8]={{0}},upper_cursors[8]={{0}};
     LIS_INT remaining=n,head=0,tail=0;LIS181_QUEUE queue;
     double drop_l,drop_u,store_l;
-    if(!lis185_read_drop("LIS185_DROP_L",drop,&drop_l)||
+    if(solver->ilutp_memory.configured){
+        drop_l=solver->ilutp_memory.drop_l>=0 ? solver->ilutp_memory.drop_l : drop;
+        drop_u=solver->ilutp_memory.drop_u>=0 ? solver->ilutp_memory.drop_u : drop;
+        store_l=solver->ilutp_memory.store_l>=0 ? solver->ilutp_memory.store_l : 0;
+    } else if(!lis185_read_drop("LIS185_DROP_L",drop,&drop_l)||
        !lis185_read_drop("LIS185_DROP_U",drop,&drop_u)||
        !lis185_read_drop("LIS185_STORE_L",0,&store_l))return LIS_ERR_ILL_ARG;
     if(n<=0||n>262144||budget<(uint64_t)n||nth<2||nth>8||

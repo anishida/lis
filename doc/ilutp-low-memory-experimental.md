@@ -1,12 +1,68 @@
 # Experimental bounded ILUTP and lazy GMRES/FGMRES
 
-This is an opt-in research implementation. With the environment variables
-below unset, existing ILUTP/GMRES defaults and their existing dispatch are
-preserved. These variables are experimental, process-wide controls, not a
-stable public API or per-solver option contract. Set them before starting any
-solver or worker and never call setenv/unsetenv concurrently with a solve.
-A supported public interface requires per-solver options and descriptive
-names; the current stage-prefixed names are research-only.
+This is an opt-in experimental implementation. Existing defaults and
+dispatch are preserved if neither per-solver options nor legacy environment
+variables are supplied. Prefer the descriptive solver options below.
+
+## Per-solver options (preferred)
+
+For example, after creating a solver:
+
+```c
+lis_solver_set_option(
+    "-i gmres -p ilut -ilutp 1 -ilutp_budget 10000000 "
+    "-ilutp_threads 4 -ilutp_consistent_drop 1 -ilutp_fast 7 "
+    "-ilutp_direct_csr 1 -ilutp_arena_target 65536 "
+    "-ilutp_drop_l 0.001 -ilutp_drop_u 0.003 -ilutp_store_l 0 "
+    "-restart 80 -krylov_lazy 1", solver);
+lis_solver_set_num_threads(solver,1);
+```
+
+Check the return codes as usual. These are experimental options; the
+existing public status `LIS_ERR_ILUTP_BUDGET = 7` is unchanged.
+
+| Option | Value | Explicit default |
+|---|---|---|
+| `-ilutp_budget` | Unsigned decimal 64-bit retained L+U+D slot count; 0 disables | 0 |
+| `-ilutp_threads` | Setup workers 1–8 | 1 |
+| `-ilutp_consistent_drop` | 0 or 1 | 0 |
+| `-ilutp_fast` | Decimal fast-path bitmask 0–7 (7 selects all) | 0 |
+| `-ilutp_direct_csr` | 0 or 1 | 0 |
+| `-ilutp_arena_target` | Slots per chunk, 4096–262144 | 4096 |
+| `-ilutp_drop_l` | [0,1] or `default` (uniform ILUT drop) | default |
+| `-ilutp_drop_u` | [0,1] or `default` (uniform ILUT drop) | default |
+| `-ilutp_store_l` | [0,1] or `default` (zero) | default |
+| `-krylov_lazy` | 0 eager / 1 lazy CPU GMRES and FGMRES | 0 if no legacy flag |
+
+Setting **any** of the nine ILUTP memory options makes the entire ILUTP
+memory group solver-local: no legacy values are mixed into it. Provide
+a positive budget to activate this group; zero explicitly disables it,
+even if other group settings remain stored. A nonzero budget requires
+global incomplete FP64 ILUTP, not RAS, Schur, additive Schwarz, symbolic,
+packed or composite modes. Split-drop settings require the eligible
+parallel path; `default` clears an explicitly specified split threshold.
+The separate `-krylov_lazy` option overrides both legacy CPU lazy switches;
+unsupported precision/builds remain eager as in PR #334. This does not
+change the independent device-resident OpenCL lazy policy.
+
+`lis_solver_set_option` updates the current solver, and
+`lis_solver_set_option_replace` / `_replace_if_changed` reset or compare the
+complete option group. Explicit ILUTP memory-group changes invalidate a
+retained sequence preconditioner. The new state is appended to the solver
+structure without renumbering existing options/parameters or changing prior
+field offsets. Rebuild consumers that include the solver struct or depend
+on its size; do not mix old headers and the new library.
+
+## Legacy environment compatibility
+
+The historical stage-prefixed variables below are deprecated for new
+applications but retained during the transition. A solver with no explicit
+ILUTP memory options still observes the legacy ILUTP controls; a solver with
+no explicit lazy option still observes the historical CPU lazy controls.
+Set environment variables before starting solvers or worker threads; never
+modify the process environment concurrently with library calls. For
+explicit groups, use `-print out` for diagnostics, rather than the legacy
+trace variable. Deprecation does not remove any legacy control in this PR.
 
 ## Supported initial scope
 
@@ -56,8 +112,8 @@ The retained-slot cap and no-publication-on-failure guarantees are unchanged.
   failures still return `LIS_OUT_OF_MEMORY`. Arena slack and
   per-worker scratch (typically about 44 bytes per row per setup thread on LP64)
   are outside this bound. Code 7 is an additive public return status
-  (`lis.h` and the generated Fortran `lisf.h`); existing values and
-  structure layouts are unchanged. Callers with an exhaustive status
+  (`lis.h` and the generated Fortran `lisf.h`); existing return-code values are unchanged. The solver option state
+  is appended as described above. Callers with an exhaustive status
   switch or a hard-coded status table must handle this additional
   nonzero value when opting in; it is not an allocation failure.
 - `ILUTP_EXPERIMENTAL_CONSISTENT_DROP=1`: consistent numeric dropping.
@@ -103,7 +159,7 @@ The existing `examples/fea_quickstart/fea_contact` CLI includes
 automated ordering, diagonal scaling, a retained-factor budget and
 independent physical residual certification. See
 [Contact snapshot profiles](../examples/fea_quickstart/CONTACT.md).
-It does not change library defaults or create a per-solver option API.
+The CLI now configures its own solver through the per-solver options above, without modifying the process environment.
 
 ## Native regression
 
@@ -113,6 +169,8 @@ It does not change library defaults or create a per-solver option API.
 ```sh
 make -C test check-ilutp-low-memory
 ```
+
+The regression additionally checks live solver isolation in a hostile legacy environment, strict parsing, explicit zero, factor parity, lazy/eager workspace and sequence budget changes.
 
 The internal regression constructs a generated 20×20 2D Laplacian with a limited-fill ILUTP
 factorization and also exercises the public `lis_solve` entry point under an

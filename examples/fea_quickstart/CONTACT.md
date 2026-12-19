@@ -93,10 +93,13 @@ examples/fea_quickstart/fea_contact contact-bounded-low-memory \
 
 No manually exported experimental environment variables are needed. This is
 a **standalone application-side FEA profile**, not a new
-`lis_fea_select_profile` decision or a per-solver option API. The CLI owns
-its process environment and selects the experimental flags at quiescent
-points between solves; do not copy this environment-based configuration
-into a concurrent multi-solver library process.
+`lis_fea_select_profile` decision. The CLI uses the experimental per-solver
+options in `lis_solver_set_option` (including `-ilutp_budget`,
+`-ilutp_threads`, split-drop options and `-krylov_lazy`) and no longer
+changes process-wide environment variables. See
+[experimental memory options](../../doc/ilutp-low-memory-experimental.md).
+The CLI still owns its OpenMP settings; this is not a promise of general
+concurrent use of the LIS library.
 
 The profile validates sorted, unique CSR with symmetric sparsity, nonzero
 diagonal entries and at most 262144 equations. It selects a graph ordering

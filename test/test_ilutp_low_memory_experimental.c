@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "lislib.h"
+#include "lis_solver_options.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -402,6 +403,150 @@ done:
     return bad;
 }
 
+/* Keep two independently configured solvers alive at once. The hostile
+ * legacy environment is constant during the explicit-policy solves. */
+static int live_memory_solve(LIS_SOLVER s,LIS_MATRIX A,LIS_VECTOR b,RESULT *out)
+{
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR x=NULL;
+    LIS_INT rc=LIS_ERR_ILL_ARG,status=-1;
+    long double rho=0;
+    int bad=1;
+    memset(out,0,sizeof(*out));
+    s->A=A;
+    if(lis_vector_duplicate(A,&x))goto done;
+    rc=lis_precon_create(s,&pc);
+    if(rc)goto done;
+    if(!pc->L||!pc->U||!pc->D||!pc->ilutp_colperm)goto done;
+    factor_stats(A,pc,out);
+    if(!out->hash || lis_vector_set_all(0,x))goto done;
+    rc=lis_solve_kernel(A,b,x,s,pc);
+    if(rc||lis_solver_get_status(s,&status)||status||
+       physical_residual(A,b,x,&rho)||!s->work||!lis_is_malloc(s->work))goto done;
+    out->iterations=s->iter;
+    for(LIS_INT k=1;k<s->worklen;k++)if(s->work[k])out->work_count++;
+    bad=0;
+done:
+    s->precon=NULL;
+    lis_solver_work_destroy(s);
+    if(pc)lis_precon_destroy(pc);
+    if(x)lis_vector_destroy(x);
+    return bad ? (rc?rc:LIS_FAILS) : LIS_SUCCESS;
+}
+
+static int per_solver_options_case(LIS_MATRIX A,LIS_VECTOR b,const RESULT *ref)
+{
+    const char *common="-i gmres -p ilut -ilutp 1 -ilutp_threshold 0.1 "
+        "-ilut_drop 1e-4 -ilut_rate 1.6 -scale none -restart 80 "
+        "-maxiter 300 -tol 1e-10 -print none";
+    const char *invalid[]={
+        "-ilutp_budget -1","-ilutp_budget 18446744073709551616",
+        "-ilutp_threads 9","-ilutp_threads 2junk","-ilutp_fast 8",
+        "-ilutp_consistent_drop 2","-ilutp_direct_csr yes",
+        "-ilutp_arena_target 4095","-ilutp_arena_target 262145",
+        "-ilutp_drop_l nan","-ilutp_drop_u 1.1","-ilutp_store_l -0.1",
+        "-krylov_lazy 2","-ilutp_budget","-krylov_lazy "
+    };
+    LIS_SOLVER a=NULL,c=NULL,legacy=NULL;
+    LIS_VECTOR x=NULL;
+    LIS_PRECON cached=NULL;
+    RESULT ra,rc,tmp;
+    LIS_INT changed,status;
+    int bad=1;
+    char opts[700],opts_b[700],budget[64];
+    reset_config();
+    /* This environment would reject any legacy-configured ILUTP. */
+    test_env("ILUTP_EXPERIMENTAL_BUDGET","1");
+    test_env("ILUTP_EXPERIMENTAL_FAST","7junk");
+    test_env("LIS185_DROP_U","bad");
+    test_env("LIS186_LAZY_GMRES","1");
+    test_env("LIS183_LAZY_FGMRES","1");
+    snprintf(opts,sizeof(opts),"%s -ilutp_budget %llu -ilutp_threads 4 "
+        "-ilutp_consistent_drop 1 -ilutp_fast 7 -ilutp_direct_csr 1 "
+        "-ilutp_arena_target 65536 -krylov_lazy 1",
+        common,(unsigned long long)3*A->nnz);
+    snprintf(opts_b,sizeof(opts_b),"%s -ilutp_budget %llu -ilutp_threads 2 "
+        "-ilutp_consistent_drop 1 -ilutp_fast 7 -ilutp_direct_csr 1 "
+        "-ilutp_arena_target 65536 -krylov_lazy 0",
+        common,(unsigned long long)3*A->nnz);
+    if(lis_solver_create(&a)||lis_solver_create(&c)||lis_solver_create(&legacy)||
+       lis_vector_duplicate(A,&x)||lis_solver_set_option_replace(opts,a)||
+       lis_solver_set_option_replace(opts_b,c)||
+       lis_solver_set_option((char *)common,legacy))goto done;
+    for(size_t i=0;i<sizeof(invalid)/sizeof(*invalid);i++){
+        if(lis_solver_set_option_replace(invalid[i],a)!=LIS_ERR_ILL_ARG){
+            fprintf(stderr,"FAIL: accepted invalid option %s\n",invalid[i]);goto done;
+        }
+    }
+    if(lis_solver_set_option_replace_if_changed(opts,a,&changed)||changed||
+       live_memory_solve(a,A,b,&ra)||live_memory_solve(c,A,b,&rc)||
+       ra.hash!=ref->hash||ra.slots!=ref->slots||ra.hash!=rc.hash||
+       ra.iterations!=rc.iterations||ra.work_count!=ra.iterations+3||
+       rc.work_count!=84)goto done;
+    /* Changing only one solver's budget must not affect its neighbor. */
+    if(lis_solver_set_option("-ilutp_budget 1",c)||
+       live_memory_solve(c,A,b,&tmp)!=LIS_ERR_ILUTP_BUDGET||
+       live_memory_solve(a,A,b,&tmp)||tmp.hash!=ra.hash)goto done;
+    if(lis_solver_set_option_replace_if_changed(opts_b,c,&changed)||!changed||
+       live_memory_solve(c,A,b,&tmp)||tmp.hash!=rc.hash||tmp.work_count!=84)goto done;
+    /* The public solve propagates the same explicit budget status. */
+    if(lis_solver_set_num_threads(a,1)||lis_solver_set_num_threads(c,1)||
+       lis_vector_set_all(0,x)||lis_solve(A,b,x,a)||
+       lis_solver_get_status(a,&status)||status||
+       lis_solver_set_option("-ilutp_budget 1",c)||
+       lis_solve(A,b,x,c)!=LIS_ERR_ILUTP_BUDGET||
+       lis_solver_get_status(c,&status)||status!=LIS_ERR_ILUTP_BUDGET||
+       lis_solver_set_option_replace(opts_b,c))goto done;
+    /* Both FGMRES lazy/eager choices also override the legacy value. */
+    if(lis_solver_set_option("-i fgmres",a)||lis_solver_set_option("-i fgmres",c)||
+       live_memory_solve(a,A,b,&tmp)||tmp.work_count!=2*tmp.iterations+2||
+       live_memory_solve(c,A,b,&tmp)||tmp.work_count!=164)goto done;
+    /* A changed explicit budget must invalidate an existing sequence factor. */
+    if(lis_solver_set_option("-i gmres",a)||
+       lis_solver_sequence_prepare_precon(A,a,&cached)||!cached||
+       lis_solver_set_option("-ilutp_budget 1",a)||
+       lis_solver_sequence_prepare_precon(A,a,&cached)!=LIS_ERR_ILUTP_BUDGET||
+       cached||a->sequence_precon)goto done;
+    /* Explicit zero disables the whole bounded group, ignoring even a
+       malformed legacy budget/drop. The public solve must succeed. */
+    if(lis_solver_set_option("-ilutp_budget 0 -krylov_lazy 0",a)||
+       lis_vector_set_all(0,x)||lis_solve(A,b,x,a)||
+       lis_solver_get_status(a,&status)||status)goto done;
+    {
+        long double rho=0;
+        if(physical_residual(A,b,x,&rho))goto done;
+    }
+    if(live_memory_solve(legacy,A,b,&tmp)!=LIS_ERR_ILL_ARG)goto done;
+    /* Restore a valid legacy environment; default profile still observes it. */
+    test_env("ILUTP_EXPERIMENTAL_FAST","7");
+    test_env("LIS185_DROP_U",NULL);
+    if(live_memory_solve(legacy,A,b,&tmp)!=LIS_ERR_ILUTP_BUDGET)goto done;
+    /* A full unsigned 64-bit budget is accepted without truncation. */
+    if(lis_solver_set_option("-ilutp_budget 18446744073709551615",c)||
+       c->ilutp_memory.budget!=UINT64_MAX)goto done;
+    /* Explicit split-drop matches historical numeric policy. */
+    snprintf(budget,sizeof(budget),"-ilutp_budget %llu",(unsigned long long)3*A->nnz);
+    if(lis_solver_set_option(budget,c)||
+       lis_solver_set_option("-i gmres -ilutp_drop_l 0.1 -ilutp_store_l 0.2",c)||
+       live_memory_solve(c,A,b,&tmp)||tmp.hash==ref->hash||tmp.slots>=ref->slots||
+       lis_solver_set_option("-ilutp_drop_l default -ilutp_store_l default",c)||
+       live_memory_solve(c,A,b,&tmp)||tmp.hash!=ref->hash)goto done;
+    /* Refuse contradictory requests rather than silently using unbounded ILUT. */
+    if(lis_solver_set_option("-p jacobi",c)||
+       live_memory_solve(c,A,b,&tmp)!=LIS_ERR_NOT_IMPLEMENTED)goto done;
+    if(strcmp(getenv("ILUTP_EXPERIMENTAL_BUDGET"),"1")||
+       strcmp(getenv("LIS186_LAZY_GMRES"),"1"))goto done;
+    bad=0;
+done:
+    if(a)lis_solver_destroy(a);
+    if(c)lis_solver_destroy(c);
+    if(legacy)lis_solver_destroy(legacy);
+    if(x)lis_vector_destroy(x);
+    reset_config();
+    printf("per-solver memory options: isolation, validation, profile reset, sequence rebuild %s\n",bad?"FAIL":"PASS");
+    return bad;
+}
+
 static int create_matrix(int side,LIS_MATRIX *A,LIS_VECTOR *b)
 {
     LIS_INT n=side>0?side*side:2,k=0,*ptr=NULL,*idx=NULL;
@@ -505,7 +650,7 @@ int main(int argc,char **argv)
        run_case("split-reference-upper",S,sb,0,4,0,20,0,
            "LIS185_DROP_U","0.9",LIS_SUCCESS,&tmp)||
        tmp.slots!=3||tmp.lower_slots!=1||tmp.upper_slots!=0||fabs(tmp.diag[1]-0.25)>1e-14)goto done;
-    if(public_solve_case(A,b))goto done;
+    if(public_solve_case(A,b)||per_solver_options_case(A,b,&par))goto done;
     for(int flexible=0;flexible<2;flexible++){
         if(run_case(flexible?"fgmres-eager":"gmres-eager",A,b,flexible,4,0,80,0,NULL,NULL,LIS_SUCCESS,&eager)||
            run_case(flexible?"fgmres-lazy":"gmres-lazy",A,b,flexible,4,1,80,0,NULL,NULL,LIS_SUCCESS,&lazy)||

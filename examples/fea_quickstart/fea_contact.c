@@ -75,41 +75,6 @@ typedef struct {
 } BOUNDED_REPORT;
 
 #ifdef CONTACT_BOUNDED_ENABLED
-/* This standalone CLI owns the process environment. Never call this policy
- * from a library service with concurrent solvers; the kernel env controls
- * are experimental and process-wide. Set them at quiescent points only. */
-static int contact_setenv(const char *name,const char *value)
-{
-#if defined(_WIN64) && defined(__MINGW32__)
-    char assignment[128];
-    int len=snprintf(assignment,sizeof(assignment),"%s=%s",name,value);
-    if(len<0||(size_t)len>=sizeof(assignment)||_putenv(assignment))return 1;
-    const char *check=getenv(name);
-    return !check||strcmp(check,value);
-#else
-    return setenv(name,value,1);
-#endif
-}
-static LIS_INT bounded_env(uint64_t budget,int threads,const char *dl,const char *du)
-{
-    char cap[32],nth[8];
-    snprintf(cap,sizeof(cap),"%llu",(unsigned long long)budget);
-    snprintf(nth,sizeof(nth),"%d",threads);
-    /* All names and values are valid; treat failure to install the
-       process environment as terminal allocation/resource failure. */
-    if(contact_setenv("ILUTP_EXPERIMENTAL_BUDGET",cap)||
-       contact_setenv("ILUTP_EXPERIMENTAL_CONSISTENT_DROP","1")||
-       contact_setenv("ILUTP_EXPERIMENTAL_FAST","7")||
-       contact_setenv("ILUTP_EXPERIMENTAL_THREADS",nth)||
-       contact_setenv("LIS184_DIRECT_CSR","1")||
-       contact_setenv("LIS184_ARENA_TARGET","65536")||
-       contact_setenv("LIS185_DROP_L",dl)||contact_setenv("LIS185_DROP_U",du)||
-       contact_setenv("LIS185_STORE_L","0")||
-       contact_setenv("LIS186_LAZY_GMRES","1")||contact_setenv("LIS183_LAZY_FGMRES","0"))
-        return LIS_OUT_OF_MEMORY;
-    return LIS_SUCCESS;
-}
-
 /* Explicit symmetric permutation and diagonal congruence:
  * P = D (Q^T A Q) D, g = D Q^T b, x = Q D y.
  * A stays immutable for independent physical certification. */
@@ -153,15 +118,18 @@ static LIS_INT bounded_attempt(LIS_MATRIX p,LIS_VECTOR g,LIS_VECTOR y,
     LIS_SOLVER s=NULL;
     LIS_PRECON pc=NULL;
     LIS_INT rc=LIS_SUCCESS,status=-1;
-    char opts[512];
+    char opts[768];
     *it=0;*slots=0;*invariant_failed=0;
-    TRY(bounded_env(budget,threads,dl,du));
     TRY(lis_solver_create(&s));
     snprintf(opts,sizeof(opts),"-i gmres -p ilut -ilutp 1 -ilutp_full 0 "
         "-ilutp_symbolic 0 -ilutp_reuse 0 -ilutp_threshold 1e-12 "
         "-ilut_drop 1e-4 -ilut_rate 4000 -ilu_pivot_tol 1e-8 "
         "-ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -scale none "
-        "-restart 80 -maxiter %d -tol 1e-10 -print none",maxiter);
+        "-restart 80 -maxiter %d -tol 1e-10 -print none "
+        "-ilutp_budget %llu -ilutp_consistent_drop 1 -ilutp_fast 7 "
+        "-ilutp_threads %d -ilutp_direct_csr 1 -ilutp_arena_target 65536 "
+        "-ilutp_drop_l %s -ilutp_drop_u %s -ilutp_store_l 0 -krylov_lazy 1",
+        maxiter,(unsigned long long)budget,threads,dl,du);
     TRY(lis_solver_set_option(opts,s));
     TRY(lis_solver_set_num_threads(s,1));
     TRY(lis_vector_set_all(0,y));

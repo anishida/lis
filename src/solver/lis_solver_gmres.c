@@ -111,7 +111,7 @@ LIS_INT lis_gmres_check_params(LIS_SOLVER solver)
 
 static int lis_lazy_workspace_trace(LIS_SOLVER solver)
 {
-    const char *v=getenv("LIS_EXPERIMENTAL_TRACE");
+    const char *v=solver->krylov_lazy>=0 ? NULL : getenv("LIS_EXPERIMENTAL_TRACE");
     return (solver->options[LIS_OPTIONS_OUTPUT]&LIS_PRINT_OUT) ||
         (v && !strcmp(v,"1"));
 }
@@ -120,8 +120,9 @@ static int lis_lazy_workspace_trace(LIS_SOLVER solver)
 static int lis186_lazy_gmres(LIS_SOLVER solver)
 {
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(LIS_OPENCL_GMRES_ENABLED) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
-    const char *opt=getenv("LIS186_LAZY_GMRES");
-    return solver->precision==LIS_PRECISION_DEFAULT && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_GMRES && opt && strcmp(opt,"1")==0;
+    const char *opt=solver->krylov_lazy>=0 ? NULL : getenv("LIS186_LAZY_GMRES");
+    int enabled=solver->krylov_lazy>=0 ? solver->krylov_lazy : (opt && !strcmp(opt,"1"));
+    return solver->precision==LIS_PRECISION_DEFAULT && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_GMRES && enabled;
 #else
     (void)solver;return 0;
 #endif
@@ -1509,8 +1510,9 @@ LIS_INT lis_fgmres_check_params(LIS_SOLVER solver)
 static int lis183_lazy_fgmres(LIS_SOLVER solver)
 {
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(LIS_OPENCL_GMRES_ENABLED) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
-    const char *opt=getenv("LIS183_LAZY_FGMRES");
-    return solver->precision==LIS_PRECISION_DEFAULT && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES && opt && strcmp(opt,"1")==0;
+    const char *opt=solver->krylov_lazy>=0 ? NULL : getenv("LIS183_LAZY_FGMRES");
+    int enabled=solver->krylov_lazy>=0 ? solver->krylov_lazy : (opt && !strcmp(opt,"1"));
+    return solver->precision==LIS_PRECISION_DEFAULT && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES && enabled;
 #else
     (void)solver;return 0;
 #endif

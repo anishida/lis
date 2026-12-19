@@ -548,7 +548,6 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
     LIS_SCALAR *weights=NULL,*colweights=NULL;
     LIS_REAL *colmax=NULL;
     int md=solver->ilutp_md;
-    const char *nocopy;
 
     if(A->nprocs!=1 || A->is!=0 || A->n!=A->gn ||
        A->matrix_type!=LIS_MATRIX_CSR ||
@@ -581,13 +580,12 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
     /* Identity internal ordering and scaling: build from original sorted
        CSR directly. Keep the existing identity metadata and work vectors
        so column-pivot semantics and adjoint apply remain unchanged. */
-    nocopy=getenv("LIS184_DIRECT_CSR");
-    if(nocopy && !strcmp(nocopy,"1") && !solver->ilut_rcm &&
+    if(lis_ilutp_exp_direct(solver) && !solver->ilut_rcm &&
        !solver->ilut_row_scale && !solver->ilut_equil && !md &&
        solver->ilutp_enabled==LIS_ILUTP_FP64 && !solver->ilutp_full &&
        !solver->ilutp_symbolic && !solver->ilutp_reuse &&
        solver->precon_half_mode==LIS_PRECON_HALF_OFF &&
-       getenv("ILUTP_EXPERIMENTAL_BUDGET") && sizeof(LIS_SCALAR)==8 &&
+       sizeof(LIS_SCALAR)==8 &&
        sizeof(LIS_INT)==4) {
         int eligible=1;
         for(i=0;i<n&&eligible;i++){
@@ -861,6 +859,17 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_IN;
 
+    if(solver->ilutp_memory.configured && solver->ilutp_memory.budget){
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+        return LIS_ERR_NOT_IMPLEMENTED;
+#else
+        if(sizeof(LIS_SCALAR)!=8 || sizeof(LIS_INT)!=4 || !solver->A ||
+           solver->A->matrix_type!=LIS_MATRIX_CSR ||
+           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE)
+            return LIS_ERR_NOT_IMPLEMENTED;
+#endif
+    }
+
     /* Direct packed symbolic FP32 is cold-start only. Numeric reuse
      * still requires writable FP64 numerical rows. */
     if(solver->ilutp_enabled==LIS_ILUTP_FP32)
@@ -953,9 +962,7 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 		   !solver->ilutp_full_limit && !solver->ilutp_symbolic && !solver->ilutp_md && !solver->ilutp_reuse &&
 		   /* An explicit bounded ILUTP request belongs to the opt-in
 		    * ordered CSR kernel, not the unrelated block cold-start path. */
-		   !(solver->ilutp_enabled &&
-		     (getenv("ILUTP_EXPERIMENTAL_BUDGET") || getenv("LIS185_DROP_L") ||
-		      getenv("LIS185_DROP_U") || getenv("LIS185_STORE_L"))) &&
+		   !(solver->ilutp_enabled && lis_ilutp_exp_requested(solver)) &&
 		   (solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil || solver->ilutp_enabled) &&
 		   (solver->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DEFAULT ||
 		    !(solver->ilutp_enabled || solver->ilut_row_scale || solver->ilut_equil)))

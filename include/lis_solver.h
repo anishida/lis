@@ -37,6 +37,9 @@ typedef LIS_INT (*LIS_SOLVER_GET_RESIDUAL)(LIS_VECTOR r, LIS_SOLVER solver, LIS_
 extern "C"
 {
 #endif
+    /* Internal configuration comparison, without comparing struct padding. */
+    extern int lis_solver_ilutp_memory_equal(const LIS_ILUTP_MEMORY_OPTIONS *a,
+                                             const LIS_ILUTP_MEMORY_OPTIONS *b);
 	extern LIS_INT lis_solver_init(LIS_SOLVER solver);
 	/* Internal borrowed effective interpolation basis (explicit or legacy). */
 	extern LIS_INT lis_solver_amg_basis_dim(LIS_SOLVER solver);

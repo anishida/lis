@@ -273,6 +273,12 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->sequence_precon_ilut_ras_overlap = -1;
 	solver->sequence_precon_ilut_ras_domains = 2;
 	solver->sequence_precon_ilut_schur = 0;
+    memset(&solver->ilutp_memory,0,sizeof(solver->ilutp_memory));
+    solver->ilutp_memory.threads=1;
+    solver->ilutp_memory.arena_target=4096;
+    solver->ilutp_memory.drop_l=solver->ilutp_memory.drop_u=solver->ilutp_memory.store_l=-1.0;
+    solver->sequence_precon_ilutp_memory=solver->ilutp_memory;
+    solver->krylov_lazy=-1;
 	solver->ilutp_enabled = 0;
 	solver->ilutp_threshold = 0.5;
 	solver->sequence_precon_ilutp_enabled = 0;
@@ -2881,6 +2887,16 @@ static LIS_INT lis_solver_check_user_matrix(LIS_MATRIX A, LIS_SOLVER solver,
 	return LIS_SUCCESS;
 }
 
+int lis_solver_ilutp_memory_equal(const LIS_ILUTP_MEMORY_OPTIONS *a,
+                                  const LIS_ILUTP_MEMORY_OPTIONS *b)
+{
+    return a->configured==b->configured && a->budget==b->budget &&
+        a->consistent_drop==b->consistent_drop && a->fast==b->fast &&
+        a->threads==b->threads && a->direct_csr==b->direct_csr &&
+        a->arena_target==b->arena_target && a->drop_l==b->drop_l &&
+        a->drop_u==b->drop_u && a->store_l==b->store_l;
+}
+
 static LIS_INT lis_solver_sequence_precon_config_matches(
 	LIS_SOLVER solver)
 {
@@ -2903,6 +2919,10 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 	if(solver->sequence_precon_kkt_primal!=solver->kkt_primal ||
 	   solver->sequence_precon_kkt_triangular!=solver->kkt_triangular)
 		return LIS_FALSE;
+
+    if(!lis_solver_ilutp_memory_equal(&solver->ilutp_memory,
+                                      &solver->sequence_precon_ilutp_memory))
+        return LIS_FALSE;
 
 	if(solver->sequence_precon_ilut_rcm!=solver->ilut_rcm ||
 	   solver->sequence_precon_ilut_row_scale!=solver->ilut_row_scale ||
@@ -2974,6 +2994,7 @@ static void lis_solver_sequence_precon_snapshot(
 	solver->sequence_precon_mfamg_galerkin_cache_mib = solver->mfamg_galerkin_cache_mib;
 	solver->sequence_precon_mfamg_terminal_spai = solver->mfamg_terminal_spai;
 	solver->sequence_precon_ilut_schur = solver->ilut_schur;
+    solver->sequence_precon_ilutp_memory=solver->ilutp_memory;
 	solver->sequence_precon_ilutp_enabled = solver->ilutp_enabled;
 	solver->sequence_precon_ilutp_threshold = solver->ilutp_threshold;
 	solver->sequence_precon_ilutp_full = solver->ilutp_full;
@@ -6047,6 +6068,75 @@ LIS_INT lis_solver_set_optionC(LIS_SOLVER solver)
 	return LIS_SUCCESS;
 }
 
+/* These options live outside the fixed public option/parameter arrays. */
+enum {
+    LIS_MEM_BUDGET=0, LIS_MEM_CONSISTENT, LIS_MEM_FAST, LIS_MEM_THREADS,
+    LIS_MEM_DIRECT, LIS_MEM_ARENA, LIS_MEM_DROP_L, LIS_MEM_DROP_U,
+    LIS_MEM_STORE_L, LIS_MEM_LAZY
+};
+static const char *const lis_memory_option_names[]={
+    "-ilutp_budget","-ilutp_consistent_drop","-ilutp_fast","-ilutp_threads",
+    "-ilutp_direct_csr","-ilutp_arena_target","-ilutp_drop_l",
+    "-ilutp_drop_u","-ilutp_store_l","-krylov_lazy"
+};
+static int lis_memory_option_id(const char *s,size_t len)
+{
+    size_t i,j;
+    for(i=0;i<sizeof(lis_memory_option_names)/sizeof(*lis_memory_option_names);i++){
+        const char *name=lis_memory_option_names[i];
+        if(strlen(name)!=len)continue;
+        for(j=0;j<len && tolower((unsigned char)s[j])==name[j];j++);
+        if(j==len)return (int)i;
+    }
+    return -1;
+}
+#undef __FUNC__
+#define __FUNC__ "lis_memory_option_set"
+static LIS_INT lis_memory_option_set(LIS_SOLVER solver,int id,const char *value)
+{
+    LIS_ILUTP_MEMORY_OPTIONS next=solver->ilutp_memory;
+    char *end=NULL;
+    unsigned long long parsed,min=0,max=UINT64_MAX;
+    double d;
+    if(id>=LIS_MEM_DROP_L && id<=LIS_MEM_STORE_L){
+        if(!value)goto invalid;
+        if(!strcmp(value,"default"))d=-1.0;
+        else {
+            errno=0;
+            d=strtod(value,&end);
+            if(end==value||*end||errno==ERANGE||!isfinite(d)||d<0||d>1)goto invalid;
+        }
+        if(id==LIS_MEM_DROP_L)next.drop_l=d;
+        else if(id==LIS_MEM_DROP_U)next.drop_u=d;
+        else next.store_l=d;
+    } else {
+        if(id==LIS_MEM_THREADS){min=1;max=8;}
+        else if(id==LIS_MEM_ARENA){min=4096;max=262144;}
+        else if(id==LIS_MEM_FAST)max=7;
+        else if(id!=LIS_MEM_BUDGET)max=1;
+        if(!value||value[0]<'0'||value[0]>'9')goto invalid;
+        errno=0;
+        parsed=strtoull(value,&end,10);
+        if(end==value||*end||errno==ERANGE||parsed<min||parsed>max)goto invalid;
+        switch(id){
+        case LIS_MEM_BUDGET:next.budget=(uint64_t)parsed;break;
+        case LIS_MEM_CONSISTENT:next.consistent_drop=(unsigned)parsed;break;
+        case LIS_MEM_FAST:next.fast=(unsigned)parsed;break;
+        case LIS_MEM_THREADS:next.threads=(unsigned)parsed;break;
+        case LIS_MEM_DIRECT:next.direct_csr=(unsigned)parsed;break;
+        case LIS_MEM_ARENA:next.arena_target=(unsigned)parsed;break;
+        case LIS_MEM_LAZY:solver->krylov_lazy=(LIS_INT)parsed;return LIS_SUCCESS;
+        default:goto invalid;
+        }
+    }
+    next.configured=1;
+    solver->ilutp_memory=next;
+    return LIS_SUCCESS;
+invalid:
+    LIS_SETERR1(LIS_ERR_ILL_ARG,"invalid value for %s\n",lis_memory_option_names[id]);
+    return LIS_ERR_ILL_ARG;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solver_set_option"
 LIS_INT lis_solver_set_option(char *text, LIS_SOLVER solver)
@@ -6079,6 +6169,25 @@ LIS_INT lis_solver_set_option(char *text, LIS_SOLVER solver)
 		}
 		token+=len;
 	}
+    /* lis_text2args historically ignores a trailing key without a value.
+     * Reject that specifically for the new memory options. */
+    for(token=text;token && *token;){
+        size_t len;
+        const char *value;
+        int id;
+        token+=strspn(token," \t\n\r");
+        len=strcspn(token," \t\n\r");
+        if(!len)break;
+        id=lis_memory_option_id(token,len);
+        value=token+len;
+        value+=strspn(value," \t\n\r");
+        if(id>=0 && !*value){
+            LIS_SETERR1(LIS_ERR_ILL_ARG,"missing value for %s\n",lis_memory_option_names[id]);
+            if(solver)solver->retcode=LIS_ERR_ILL_ARG;
+            return LIS_ERR_ILL_ARG;
+        }
+        token=value+strcspn(value," \t\n\r");
+    }
 	err=lis_text2args(text,&args);
 	if(err)
 	{
@@ -6115,6 +6224,15 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	double double_value;
 
 	LIS_DEBUG_FUNC_IN;
+
+    {
+        int memory_id=lis_memory_option_id(arg1,strlen(arg1));
+        if(memory_id>=0){
+            err=lis_memory_option_set(solver,memory_id,arg2);
+            LIS_DEBUG_FUNC_OUT;
+            return err;
+        }
+    }
 
 	if( strcmp(arg1,"-mfamg_contact_aware")==0 )
 	{

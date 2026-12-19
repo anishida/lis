@@ -182,6 +182,8 @@ lis_solver_set_option_replace(
     solver->ilut_ras_view = fresh->ilut_ras_view;
     solver->mfamg_galerkin_cache_mib = fresh->mfamg_galerkin_cache_mib;
     solver->ilut_schur = fresh->ilut_schur;
+    solver->ilutp_memory = fresh->ilutp_memory;
+    solver->krylov_lazy = fresh->krylov_lazy;
     solver->ilutp_enabled = fresh->ilutp_enabled;
     solver->ilutp_threshold = fresh->ilutp_threshold;
     solver->ilutp_full = fresh->ilutp_full;
@@ -312,6 +314,11 @@ lis_solver_set_option_replace_if_changed(
                       solver->ilutp_full!=fresh->ilutp_full ||
                       solver->ilutp_full_limit!=fresh->ilutp_full_limit ||
                       solver->ilut_equil!=fresh->ilut_equil))
+        different = LIS_TRUE;
+
+    if(!different && (!lis_solver_ilutp_memory_equal(&solver->ilutp_memory,
+                                                     &fresh->ilutp_memory) ||
+                      solver->krylov_lazy!=fresh->krylov_lazy))
         different = LIS_TRUE;
 
     /* Include solver-specific GCRO-DR profile fields in comparisons. */

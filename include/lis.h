@@ -1047,6 +1047,14 @@ typedef LIS_INT (*LIS_SOLVER_CONVERGENCE_CALLBACK)(
 	LIS_INT residual_kind,
 	void *user_data);
 
+/* Experimental bounded ILUTP option state. Use lis_solver_set_option,
+ * not direct writes. Explicit options replace the entire legacy env group. */
+typedef struct {
+    uint64_t budget;
+    double drop_l, drop_u, store_l; /* -1: inherit uniform drop / zero storage */
+    unsigned int configured, consistent_drop, fast, threads, direct_csr, arena_target;
+} LIS_ILUTP_MEMORY_OPTIONS;
+
 struct LIS_SOLVER_STRUCT
 {
 	LIS_MATRIX A,Ah;
@@ -1242,6 +1250,9 @@ struct LIS_SOLVER_STRUCT
 	LIS_INT sequence_precon_ilut_ras_view, sequence_precon_mfamg_galerkin_cache_mib;
 	/* Opt-in local nonlinear terminal correction, appended for existing offsets. */
 	LIS_INT mfamg_terminal_spai, sequence_precon_mfamg_terminal_spai;
+    /* Appended experimental memory controls; no LIS_OPTIONS_LEN change. */
+    LIS_ILUTP_MEMORY_OPTIONS ilutp_memory, sequence_precon_ilutp_memory;
+    LIS_INT krylov_lazy; /* -1: legacy environment; 0 eager; 1 lazy CPU */
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

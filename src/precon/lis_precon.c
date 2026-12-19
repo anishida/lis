@@ -942,6 +942,17 @@ LIS_INT lis_precon_get_user_data(LIS_PRECON precon, void **user_data)
 #define __FUNC__ "lis_precon_validate_ilutp_mode"
 static LIS_INT lis_precon_validate_ilutp_mode(LIS_SOLVER solver,LIS_INT type)
 {
+    if(solver->ilutp_memory.configured && solver->ilutp_memory.budget &&
+       (type!=LIS_PRECON_TYPE_ILUT || solver->ilutp_enabled!=LIS_ILUTP_FP64 ||
+        solver->options[LIS_OPTIONS_ADDS] || solver->ilut_ras_overlap>=0 ||
+        solver->ilut_schur || solver->ilutp_full || solver->ilutp_symbolic ||
+        solver->ilutp_md || solver->ilutp_reuse || !solver->ilutp_threshold ||
+        solver->precon_half_mode!=LIS_PRECON_HALF_OFF))
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "-ilutp_budget requires incomplete global FP64 ILUTP (-p ilut -ilutp 1), without RAS/Schur/ADDS/reuse\n");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
     if(solver->ilutp_enabled==LIS_ILUTP_FP32 &&
        (type!=LIS_PRECON_TYPE_ILUT || solver->options[LIS_OPTIONS_ADDS]))
     {
