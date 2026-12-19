@@ -1,6 +1,7 @@
 /* Private FP64 basis allocator policy and resident trial regression.
  * No SDK or runtime is required for --policy-only. */
 #define _POSIX_C_SOURCE 200809L
+#define LIS_OPENCL_TEST_GMRES_BASIS_ALLOC 1
 #include "../src/matvec/lis_matvec_opencl.h"
 
 #define CHECK(expr) do { if(!(expr)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#expr); goto done; } } while(0)
@@ -54,21 +55,20 @@ done:
 /* Inject a driver allocation failure after V[0],Z[0],V[1],Z[1].
  * Track those real device buffers and require every one to be released
  * before returning from the trial, not only when destroying its state. */
-static clCreateBuffer_t *real_create;
 static clReleaseMemObject_t *real_release;
 static cl_mem live[4];
-static int fault_calls,fault_frees;
-static cl_mem CL_API_CALL fault_create(cl_context ctx,cl_mem_flags flags,size_t bytes,
-    void *host,cl_int *err)
+static int fault_active,fault_calls,fault_frees;
+static cl_mem lis_opencl_test_gmres_basis_create(lis_opencl_state *s,size_t bytes,cl_int *err)
 {
     cl_mem mem;
-    if(flags==CL_MEM_READ_WRITE && bytes==8*sizeof(cl_double) && !host) {
-        if(++fault_calls==5) {*err=CL_MEM_OBJECT_ALLOCATION_FAILURE;return NULL;}
-        mem=real_create(ctx,flags,bytes,host,err);
-        if(fault_calls<=4 && *err==CL_SUCCESS && mem)live[fault_calls-1]=mem;
-        return mem;
+    if(fault_active && ++fault_calls==5) {
+        *err=CL_MEM_OBJECT_ALLOCATION_FAILURE;
+        return NULL;
     }
-    return real_create(ctx,flags,bytes,host,err);
+    mem=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,err);
+    if(fault_active && fault_calls<=4 && *err==CL_SUCCESS && mem)
+        live[fault_calls-1]=mem;
+    return mem;
 }
 static cl_int CL_API_CALL fault_release(cl_mem mem)
 {
@@ -96,14 +96,15 @@ static int trial(int hard,int restart,int reject,int *iters,double *answer)
     ptr[N]=N;
     if(reject==2) {
         CHECK(lis_opencl_state_init(&s));
-        real_create=s.cl.clCreateBuffer;real_release=s.cl.clReleaseMemObject;
+        real_release=s.cl.clReleaseMemObject;
         fault_calls=fault_frees=0;memset(live,0,sizeof(live));
-        s.cl.clCreateBuffer=fault_create;s.cl.clReleaseMemObject=fault_release;
+        fault_active=1;s.cl.clReleaseMemObject=fault_release;
     }
     CHECK(lis_opencl_gmres_trial(&s,N,N,ptr,idx,val,b,r,NULL,x,1./norm,1e-10,
         200,restart,&iter,&res)==!reject);
     if(reject) {
         if(reject==2)CHECK(fault_calls==5 && fault_frees==4);
+        if(reject==3)CHECK(!s.context && !s.queue && !s.program);
         CHECK(iter==-123 && res==-123);
         for(i=0;i<N;++i)CHECK(x[i]==0.25);
     } else {
@@ -117,6 +118,7 @@ static int trial(int hard,int restart,int reject,int *iters,double *answer)
     }
     ok=1;
 done:
+    fault_active=0;
     lis_opencl_state_destroy(&s);
     return ok;
 }
@@ -125,29 +127,33 @@ int main(int argc,char **argv)
 {
     int hard,restart,i,eager,lazy;
     double x[8],y[8];
-    if(!policy())return 1;
+    CHECK(policy());
     puts("PASS: lazy basis allocator policy and allocation failure");
     if(argc==2 && !strcmp(argv[1],"--policy-only"))return 0;
-    if(setenv("LIS_OPENCL_GMRES_TRACE","1",1) ||
-       unsetenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"))return 1;
+    CHECK(!setenv("LIS_OPENCL_GMRES_TRACE","1",1));
+    CHECK(!setenv("LIS_OPENCL_GMRES_BASIS_TRACE","1",1));
+    CHECK(!unsetenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"));
     for(hard=0;hard<=2;++hard){
         restart=hard==1?2:8;
-        if(setenv("LIS_OPENCL_GMRES_LAZY","0",1) ||
-           !trial(hard,restart,0,&eager,x) ||
-           setenv("LIS_OPENCL_GMRES_LAZY","1",1) ||
-           !trial(hard,restart,0,&lazy,y) || eager!=lazy)return 1;
-        for(i=0;i<8;++i)if(fabs(x[i]-y[i])>1e-12)return 1;
+        CHECK(!setenv("LIS_OPENCL_GMRES_LAZY","0",1));
+        CHECK(trial(hard,restart,0,&eager,x));
+        CHECK(!setenv("LIS_OPENCL_GMRES_LAZY","1",1));
+        CHECK(trial(hard,restart,0,&lazy,y));
+        CHECK(eager==lazy);
+        for(i=0;i<8;++i)CHECK(fabs(x[i]-y[i])<=1e-12);
     }
     if(argc==2 && !strcmp(argv[1],"--optimized"))return 0;
     /* Reject after a completed Arnoldi step and after allocating Z[1]
      * but before V[2]; the next trial must start fresh. */
-    if(setenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES","256",1) ||
-       !trial(1,2,1,&lazy,y) ||
-       setenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES","bad",1) ||
-       !trial(1,2,1,&lazy,y) ||
-       unsetenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES") ||
-       !trial(1,2,2,&lazy,y) ||
-       !trial(1,2,0,&lazy,y))return 1;
+    CHECK(!setenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES","256",1));
+    CHECK(trial(1,2,1,&lazy,y));
+    CHECK(!setenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES","bad",1));
+    CHECK(trial(1,2,3,&lazy,y));
+    CHECK(!unsetenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"));
+    CHECK(trial(1,2,2,&lazy,y));
+    CHECK(trial(1,2,0,&lazy,y));
     puts("PASS: FP64 lazy basis early convergence, restart, rejection and recovery");
     return 0;
+done:
+    return 1;
 }

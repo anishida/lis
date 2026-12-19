@@ -25,9 +25,11 @@ trial; the existing CPU fallback starts from the original host guess.
 Host x is not published until independent original-CSR certification
 succeeds.
 
-`LIS_OPENCL_GMRES_TRACE=1` reports basis vector counts, bytes, effective
-capacity, acceptance and allocation/limit rejection; verbose mode
-reports the lazy trial summary. The settings are experimental
+`LIS_OPENCL_GMRES_BASIS_TRACE=1` reports basis vector counts, bytes,
+effective capacity, acceptance and allocation/limit rejection in both
+eager and lazy trials. Existing `LIS_OPENCL_GMRES_TRACE=1` and verbose
+mode also report the lazy summary when lazy mode is enabled, without
+adding an eager-basis line to the historical trace by default. The settings are experimental
 process-environment controls; do not mutate them concurrently with solves.
 
 The change applies to the shared non-recycling scalar FP64 kernel
@@ -43,5 +45,10 @@ device early convergence/restarts, rejection after partial growth and
 a fault-injected driver allocation failure with release tracking.
 `test_opencl_cg --lazy-basis` checks public solver certification with
 none/Jacobi/ILU/ILUT/MFAMG, and correct CPU fallback on a zero basis limit.
-The existing native ISAI qualification also enables lazy allocation.
+CI asserts accepted lazy-basis summaries for all ten public solves,
+qualifies eager and lazy native ISAI separately, exercises CGS2, batched
+updates, fused AXPY/NRM2 and norm reuse, and verifies that GCRO-DR/FGCRO-DR
+ignore the lazy payload limit and retain eager allocation. The driver
+allocation fault is injected only in the test translation unit, directly
+at the V/Z allocation seam, so unrelated scratch buffers cannot shift it.
 CI uses the software OpenCL runtime (PoCL), not a physical GPU.
