@@ -666,6 +666,44 @@ static inline int lis_opencl_mpi_recycle_workspace_ok(int n,int np,int nnz,int r
     return bytes<=UINT64_C(1024)*1024*1024;
 }
 
+/* Basis-only payload limit, not a free-device-memory estimate. Parse
+ * decimal bytes strictly (including an explicit zero-byte budget). */
+static inline int lis_opencl_gmres_basis_limit(const char *text,uint64_t *cap)
+{
+    uint64_t value=0;
+    if(!text) { *cap=UINT64_MAX; return 1; }
+    if(!*text)return 0;
+    for(;*text;++text) {
+        unsigned digit;
+        if(*text<'0' || *text>'9')return 0;
+        digit=(unsigned)(*text-'0');
+        if(value>(UINT64_MAX-digit)/10)return 0;
+        value=value*10+digit;
+    }
+    *cap=value;
+    return 1;
+}
+
+/* Return 1 on success, 0 on allocation failure, -1 on payload rejection.
+ * A successful slot is owned by the trial until its common cleanup. */
+static inline int lis_opencl_gmres_basis_ensure(lis_opencl_state *s,cl_mem *slot,
+    size_t bytes,uint64_t cap,uint64_t *allocated,int *count)
+{
+    cl_int err;
+    cl_mem buffer;
+    if(*slot)return 1;
+    if(*allocated>cap || (uint64_t)bytes>cap-*allocated)return -1;
+    buffer=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !buffer) {
+        if(buffer)s->cl.clReleaseMemObject(buffer);
+        return 0;
+    }
+    *slot=buffer;
+    *allocated+=(uint64_t)bytes;
+    ++*count;
+    return 1;
+}
+
 static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int n,int nnz,
     const int *ptr,const int *idx,const double *val,const double *b,
     const double *r0,const double *diagonal,double *x,double bnrm,double tol,
@@ -701,6 +739,11 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     int i,j,k,m,iter=0,used,ok=0;
     const char *trace_option=getenv("LIS_OPENCL_GMRES_TRACE");
     int trace=trace_option && !strcmp(trace_option,"1");
+    const char *lazy_option=getenv("LIS_OPENCL_GMRES_LAZY");
+    int lazy=lazy_option && !strcmp(lazy_option,"1") && !snapshot &&
+        !recycle_count && !recycle_target;
+    uint64_t basis_cap=UINT64_MAX,basis_bytes=0;
+    int basis_v=0,basis_z=0,basis_result=1;
     const char *fusion=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
     const char *orthog=getenv("LIS_OPENCL_GMRES_CGS2");
     const char *update=getenv("LIS_OPENCL_GMRES_BATCH_UPDATE");
@@ -769,6 +812,11 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     if(bld) reuse_norm=0;
     ld=(size_t)capacity+1;
     bytes=(size_t)n*sizeof(cl_double);
+    if(lazy && !lis_opencl_gmres_basis_limit(getenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"),&basis_cap)) {
+        if(trace || lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: invalid GMRES lazy basis byte limit\n");
+        return 0;
+    }
     h=malloc(ld*(size_t)m*sizeof(*h));
     g=malloc(ld*sizeof(*g));
     c=malloc((size_t)m*sizeof(*c));
@@ -824,12 +872,15 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
                               bytes,(void *)diagonal,&err);
         if (err!=CL_SUCCESS || !d) goto done;
     }
-    for (i=0;i<=m;++i) {
-        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
-        if (err!=CL_SUCCESS || !v[i]) goto done;
-        if (i<m) {
-            z[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
-            if (err!=CL_SUCCESS || !z[i]) goto done;
+    /* Eager allocation remains the default (and mandatory for recycling).
+     * Lazy mode starts with V[0]; each Arnoldi step grows V/Z only when
+     * needed, retaining the already allocated slots across restarts. */
+    for (i=0;i<=(lazy?0:m);++i) {
+        basis_result=lis_opencl_gmres_basis_ensure(s,&v[i],bytes,basis_cap,&basis_bytes,&basis_v);
+        if(basis_result!=1)goto done;
+        if (!lazy && i<m) {
+            basis_result=lis_opencl_gmres_basis_ensure(s,&z[i],bytes,basis_cap,&basis_bytes,&basis_z);
+            if(basis_result!=1)goto done;
         }
     }
     if(s->composite_isai || correction) {
@@ -878,6 +929,12 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         for (j=0;j<m && iter<maxiter;++j) {
             double *col=h+(size_t)j*ld;
             if(lis_opencl_trial_expired(deadline)) goto done;
+            if(lazy) {
+                basis_result=lis_opencl_gmres_basis_ensure(s,&z[j],bytes,basis_cap,&basis_bytes,&basis_z);
+                if(basis_result!=1)goto done;
+                basis_result=lis_opencl_gmres_basis_ensure(s,&v[j+1],bytes,basis_cap,&basis_bytes,&basis_v);
+                if(basis_result!=1)goto done;
+            }
             if(s->composite_isai && !correction) {
                 /* z1=M(r); r1=r-A*z1; z=z1+ISAI(r1).
                  * All vectors are disjoint, resident and in physical order. */
@@ -1120,6 +1177,9 @@ done:
     if(s->composite_isai && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: native MFAMG+ISAI applications=%zu accepted=%d\n",composite_applies,ok);
     if(trace) fprintf(stderr,"LIS OpenCL: GMRES trace phase=exit iter=%d budget=%d accepted=%d\n",iter,maxiter,ok);
+    if(trace || (lazy && lis_opencl_verbose()))
+        fprintf(stderr,"LIS OpenCL: GMRES basis lazy=%d v=%d z=%d bytes=%llu capacity=%d accepted=%d budget_reject=%d allocation_reject=%d\n",
+            lazy,basis_v,basis_z,(unsigned long long)basis_bytes,capacity,ok,basis_result<0,!basis_result);
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_TRIAL_CLEANUP);
     if (s->queue) s->cl.clFinish(s->queue);
     if (dx) s->cl.clReleaseMemObject(dx);

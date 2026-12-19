@@ -10,6 +10,7 @@ on:
       - "src/matvec/lis_matvec_csr.c"
       - "test/test_opencl_csr.c"
       - "test/test_opencl_cg.c"
+      - "test/test_opencl_lazy.c"
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -34,6 +35,8 @@ jobs:
       - name: Build native tests without linking OpenCL
         run: |
           cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_lazy.c -ldl -lm -o /tmp/opencl-lazy
+          /tmp/opencl-lazy --policy-only
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
           if readelf -d /tmp/opencl-csr /tmp/opencl-cg | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
@@ -68,7 +71,31 @@ jobs:
           CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
           make -C src -j2
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_lazy.c -ldl -lm -o /tmp/opencl-lazy
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
+      - name: Verify lazy FP64 Krylov allocation and certified CPU fallback
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          LIS_OPENCL_MIN_VERSION: auto
+          LIS_OPENCL_GMRES_TRACE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-lazy >/tmp/opencl-lazy.log 2>&1 || { cat /tmp/opencl-lazy.log; exit 1; }
+          cat /tmp/opencl-lazy.log
+          grep -q 'basis lazy=0 v=9 z=8 bytes=1088 capacity=8 accepted=1' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=2 z=1 bytes=192 capacity=8 accepted=1' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=3 z=2 bytes=320 capacity=2 accepted=1' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=2 z=2 bytes=256 capacity=2 accepted=0 budget_reject=1 allocation_reject=0' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=2 z=2 bytes=256 capacity=2 accepted=0 budget_reject=0 allocation_reject=1' /tmp/opencl-lazy.log
+          LIS_OPENCL_GMRES_CGS2=1 LIS_OPENCL_GMRES_BATCH_UPDATE=1 /tmp/opencl-lazy --optimized
+          LIS_OPENCL_GMRES_LAZY=1 /tmp/opencl-cg --lazy-basis --require-resident
+          LIS_OPENCL_GMRES_LAZY=1 LIS_OPENCL_GMRES_LAZY_MAX_BYTES=0 /tmp/opencl-cg --lazy-basis >/tmp/opencl-lazy-fallback.log 2>&1 || { cat /tmp/opencl-lazy-fallback.log; exit 1; }
+          cat /tmp/opencl-lazy-fallback.log
+          grep -q 'budget_reject=1' /tmp/opencl-lazy-fallback.log
+          grep -q 'trial rejected; retrying on CPU' /tmp/opencl-lazy-fallback.log
+          grep -q 'Resident lazy-basis certifications: 0/10' /tmp/opencl-lazy-fallback.log
       - name: Verify native grouped MFAMG and OpenCL export rejection
         run: |
           make -C test testmfamgfineagg
@@ -163,7 +190,7 @@ jobs:
             test "$(grep -c "native TNS degree=$degree applications=[1-9][0-9]* launches=[1-9][0-9]*" /tmp/tns.log)" = 6
           done
           LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/opencl-cg --tns
-          LIS_OPENCL_VERBOSE=1 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --isai --require-resident >/tmp/isai.log 2>&1 || { cat /tmp/isai.log; exit 1; }
+          LIS_OPENCL_VERBOSE=1 LIS_OPENCL_GMRES_LAZY=1 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --isai --require-resident >/tmp/isai.log 2>&1 || { cat /tmp/isai.log; exit 1; }
           cat /tmp/isai.log
           test "$(grep -c 'NATIVE_ISAI .*certification=1' /tmp/isai.log)" = 12
           test "$(grep -c 'native ISAI selected .*exact_factor_uploads=0' /tmp/isai.log)" = 12

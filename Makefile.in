@@ -819,7 +819,8 @@ EXTRA_DIST = test/bench_tracked_allocator.c doc/omp-fixed-blocks.md \
 	tools/install_opencl_autotools.sh \
 	tools/regenerate_opencl_autotools.sh \
 	doc/opencl-recycling-stage6.md \
-	tools/qualify_opencl_recycling.py
+	tools/qualify_opencl_recycling.py doc/opencl-lazy-gmres.md \
+	test/test_opencl_lazy.c
 man_MANS = doc/man/man1/lsolve.1 \
              doc/man/man1/esolve.1 \
              doc/man/man1/esolver.1 \
