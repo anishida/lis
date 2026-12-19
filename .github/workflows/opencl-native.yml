@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/opencl-native.yml"
+      # Includes lis_opencl_gmres.h (and the other private OpenCL headers).
       - "src/matvec/lis_opencl_*.h"
       - "src/matvec/lis_matvec_opencl.h"
       - "src/matvec/lis_matvec_csr.c"
@@ -99,10 +100,13 @@ jobs:
           grep -Eq 'GMRES/FGMRES reused restart norm reads=[1-9][0-9]*' /tmp/opencl-lazy-optimized.log
           LIS_OPENCL_GMRES_LAZY=1 /tmp/opencl-cg --lazy-basis --require-resident >/tmp/opencl-lazy-public.log 2>&1 || { cat /tmp/opencl-lazy-public.log; exit 1; }
           cat /tmp/opencl-lazy-public.log
+          # --lazy-basis: 2 methods x 4 preconditioners + 2 MFAMG solves.
+          # Enforce one device trial per solve, not merely at least one lazy trial.
           test "$(grep -c 'GMRES basis lazy=1 .*accepted=1 budget_reject=0 allocation_reject=0' /tmp/opencl-lazy-public.log)" = 10
           grep -q '^Resident lazy-basis certifications: 10/10$' /tmp/opencl-lazy-public.log
           LIS_OPENCL_GMRES_LAZY=1 LIS_OPENCL_GMRES_LAZY_MAX_BYTES=0 /tmp/opencl-cg --lazy-basis >/tmp/opencl-lazy-fallback.log 2>&1 || { cat /tmp/opencl-lazy-fallback.log; exit 1; }
           cat /tmp/opencl-lazy-fallback.log
+          # Same ten fixtures; each zero-cap trial must reject exactly once.
           test "$(grep -c 'GMRES basis lazy=1 v=0 z=0 bytes=0 .*accepted=0 budget_reject=1 allocation_reject=0' /tmp/opencl-lazy-fallback.log)" = 10
           grep -q 'trial rejected; retrying on CPU' /tmp/opencl-lazy-fallback.log
           grep -q 'Resident lazy-basis certifications: 0/10' /tmp/opencl-lazy-fallback.log
@@ -200,6 +204,7 @@ jobs:
             test "$(grep -c "native TNS degree=$degree applications=[1-9][0-9]* launches=[1-9][0-9]*" /tmp/tns.log)" = 6
           done
           LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/opencl-cg --tns
+          # --isai: 2 matrix sizes x 2 scaling modes x 3 right-hand sides = 12 trials per mode.
           for lazy in 0 1; do
             LIS_OPENCL_VERBOSE=1 LIS_OPENCL_GMRES_BASIS_TRACE=1 LIS_OPENCL_GMRES_LAZY="$lazy" LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --isai --require-resident >/tmp/isai.log 2>&1 || { cat /tmp/isai.log; exit 1; }
             cat /tmp/isai.log
@@ -249,6 +254,7 @@ jobs:
           cat /tmp/recycle.log
           test "$(grep -c 'resident GCRO-DR certified' /tmp/recycle.log)" = 4
           test "$(grep -c 'resident FGCRO-DR certified' /tmp/recycle.log)" = 6
+          # --recycle: four GCRO-DR + six FGCRO-DR certifications, one trial each.
           test "$(grep -c 'GMRES basis lazy=0 .*accepted=1 budget_reject=0 allocation_reject=0' /tmp/recycle.log)" = 10
           if grep -q 'GMRES basis lazy=1' /tmp/recycle.log; then exit 1; fi
           for policy in disabled budget; do

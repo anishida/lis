@@ -21,7 +21,10 @@ overflowing values reject the eligible device trial. This is not a
 limit on total device memory or a query for free VRAM: matrix buffers,
 preconditioners, work vectors, runtime overhead and host Krylov workspace
 are excluded. Allocation and kernel failures still reject the device
-trial; the existing CPU fallback starts from the original host guess.
+trial; the existing CPU fallback starts from the original host guess,
+not necessarily zero. A cap or allocation failure after some GPU
+iterations therefore discards their work and repeats the solve on CPU.
+Lazy mode does not silently reduce the restart capacity to fit the cap.
 Host x is not published until independent original-CSR certification
 succeeds.
 
