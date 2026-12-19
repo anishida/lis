@@ -1,7 +1,7 @@
 name: OpenCL Autotools and source archive
 on:
   push:
-    branches: ['develop', 'main', 'master']
+    branches: ['develop', 'main', 'master', 'pr/opencl-*']
     paths:
       - 'src/**'
       - 'include/**'
@@ -66,6 +66,7 @@ jobs:
           git status --porcelain=v1 --untracked-files=all > /tmp/opencl-autotools.status
           cat /tmp/opencl-autotools.status
           git diff --stat HEAD
+          git diff HEAD -- Makefile.in
           git diff --binary HEAD > /tmp/opencl-autotools.patch
           test "$rc" -eq 0
       - name: Save generated patch for review

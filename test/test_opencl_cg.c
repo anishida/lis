@@ -651,8 +651,8 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
     snprintf(options,sizeof(options),"-i %s -p mfamg -restart 8 %s "
         "-maxiter 150 -maxiter_noimp 0 -tol 1e-12 -scale none -print none "
         "-mfamg_block_size %d -mfamg_vcycle_smooth_steps 2",
-        flexible?"fgcrodr":"gcrodr",
-        flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",block);
+        flexible==2?"fgmres":flexible?"fgcrodr":"gcrodr",
+        flexible==2?"":flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",block);
     if(lis_solver_create(&solver) || lis_solver_set_option(options,solver) ||
        lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
     for(i=0;i<N;++i) {
@@ -693,6 +693,7 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
             rn=hypot(rn,b->value[i]-ax);bn=hypot(bn,b->value[i]);
         }
         if(!isfinite(rn) || !(bn>0) || rn/bn>1e-10) goto done;
+        if(flexible==2)continue; /* Ordinary FGMRES has no recycle invariants. */
         if(flexible) {
             if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
                lis_fgcrodr_get_policy_stats(solver,&cross,NULL,NULL,NULL) ||
@@ -718,8 +719,8 @@ done:
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);
     if(A) lis_matrix_destroy(A);
-    fprintf(rc?stderr:stdout,"%s: %s recycle MFAMG block=%d\n",rc?"FAIL":"PASS",
-        flexible?"FGCRO-DR":"GCRO-DR",block);
+    fprintf(rc?stderr:stdout,"%s: %s MFAMG block=%d\n",rc?"FAIL":"PASS",
+        flexible==2?"ordinary FGMRES":flexible?"FGCRO-DR recycle":"GCRO-DR recycle",block);
     return rc;
 }
 
@@ -870,9 +871,9 @@ done:
 
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0,factors=0,cache=0,amg=0,precision=0,ras_view=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0,factors=0,cache=0,amg=0,precision=0,ras_view=0,lazy_basis=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--sell-tune-layout-cache") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed") || !strcmp(argv[1],"--ras-view"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--sell-tune-layout-cache") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed") || !strcmp(argv[1],"--ras-view") || !strcmp(argv[1],"--lazy-basis"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
         else if(!strcmp(argv[1],"--sell-cache")) sell_cache=1;
@@ -889,6 +890,7 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[1],"--recycle-fp32")) precision=1;
         else if(!strcmp(argv[1],"--recycle-mixed")) precision=2;
         else if(!strcmp(argv[1],"--ras-view")) ras_view=1;
+        else if(!strcmp(argv[1],"--lazy-basis")) lazy_basis=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -911,6 +913,32 @@ int main(int argc,char **argv)
         lis_finalize();return 1;
     }
 #endif
+    if(lazy_basis) {
+        /* Direct GMRES/FGMRES with none, Jacobi, ILU and ILUT.
+         * Strict mode requires device certification; non-strict mode
+         * requires NO device certification (CPU fallback). */
+        for(method=2;method<=3;++method)for(pc=0;pc<4;++pc) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            unsigned long before=lis_opencl_certified_count();
+#endif
+            int result=solve_case(method,pc);
+            rc|=result;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            if(!result && lis_opencl_certified_count()-before==1ul)++certified;
+#endif
+        }
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        unsigned long before_mfamg=lis_opencl_certified_count();
+#endif
+        rc|=recycle_mfamg_sequence(strict,2,1);
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        certified+=(unsigned int)(lis_opencl_certified_count()-before_mfamg);
+#endif
+        if(certified!=(strict?10u:0u))rc=1;
+        printf("Resident lazy-basis certifications: %u/10\n",certified);
+        lis_finalize();
+        return rc;
+    }
     if(precision) {
         for(method=0;method<2;++method)for(pc=0;pc<2;++pc)
             rc|=recycle_precision_sequence(strict,method,pc,precision==2);
