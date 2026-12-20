@@ -125,18 +125,27 @@ FP32 uploads.
 * `map` maps and overwrites the destination via OpenCL.
 * `stage` maps a solve-local CL_MEM_ALLOC_HOST_PTR buffer and queues a copy
   into the original device buffer. One staging buffer is shared by the CSR
-  slots, grown when necessary, and released when the state is destroyed.
-  Allow extra memory for the largest uploaded slot; staging allocations
-  are not retained across solves.
+  slots. Growing it releases the old allocation before allocating the new
+  one, so at most one staging allocation is retained. Allow extra memory
+  for the largest uploaded slot.
 
-The map is blocking. Unmap and optional copy can overlap host snapshot
-creation. Completion is checked before marking each snapshot valid.
-A missing entry point, staging allocation failure or rejected map falls back
-to a blocking write. Later errors invalidate the slot and disable this GPU
-trial; the solve uses the CPU fallback instead of retrying the device write.
-A rejected unmap enqueue is retried without an event and the queue is
-drained; if the driver still rejects recovery, teardown makes a final
-attempt. A persistently failing driver cannot guarantee successful cleanup.
+The map is blocking; unmap and optional copy can overlap host snapshot
+creation. Completion is checked before marking each snapshot valid. Staging
+is released at state teardown, before the idle context cache is populated.
+Even with `LIS_OPENCL_RECYCLE=1`, only eligible recycle vectors and other
+explicitly cached resources can survive a solve, not the staging allocation
+or its rejected-size policy.
+
+**Failure handling.** A missing entry point, rejected allocation or rejected
+map falls back to a blocking write. If staging allocation or mapping fails,
+that size and larger requests bypass staging for the rest of the state;
+smaller requests may still try. This avoids repeated allocation/map overhead
+after a rejection, and the next solve starts with a fresh policy. Later
+errors invalidate the slot and disable the GPU trial; the solve falls back
+to CPU. Rejected unmap commands receive a bounded recovery attempt; persistent
+driver failure can prevent complete cleanup.
+
+**Measurements.**
 With `LIS_OPENCL_VERBOSE=1`, check for `CSR upload slot=2` and the actual mode
 followed by `complete`. A mapped pointer may refer to a driver-managed copy.
 Mapping and staging can be slower than blocking writes; measure on the

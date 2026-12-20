@@ -504,6 +504,8 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     double started=lis_opencl_profile_now(&s->profile);
     if (s->queue) {
         int unmapped=lis_opencl_csr_unmap_cleanup(s);
+        /* Drain even if unmap recovery failed; never publish caches from
+         * a state whose pending mapping could not be retired. */
         finished=s->cl.clFinish(s->queue)==CL_SUCCESS && unmapped;
     }
     lis_opencl_csr_staging_release(s);
@@ -965,13 +967,22 @@ static int lis_opencl_mapped_upload(lis_opencl_state *s, int slot,
     if(!api->clEnqueueMapBuffer || !api->clEnqueueUnmapMemObject ||
        !api->clWaitForEvents || (stage && !api->clEnqueueCopyBuffer)) return 0;
     if(stage) {
+        /* A rejected allocation/map may be transient or size-dependent.
+         * Avoid retrying that size or larger for this state, but permit
+         * smaller staging requests and preserve the write fallback. */
+        if(s->csr_staging_rejected_bytes && bytes>=s->csr_staging_rejected_bytes)
+            return 0;
         if(s->csr_staging_capacity<bytes) {
-            /* The previous buffer has no pending transfer. */
+            /* The previous buffer has no pending transfer. Release it first
+             * to bound peak staging memory to a single allocation. If growth
+             * fails, remember the requested size rather than reallocating on
+             * every subsequent changed-slot upload. */
             lis_opencl_csr_staging_release(s);
             buf=api->clCreateBuffer(s->context,CL_MEM_ALLOC_HOST_PTR|CL_MEM_READ_ONLY,
                                     bytes,NULL,&err);
             if(!buf || err!=CL_SUCCESS) {
                 if(buf) api->clReleaseMemObject(buf);
+                s->csr_staging_rejected_bytes=bytes;
                 return 0;
             }
             s->csr_staging=buf;
@@ -982,7 +993,10 @@ static int lis_opencl_mapped_upload(lis_opencl_state *s, int slot,
     ptr=api->clEnqueueMapBuffer(s->queue,buf,CL_TRUE,CL_MAP_WRITE_INVALIDATE_REGION,
                                 0,bytes,0,NULL,NULL,&err);
     if(!ptr || err!=CL_SUCCESS) {
-        if(stage) lis_opencl_csr_staging_release(s);
+        if(stage) {
+            lis_opencl_csr_staging_release(s);
+            s->csr_staging_rejected_bytes=bytes;
+        }
         return 0;
     }
     result=-1;
@@ -1025,6 +1039,8 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     const char *name=mode==LIS_CL_CSR_UPLOAD_MAP?"map":
                      mode==LIS_CL_CSR_UPLOAD_STAGE?"stage":"write";
     double started;
+    /* A disabled state is not allowed to publish another device snapshot,
+     * even if its old shadow matches or the requested policy is write. */
     if(s->disabled) return 0;
     if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
         return 1;

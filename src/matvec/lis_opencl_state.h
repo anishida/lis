@@ -340,6 +340,8 @@ typedef struct {
     int csr_upload_mode;
     cl_mem csr_staging;
     size_t csr_staging_capacity;
+    /* Smallest rejected staging request in this state; zero means none. */
+    size_t csr_staging_rejected_bytes;
     /* A successful map that still needs an accepted unmap. */
     cl_mem csr_mapped_buffer;
     void *csr_mapped_ptr;
