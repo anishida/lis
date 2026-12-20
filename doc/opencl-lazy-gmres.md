@@ -44,8 +44,11 @@ ineligible speculative trial may still fall back to the CPU.
 If automatic precision selection chooses a non-FP64 resident path with a
 positive limit, it falls back to CPU instead of ignoring the limit.
 
-This is not a
-limit on total device memory or a query for free VRAM: matrix buffers,
+The byte cap applies only to the requesting solver's device V/Z basis.
+It is not propagated to preconditioner child solvers and is **not
+enforced on the CPU**, including CPU fallback; host lazy allocation
+continues to follow `-krylov_lazy`. This is not a limit on total device
+memory or a query for free VRAM: matrix buffers,
 preconditioners, work vectors, runtime overhead and host Krylov workspace
 are excluded. Allocation and kernel failures still reject the device
 trial; the existing CPU fallback starts from the original host guess,
@@ -64,6 +67,11 @@ certified residual. A rejected trial leaves the host guess and history
 untouched, then CPU computes its own residual history. `-print mem`
 retains the existing CPU path. Full-solve adaptive FSAI/multi candidates
 fall back to CPU when output or a positive explicit cap is requested.
+The ordinary device policy and history pointer are passed locally to
+the trial, never retained in an OpenCL context or recycled snapshot.
+Only full-solve adaptive timing choices include the effective basis
+allocation/trace policy in their bounded cache keys. Factor/action-only
+preconditioner timing keys remain unaffected.
 
 Legacy controls remain compatible when no explicit policy is supplied:
 `LIS_OPENCL_GMRES_LAZY=1` enables lazy mode, and
@@ -95,6 +103,10 @@ updates, fused AXPY/NRM2 and norm reuse, and verifies that GCRO-DR/FGCRO-DR
 ignore the lazy payload limit and retain eager allocation. The driver
 allocation fault is injected only in the test translation unit, directly
 at the V/Z allocation seam, so unrelated scratch buffers cannot shift it.
+The private regression also reuses the same device context across
+explicit and legacy trials, verifying that rejected trials leave
+history and the original guess untouched. The policy-only test checks
+effective timing key equivalence, inequality and capacity rejection.
 CI uses the software OpenCL runtime (PoCL), not a physical GPU.
 
 The unified-policy regression (`test_opencl_cg --unified-lazy`) checks

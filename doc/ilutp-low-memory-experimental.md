@@ -33,6 +33,7 @@ existing public status `LIS_ERR_ILUTP_BUDGET = 7` is unchanged.
 | `-ilutp_drop_u` | [0,1] or `default` (uniform ILUT drop) | default |
 | `-ilutp_store_l` | [0,1] or `default` (zero) | default |
 | `-krylov_lazy` | 0 eager / 1 lazy CPU and eligible FP64 OpenCL GMRES/FGMRES | 0 if no legacy flag |
+| `-opencl_krylov_lazy_max_bytes` | Unsigned decimal 64-bit device V/Z payload cap; 0 unlimited | 0 |
 
 Setting **any** of the nine ILUTP memory options makes the entire ILUTP
 memory group solver-local: no legacy values are mixed into it. Provide
@@ -51,7 +52,12 @@ Exceeding the retained-slot cap returns `LIS_ERR_ILUTP_BUDGET`, distinct from
 actual allocation failure (`LIS_OUT_OF_MEMORY`).
 The separate `-krylov_lazy` option overrides the legacy CPU and eligible OpenCL lazy switches;
 the internal sentinel -1 means consult the legacy switch for the chosen solver,
-not a valid public option value. Unsupported precision/builds remain eager. See [OpenCL lazy GMRES/FGMRES](opencl-lazy-gmres.md) for the separate device V/Z payload limit and diagnostics.
+not a valid public option value. Unsupported precision/builds remain eager.
+The OpenCL byte cap does not limit host memory or CPU fallback. Explicit
+zero means unlimited, unlike legacy `LIS_OPENCL_GMRES_LAZY_MAX_BYTES=0`,
+which rejects even V[0]. A positive cap in an unsupported configuration
+returns `LIS_ERR_NOT_IMPLEMENTED`. See [OpenCL lazy GMRES/FGMRES](opencl-lazy-gmres.md)
+for eligibility, the device V/Z payload limit and diagnostics.
 
 `lis_solver_set_option` updates the current solver incrementally, as for
 existing options: values accepted before a later invalid value may remain
@@ -77,8 +83,10 @@ trace variable. The two groups are independent: an explicit ILUTP group
 ignores legacy ILUTP diagnostics, and an explicit `-krylov_lazy` ignores
 legacy CPU and device Krylov basis diagnostics. The other, unconfigured group still reads
 its legacy settings. Hybrid, extracted RAS (including Schur), and
-MFAMG_ILUTP child solvers inherit the current policy; a direct RAS view
-uses its parent policy directly. Deprecation does not remove any legacy
+MFAMG_ILUTP child solvers inherit the ILUTP memory policy and lazy
+enable switch; a direct RAS view uses its parent policy directly.
+The OpenCL byte cap stays local to the solver whose device basis it
+limits; it is not inherited by internal preconditioner children. Deprecation does not remove any legacy
 control in this PR.
 
 ## Supported initial scope

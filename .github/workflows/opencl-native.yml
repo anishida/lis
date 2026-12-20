@@ -118,6 +118,7 @@ jobs:
           grep -q 'basis lazy=1 v=5 z=4 bytes=576 capacity=8 accepted=1' /tmp/opencl-lazy.log
           grep -q 'basis lazy=1 v=2 z=2 bytes=256 capacity=2 accepted=0 budget_reject=1 allocation_reject=0' /tmp/opencl-lazy.log
           grep -q 'basis lazy=1 v=2 z=2 bytes=256 capacity=2 accepted=0 budget_reject=0 allocation_reject=1' /tmp/opencl-lazy.log
+          grep -q '^PASS: FP64 scoped Krylov policy and transactional history on reused state$' /tmp/opencl-lazy.log
           LIS_OPENCL_GMRES_CGS2=1 LIS_OPENCL_GMRES_BATCH_UPDATE=1 LIS_OPENCL_GMRES_FUSED_NORM=1 LIS_OPENCL_GMRES_REUSE_NORM=1 /tmp/opencl-lazy --optimized >/tmp/opencl-lazy-optimized.log 2>&1 || { cat /tmp/opencl-lazy-optimized.log; exit 1; }
           cat /tmp/opencl-lazy-optimized.log
           grep -q 'basis lazy=1 v=5 z=4 bytes=576 capacity=8 accepted=1' /tmp/opencl-lazy-optimized.log

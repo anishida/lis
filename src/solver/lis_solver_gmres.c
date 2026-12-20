@@ -120,12 +120,14 @@ static int lis_lazy_workspace_trace(LIS_SOLVER solver)
 static int lis186_lazy_gmres(LIS_SOLVER solver)
 {
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    const char *opt;
+    int enabled;
 #ifdef LIS_OPENCL_GMRES_ENABLED
     if(solver->krylov_lazy<0)return 0; /* preserve historical host legacy behavior */
 #endif
-    const char *opt=solver->krylov_lazy>=0 ? NULL : getenv("LIS186_LAZY_GMRES");
-    int enabled=solver->krylov_lazy>=0 ? solver->krylov_lazy : (opt && !strcmp(opt,"1"));
-    return solver->precision==LIS_PRECISION_DEFAULT && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_GMRES && enabled;
+    opt=solver->krylov_lazy>=0 ? NULL : getenv("LIS186_LAZY_GMRES");
+    enabled=solver->krylov_lazy>=0 ? solver->krylov_lazy : (opt && !strcmp(opt,"1"));
+    return solver->precision==LIS_PRECISION_DOUBLE && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_GMRES && enabled;
 #else
     (void)solver;return 0;
 #endif
@@ -1513,12 +1515,14 @@ LIS_INT lis_fgmres_check_params(LIS_SOLVER solver)
 static int lis183_lazy_fgmres(LIS_SOLVER solver)
 {
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    const char *opt;
+    int enabled;
 #ifdef LIS_OPENCL_GMRES_ENABLED
     if(solver->krylov_lazy<0)return 0; /* preserve historical host legacy behavior */
 #endif
-    const char *opt=solver->krylov_lazy>=0 ? NULL : getenv("LIS183_LAZY_FGMRES");
-    int enabled=solver->krylov_lazy>=0 ? solver->krylov_lazy : (opt && !strcmp(opt,"1"));
-    return solver->precision==LIS_PRECISION_DEFAULT && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES && enabled;
+    opt=solver->krylov_lazy>=0 ? NULL : getenv("LIS183_LAZY_FGMRES");
+    enabled=solver->krylov_lazy>=0 ? solver->krylov_lazy : (opt && !strcmp(opt,"1"));
+    return solver->precision==LIS_PRECISION_DOUBLE && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES && enabled;
 #else
     (void)solver;return 0;
 #endif

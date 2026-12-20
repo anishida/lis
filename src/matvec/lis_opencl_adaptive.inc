@@ -245,7 +245,7 @@ static int lis_opencl_precon_execution_key(unsigned char *dst,size_t *used,size_
 }
 
 static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,size_t capacity,LIS_SOLVER solver,
-    const double *r,int budget,int policy_tag)
+    const double *r,int budget,int policy_tag,const lis_opencl_gmres_options *basis)
 {
     LIS_MATRIX A=solver->A;LIS_PRECON pc=solver->precon;
     int n=A->n,k,i,counts[6]={A->n,A->nnz,budget,
@@ -259,9 +259,9 @@ static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,size_t cap
     ni=(size_t)n*sizeof(int);nd=(size_t)n*sizeof(double);
 #define LIS_PRECON_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,capacity,(p),(b)))return 0; } while(0)
     LIS_PRECON_KEY_ADD(counts,sizeof(counts));
-    LIS_PRECON_KEY_ADD(&solver->krylov_lazy,sizeof(solver->krylov_lazy));
-    LIS_PRECON_KEY_ADD(&solver->opencl_krylov_lazy_max_bytes,sizeof(solver->opencl_krylov_lazy_max_bytes));
-    LIS_PRECON_KEY_ADD(&solver->opencl_krylov_lazy_cap_configured,sizeof(solver->opencl_krylov_lazy_cap_configured));
+    /* Tag 43 measures complete solves. Tags 0..3 measure only
+     * preconditioner actions and must not depend on basis allocation. */
+    if(policy_tag==43 && !lis_opencl_gmres_basis_key(dst,used,capacity,basis))return 0;
     if(!lis_opencl_precon_execution_key(dst,used,capacity))return 0;
     LIS_PRECON_KEY_ADD(&solver->tol,sizeof(solver->tol));
     if(!revalidate){LIS_PRECON_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));}
@@ -303,9 +303,9 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
     /* First narrow policy excludes cooperative dispatch and only caches
      * complete full-pilot choices with exactly matching inputs. */
     if(cache && lis_opencl_cache_enabled(s) && !s->ilu.cooperative_enabled &&
-       budget>=8 && lis_opencl_precon_key_fill(NULL,&bytes,LIS_OPENCL_PRECON_KEY_MAX,solver,r,budget,tag)){
+       budget>=8 && lis_opencl_precon_key_fill(NULL,&bytes,LIS_OPENCL_PRECON_KEY_MAX,solver,r,budget,tag,NULL)){
         key=malloc(bytes);
-        if(key && (!lis_opencl_precon_key_fill(key,&actual,bytes,solver,r,budget,tag) || actual!=bytes)){
+        if(key && (!lis_opencl_precon_key_fill(key,&actual,bytes,solver,r,budget,tag,NULL) || actual!=bytes)){
             free(key);key=NULL;
         }
     }
@@ -373,7 +373,7 @@ static int lis_opencl_adaptive_fsai_eligible(LIS_MATRIX A,const double *d)
  * Include the actual Jacobi diagonal, original matrix and complete
  * solve input. No approximate RHS equivalence or borrowed pointers. */
 static int lis_opencl_adaptive_fsai_key(unsigned char *dst,size_t *used,size_t capacity,LIS_SOLVER solver,
-    const double *r,const double *d,int budget)
+    const double *r,const double *d,int budget,const lis_opencl_gmres_options *basis)
 {
     LIS_MATRIX A=solver->A;
     int n=A->n,counts[6]={n,A->nnz,budget,
@@ -384,9 +384,8 @@ static int lis_opencl_adaptive_fsai_key(unsigned char *dst,size_t *used,size_t c
        !isfinite(solver->tol) || !isfinite(solver->bnrm))return 0;
 #define LIS_FSAI_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,capacity,(p),(b)))return 0; } while(0)
     LIS_FSAI_KEY_ADD(counts,sizeof(counts));
-    LIS_FSAI_KEY_ADD(&solver->krylov_lazy,sizeof(solver->krylov_lazy));
-    LIS_FSAI_KEY_ADD(&solver->opencl_krylov_lazy_max_bytes,sizeof(solver->opencl_krylov_lazy_max_bytes));
-    LIS_FSAI_KEY_ADD(&solver->opencl_krylov_lazy_cap_configured,sizeof(solver->opencl_krylov_lazy_cap_configured));
+    /* Retains a full-solve timing decision, not a factor. */
+    if(!lis_opencl_gmres_basis_key(dst,used,capacity,basis))return 0;
     if(!lis_opencl_precon_execution_key(dst,used,capacity))return 0;
     LIS_FSAI_KEY_ADD(&solver->tol,sizeof(solver->tol));
     LIS_FSAI_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));
@@ -461,7 +460,7 @@ static int lis_opencl_adaptive_recover_baseline(lis_opencl_state *s,LIS_SOLVER s
  * can retain the independently recertified first baseline. This experiment does
  * not claim to save time on the first solve. */
 static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
-    const double *r,const double *d,int budget,int retain,int *iterations,double *residual)
+    const double *r,const double *d,int budget,int retain,int *iterations,double *residual,const lis_opencl_gmres_options *basis)
 {
     LIS_MATRIX A=solver->A;
     int n=A->n,limit=budget<64?budget:64,mode,its[3]={0,0,0},ok=0,chosen=0,baseline_ok=0;
@@ -480,9 +479,9 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
     s->cache_allowed=retain;
     if(!lis_opencl_state_init(s))goto done;
     if(retain && lis_opencl_cache_enabled(s) &&
-       lis_opencl_adaptive_fsai_key(NULL,&keybytes,LIS_OPENCL_PRECON_KEY_MAX,solver,r,d,budget)){
+       lis_opencl_adaptive_fsai_key(NULL,&keybytes,LIS_OPENCL_PRECON_KEY_MAX,solver,r,d,budget,basis)){
         key=malloc(keybytes);
-        if(key && (!lis_opencl_adaptive_fsai_key(key,&actual,keybytes,solver,r,d,budget) || actual!=keybytes)){
+        if(key && (!lis_opencl_adaptive_fsai_key(key,&actual,keybytes,solver,r,d,budget,basis) || actual!=keybytes)){
             free(key);key=NULL;
         }
     }
@@ -494,9 +493,9 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
         start=lis_opencl_spmv_tune_now();
         if(chosen && !lis_opencl_fsai_setup(s,n,A->nnz,A->ptr,A->index,A->value,3))goto done;
         if(lis_opencl_adaptive_fault("cache",0))goto done;
-        if(!lis_opencl_gmres_trial(s,n,A->nnz,A->ptr,A->index,A->value,
+        if(!lis_opencl_gmres_trial_with_policy(s,n,A->nnz,A->ptr,A->index,A->value,
                 solver->b->value,r,chosen?NULL:d,base,solver->bnrm,solver->tol,limit,
-                solver->options[LIS_OPTIONS_RESTART],&its[0],&res[0]) ||
+                solver->options[LIS_OPTIONS_RESTART],&its[0],&res[0],basis) ||
            s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
         end=lis_opencl_spmv_tune_now();
         if(s->disabled || !isfinite(start) || start<0. || !isfinite(end) || end<=start ||
@@ -521,9 +520,9 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
         if(lis_opencl_adaptive_fault("setup",mode) ||
            (mode==1 && !lis_opencl_fsai_setup(s,n,A->nnz,A->ptr,A->index,A->value,3)))goto done;
         if(lis_opencl_adaptive_fault("solve",mode))goto done;
-        if(!lis_opencl_gmres_trial(s,n,A->nnz,A->ptr,A->index,A->value,
+        if(!lis_opencl_gmres_trial_with_policy(s,n,A->nnz,A->ptr,A->index,A->value,
                 solver->b->value,r,mode==1?NULL:d,out,solver->bnrm,solver->tol,limit,
-                solver->options[LIS_OPTIONS_RESTART],&its[mode],&res[mode]) ||
+                solver->options[LIS_OPTIONS_RESTART],&its[mode],&res[mode],basis) ||
            s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
         end=lis_opencl_spmv_tune_now();
         if(lis_opencl_adaptive_fault("result",mode))res[mode]=NAN;
@@ -570,7 +569,7 @@ done:
  * The measured setup includes native factor upload but not the common
  * host ILUT construction or context initialization. */
 static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver,
-    const double *r,int budget,int retain,int *iterations,double *residual)
+    const double *r,int budget,int retain,int *iterations,double *residual,const lis_opencl_gmres_options *basis)
 {
     static const char *const names[]={"exact-first","tns","isai","parilut","exact-last"};
     LIS_MATRIX A=solver->A;LIS_PRECON pc=solver->precon;
@@ -597,9 +596,9 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
     s->cache_allowed=retain;
     if(!lis_opencl_state_init(s) || limit<8)goto done;
     if(retain && lis_opencl_cache_enabled(s) &&
-       lis_opencl_precon_key_fill(NULL,&keybytes,LIS_OPENCL_PRECON_KEY_MAX,solver,r,budget,43)){
+       lis_opencl_precon_key_fill(NULL,&keybytes,LIS_OPENCL_PRECON_KEY_MAX,solver,r,budget,43,basis)){
         key=malloc(keybytes);
-        if(key && (!lis_opencl_precon_key_fill(key,&actual,keybytes,solver,r,budget,43) || actual!=keybytes)){
+        if(key && (!lis_opencl_precon_key_fill(key,&actual,keybytes,solver,r,budget,43,basis) || actual!=keybytes)){
             free(key);key=NULL;
         }
     }
@@ -631,9 +630,9 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
            !!s->ilu.tns_enabled!=(mode==1) || !!s->ilu.isai_enabled!=(mode==2) ||
            !!s->ilu.parilut_enabled!=(mode==3))goto done;
         if(hit?lis_opencl_adaptive_fault("cache",0):lis_opencl_adaptive_fault("solve",mode))goto done;
-        if(!lis_opencl_gmres_trial(s,n,A->nnz,A->ptr,A->index,A->value,
+        if(!lis_opencl_gmres_trial_with_policy(s,n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r,NULL,out,solver->bnrm,solver->tol,limit,
-            solver->options[LIS_OPTIONS_RESTART],&its[mode],&res[mode]) ||
+            solver->options[LIS_OPTIONS_RESTART],&its[mode],&res[mode],basis) ||
            s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
         end=lis_opencl_spmv_tune_now();
         applies=mode==1?s->ilu.tns_applies:mode==2?s->ilu.isai_applies:s->ilu.direct_applies;

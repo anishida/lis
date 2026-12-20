@@ -684,28 +684,56 @@ static inline int lis_opencl_gmres_basis_limit(const char *text,uint64_t *cap)
     return 1;
 }
 
+/* Only an ordinary scalar solve supplies this stack-owned policy. No
+ * context/cache/recycling state can retain its options or history pointer. */
+typedef struct {
+    int lazy; /* -1: legacy switch */
+    int cap_configured,print;
+    uint64_t max_bytes;
+    double *history_out;
+} lis_opencl_gmres_options;
+
 /* Resolve the lazy option and diagnostic policy once, before trial allocation.
  * Explicit lazy mode replaces the legacy flag and cap together; the standalone
  * cap option also overrides the legacy cap, with explicit zero meaning unlimited. */
-static inline int lis_opencl_gmres_basis_policy(const lis_opencl_state *s,int eligible,
+static inline int lis_opencl_gmres_basis_policy(const lis_opencl_gmres_options *options,int eligible,
     int *lazy,int *basis_trace,uint64_t *cap)
 {
-    const int explicit_policy=s && s->gmres_basis_explicit;
-    const char *legacy_lazy=explicit_policy && s->gmres_basis_lazy>=0 ? NULL :
+    const int explicit_policy=eligible && options!=NULL;
+    const char *legacy_lazy=explicit_policy && options->lazy>=0 ? NULL :
         getenv("LIS_OPENCL_GMRES_LAZY");
     const char *legacy_trace=explicit_policy ? NULL : getenv("LIS_OPENCL_GMRES_BASIS_TRACE");
-    *lazy=eligible && (explicit_policy && s->gmres_basis_lazy>=0 ?
-        s->gmres_basis_lazy==1 : legacy_lazy && !strcmp(legacy_lazy,"1"));
-    *basis_trace=explicit_policy ? s->gmres_basis_print :
+    *lazy=eligible && (explicit_policy && options->lazy>=0 ?
+        options->lazy==1 : legacy_lazy && !strcmp(legacy_lazy,"1"));
+    *basis_trace=explicit_policy ? options->print :
         legacy_trace && !strcmp(legacy_trace,"1");
     *cap=UINT64_MAX;
     if(!*lazy)return 1;
     if(explicit_policy) {
-        if(s->gmres_basis_cap_set && s->gmres_basis_max_bytes)
-            *cap=s->gmres_basis_max_bytes;
+        if(options->cap_configured && options->max_bytes)
+            *cap=options->max_bytes;
         return 1;
     }
     return lis_opencl_gmres_basis_limit(getenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"),cap);
+}
+
+/* Full-solve timing choices (not reusable numerical factors) depend on
+ * allocation and trace policy. Serialize effective values, so equivalent
+ * explicit/legacy profiles share a key. The bounded append keeps the
+ * existing two-pass cache size contract. */
+static inline int lis_opencl_gmres_basis_key(unsigned char *dst,size_t *used,
+    size_t capacity,const lis_opencl_gmres_options *options)
+{
+    int lazy,summary,trace;
+    uint64_t cap;
+    const char *v=getenv("LIS_OPENCL_GMRES_TRACE");
+    if(!lis_opencl_gmres_basis_policy(options,1,&lazy,&summary,&cap))return 0;
+    trace=v && !strcmp(v,"1");
+    if(!options && lazy && (trace || lis_opencl_verbose()))summary=1;
+    return lis_opencl_precon_key_append(dst,used,capacity,&lazy,sizeof(lazy)) &&
+        lis_opencl_precon_key_append(dst,used,capacity,&summary,sizeof(summary)) &&
+        lis_opencl_precon_key_append(dst,used,capacity,&trace,sizeof(trace)) &&
+        lis_opencl_precon_key_append(dst,used,capacity,&cap,sizeof(cap));
 }
 
 /* Compile-time unit-test seam: fault injection targets only V/Z allocation,
@@ -739,13 +767,13 @@ static inline int lis_opencl_gmres_basis_ensure(lis_opencl_state *s,cl_mem *slot
     return 1;
 }
 
-static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int n,int nnz,
+static inline int lis_opencl_gmres_trial_policy_impl(lis_opencl_state *s,int n,int nnz,
     const int *ptr,const int *idx,const double *val,const double *b,
     const double *r0,const double *diagonal,double *x,double bnrm,double tol,
     int maxiter,int restart,int *iterations,double *residual,
     int recycle_count,const double *const *recycle_seed,
     int recycle_target,lis_opencl_ritz_selector select,int *updates_out,
-    lis_opencl_recycle_export *snapshot)
+    lis_opencl_recycle_export *snapshot,const lis_opencl_gmres_options *options)
 {
     enum { LIMIT=LIS_OPENCL_GMRES_LIMIT };
     cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
@@ -777,8 +805,9 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     int basis_trace=0,lazy=0;
     uint64_t basis_cap=UINT64_MAX,basis_bytes=0;
     double *history=NULL; /* private until the original-CSR certificate passes */
-    double *history_out=s?s->gmres_history_out:NULL;
-    const int explicit_policy=s && s->gmres_basis_explicit;
+    const int eligible=!snapshot && !recycle_count && !recycle_target;
+    const int explicit_policy=eligible && options!=NULL;
+    double *history_out=explicit_policy?options->history_out:NULL;
     int basis_v=0,basis_z=0,basis_result=1;
     const char *fusion=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
     const char *orthog=getenv("LIS_OPENCL_GMRES_CGS2");
@@ -850,7 +879,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     bytes=(size_t)n*sizeof(cl_double);
     /* All trial-owned host/device allocations and profiling begin below.
      * Invalid policy can return without cleanup or changing caller state. */
-    if(!lis_opencl_gmres_basis_policy(s,!snapshot && !recycle_count && !recycle_target,
+    if(!lis_opencl_gmres_basis_policy(options,eligible,
             &lazy,&basis_trace,&basis_cap)) {
         if(trace || basis_trace || lis_opencl_verbose())
             fprintf(stderr,"LIS OpenCL: invalid GMRES lazy basis byte limit\n");
@@ -1255,6 +1284,31 @@ done:
     free(history); free(bc); free(candidate); free(h); free(g); free(c); free(sn);
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,-1);
     return ok;
+}
+
+/* All recycle/snapshot callers retain the legacy policy and can never
+ * inherit a borrowed history pointer from an ordinary resident solve. */
+static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int n,int nnz,
+    const int *ptr,const int *idx,const double *val,const double *b,
+    const double *r0,const double *diagonal,double *x,double bnrm,double tol,
+    int maxiter,int restart,int *iterations,double *residual,
+    int recycle_count,const double *const *recycle_seed,
+    int recycle_target,lis_opencl_ritz_selector select,int *updates_out,
+    lis_opencl_recycle_export *snapshot)
+{
+    return lis_opencl_gmres_trial_policy_impl(s,n,nnz,ptr,idx,val,b,r0,diagonal,x,
+        bnrm,tol,maxiter,restart,iterations,residual,recycle_count,recycle_seed,
+        recycle_target,select,updates_out,snapshot,NULL);
+}
+
+static inline int lis_opencl_gmres_trial_with_policy(lis_opencl_state *s,int n,int nnz,
+    const int *ptr,const int *idx,const double *val,const double *b,
+    const double *r0,const double *diagonal,double *x,double bnrm,double tol,
+    int maxiter,int restart,int *iterations,double *residual,
+    const lis_opencl_gmres_options *options)
+{
+    return lis_opencl_gmres_trial_policy_impl(s,n,nnz,ptr,idx,val,b,r0,diagonal,x,
+        bnrm,tol,maxiter,restart,iterations,residual,0,NULL,0,NULL,NULL,NULL,options);
 }
 
 /* Private dynamic entry point without a persistent snapshot. */

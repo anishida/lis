@@ -420,6 +420,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     double resid,profile_started;
     int output=solver->options[LIS_OPTIONS_OUTPUT];
     int basis_explicit=method>=2 && (solver->krylov_lazy>=0 || solver->opencl_krylov_lazy_cap_configured);
+    lis_opencl_gmres_options basis_options;
+    const lis_opencl_gmres_options *basis=NULL;
     /* Legacy output eligibility is unchanged. For explicit FP64 policy,
      * the ordinary trial can publish its accepted residual history. */
     int basis_output=basis_explicit && solver->rhistory && (output==LIS_PRINT_OUT || output==LIS_PRINT_ALL);
@@ -556,6 +558,10 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     auto_fsai=auto_precon && (!strcmp(auto_precon,"fsai") || !strcmp(auto_precon,"fsai-cache"));
     auto_multi=auto_precon && (!strcmp(auto_precon,"multi") || !strcmp(auto_precon,"multi-cache"));
+    /* Full-solve timing oracles do not publish per-candidate histories.
+     * Keep their existing print eligibility; with output or a positive
+     * explicit cap use CPU. Both adaptive flags are resolved above. */
+    if((basis_output || solver->opencl_krylov_lazy_max_bytes) && (auto_fsai || auto_multi))return 0;
     if(auto_precon){
         if(!strcmp(auto_precon,"block3"))block_size=3;
         else if(!strcmp(auto_precon,"block6"))block_size=6;
@@ -663,16 +669,6 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations (%s)\n",name,iter,mode==1?"FP32":"mixed");
         return 1;
     }
-    if(method>=2) {
-        state->gmres_basis_explicit=basis_explicit;
-        state->gmres_basis_lazy=solver->krylov_lazy;
-        state->gmres_basis_cap_set=solver->opencl_krylov_lazy_cap_configured;
-        state->gmres_basis_max_bytes=solver->opencl_krylov_lazy_max_bytes;
-        state->gmres_basis_print=!!(output&LIS_PRINT_OUT);
-    }
-    /* Full-solve timing oracles do not publish per-candidate histories.
-     * Keep their existing print eligibility; with output use CPU instead. */
-    if((basis_output || solver->opencl_krylov_lazy_max_bytes) && (auto_fsai || auto_multi))return 0;
     state->cache_allowed=!composite;
     if(!ilu && !amg && !getenv("LIS_OPENCL_DEVICES") && lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) &&
        !lis_opencl_fp64_proxy(state,A,r->value,diagonal)){
@@ -796,17 +792,23 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     lis_opencl_profile_begin(&state->profile);
     profile_started=lis_opencl_profile_now(&state->profile);
+    if(basis_explicit) {
+        basis_options.lazy=solver->krylov_lazy;
+        basis_options.cap_configured=solver->opencl_krylov_lazy_cap_configured;
+        basis_options.max_bytes=solver->opencl_krylov_lazy_max_bytes;
+        basis_options.print=!!(output&LIS_PRINT_OUT);
+        basis_options.history_out=basis_output?solver->rhistory:NULL;
+        basis=&basis_options;
+    }
     if(auto_fsai)
-        accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,!strcmp(auto_precon,"fsai-cache"),&iter,&resid);
+        accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,!strcmp(auto_precon,"fsai-cache"),&iter,&resid,basis);
     else if(auto_multi)
-        accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,!strcmp(auto_precon,"multi-cache"),&iter,&resid);
+        accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,!strcmp(auto_precon,"multi-cache"),&iter,&resid,basis);
     else if (method >= 2) {
-        state->gmres_history_out=basis_output?solver->rhistory:NULL;
-        accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
+        accepted = lis_opencl_gmres_trial_with_policy(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,
-            solver->options[LIS_OPTIONS_RESTART],&iter,&resid);
-        state->gmres_history_out=NULL;
+            solver->options[LIS_OPTIONS_RESTART],&iter,&resid,basis);
         if(accepted && basis_output && solver->rhistory) {
             int k;
             for(k=1;k<=iter;++k)lis_print_rhistory(A->comm,k,solver->rhistory[k]);

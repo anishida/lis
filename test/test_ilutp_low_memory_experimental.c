@@ -608,11 +608,14 @@ static int hybrid_lazy_options_case(LIS_MATRIX A)
         test_env("LIS186_LAZY_GMRES",lazy?"0":"1");
         if(lis_solver_create(&s)||
            lis_solver_set_option("-i fgmres -p hybrid -hybrid_i gmres -hybrid_p ilut "
-             "-hybrid_maxiter 3 -hybrid_restart 12 -ilutp 1 -ilutp_budget 0 -scale none",s)||
+             "-hybrid_maxiter 3 -hybrid_restart 12 -ilutp 1 -ilutp_budget 0 -scale none "
+             "-opencl_krylov_lazy_max_bytes 0",s)||
            lis_solver_set_option(lazy?"-krylov_lazy 1":"-krylov_lazy 0",s))goto done;
         s->A=A;
         if(lis_precon_create(s,&pc)||!(inner=pc->solver)||
-           inner->krylov_lazy!=lazy||inner->options[LIS_OPTIONS_RESTART]!=12||
+           inner->krylov_lazy!=lazy||!s->opencl_krylov_lazy_cap_configured||
+           inner->opencl_krylov_lazy_cap_configured||inner->opencl_krylov_lazy_max_bytes||
+           inner->options[LIS_OPTIONS_RESTART]!=12||
            inner->worklen!=17||!inner->work||!lis_is_malloc(inner->work))goto done;
         for(LIS_INT k=1;k<inner->worklen;k++)if(inner->work[k]){
             if(!lis_is_malloc(inner->work[k]))goto done;

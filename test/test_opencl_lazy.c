@@ -28,6 +28,9 @@ static int policy(void)
     uint64_t cap=0,allocated=0;
     cl_mem slots[3]={0};
     int count=0,i,ok=0,lazy=0,trace=0;
+    lis_opencl_gmres_options options={-1,0,0,0,NULL};
+    unsigned char key1[32],key2[32];
+    size_t size1=0,size2=0;
     s.cl.clCreateBuffer=mock_create;s.cl.clReleaseMemObject=mock_release;
     CHECK(lis_opencl_gmres_basis_limit(NULL,&cap) && cap==UINT64_MAX);
     CHECK(lis_opencl_gmres_basis_limit("18446744073709551615",&cap) && cap==UINT64_MAX);
@@ -50,16 +53,29 @@ static int policy(void)
     CHECK(!setenv("LIS_OPENCL_GMRES_LAZY","1",1));
     CHECK(!setenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES","0",1));
     CHECK(!setenv("LIS_OPENCL_GMRES_BASIS_TRACE","1",1));
-    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && lazy && trace && cap==0);
-    s.gmres_basis_explicit=1;s.gmres_basis_lazy=0;
-    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && !lazy && !trace && cap==UINT64_MAX);
-    s.gmres_basis_lazy=1;s.gmres_basis_print=1;
-    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && lazy && trace && cap==UINT64_MAX);
-    s.gmres_basis_cap_set=1;s.gmres_basis_max_bytes=128;
-    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && lazy && trace && cap==128);
-    CHECK(lis_opencl_gmres_basis_policy(&s,0,&lazy,&trace,&cap) && !lazy && cap==UINT64_MAX);
-    s.gmres_basis_lazy=-1;s.gmres_basis_max_bytes=0;s.gmres_basis_print=0;
-    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && lazy && !trace && cap==UINT64_MAX);
+    CHECK(lis_opencl_gmres_basis_policy(NULL,1,&lazy,&trace,&cap) && lazy && trace && cap==0);
+    options.lazy=0;
+    CHECK(lis_opencl_gmres_basis_policy(&options,1,&lazy,&trace,&cap) && !lazy && !trace && cap==UINT64_MAX);
+    options.lazy=1;options.print=1;
+    CHECK(lis_opencl_gmres_basis_policy(&options,1,&lazy,&trace,&cap) && lazy && trace && cap==UINT64_MAX);
+    options.cap_configured=1;options.max_bytes=128;
+    CHECK(lis_opencl_gmres_basis_policy(&options,1,&lazy,&trace,&cap) && lazy && trace && cap==128);
+    options.print=0;
+    CHECK(lis_opencl_gmres_basis_policy(&options,0,&lazy,&trace,&cap) && !lazy && trace && cap==UINT64_MAX);
+    CHECK(lis_opencl_gmres_basis_policy(NULL,1,&lazy,&trace,&cap) && lazy && trace && cap==0);
+    CHECK(lis_opencl_gmres_basis_key(key1,&size1,sizeof(key1),&options));
+    options.lazy=-1;options.max_bytes=0;
+    CHECK(lis_opencl_gmres_basis_policy(&options,1,&lazy,&trace,&cap) && lazy && !trace && cap==UINT64_MAX);
+    CHECK(lis_opencl_gmres_basis_key(key2,&size2,sizeof(key2),&options));
+    CHECK(size1==size2 && memcmp(key1,key2,size1));
+    /* Effective unlimited profiles have the same full-solve timing key,
+     * regardless of whether unlimited was spelled explicitly. */
+    memcpy(key1,key2,size2);size1=size2;size2=0;
+    options.lazy=1;options.cap_configured=0;
+    CHECK(lis_opencl_gmres_basis_key(key2,&size2,sizeof(key2),&options));
+    CHECK(size1==size2 && !memcmp(key1,key2,size1));
+    size2=0;
+    CHECK(!lis_opencl_gmres_basis_key(key2,&size2,size1-1,&options));
     CHECK(!unsetenv("LIS_OPENCL_GMRES_LAZY"));
     CHECK(!unsetenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"));
     CHECK(!unsetenv("LIS_OPENCL_GMRES_BASIS_TRACE"));
@@ -140,6 +156,50 @@ done:
     return ok;
 }
 
+/* Same physical context across ordinary explicit and legacy trials.
+ * A failed attempt may not change either public output or the borrowed
+ * residual history. A later legacy trial must not inherit that pointer. */
+static int scoped_policy_trial(void)
+{
+    enum {N=8,H=41};
+    lis_opencl_state s={0};
+    lis_opencl_gmres_options options={1,1,1,128,NULL};
+    int ptr[N+1],idx[N],i,iter=-123,ok=0;
+    double val[N],b[N],r[N],x[N],history[H],norm=0,res=-123,accepted_res=0;
+    for(i=0;i<N;++i){
+        ptr[i]=idx[i]=i;val[i]=2.;x[i]=0.25;
+        b[i]=2.*(i+1.);r[i]=b[i]-val[i]*x[i];norm=hypot(norm,b[i]);
+    }
+    ptr[N]=N;
+    for(i=0;i<H;++i)history[i]=-42.;
+    options.history_out=history;
+    CHECK(!setenv("LIS_OPENCL_GMRES_LAZY","1",1));
+    CHECK(!setenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES","0",1));
+    CHECK(!lis_opencl_gmres_trial_with_policy(&s,N,N,ptr,idx,val,b,r,NULL,x,
+        1./norm,1e-12,40,8,&iter,&res,&options));
+    CHECK(iter==-123 && res==-123);
+    for(i=0;i<N;++i)CHECK(x[i]==0.25);
+    for(i=0;i<H;++i)CHECK(history[i]==-42.);
+    /* Explicit zero is unlimited and suppresses legacy zero on this trial. */
+    options.max_bytes=0;
+    CHECK(lis_opencl_gmres_trial_with_policy(&s,N,N,ptr,idx,val,b,r,NULL,x,
+        1./norm,1e-12,40,8,&iter,&res,&options));
+    CHECK(iter==1 && res<=1e-12 && history[1]==res);
+    CHECK(history[0]==-42. && history[2]==-42.);
+    accepted_res=res;
+    for(i=0;i<N;++i){CHECK(fabs(x[i]-(i+1.))<1e-10);x[i]=0.25;}
+    iter=-123;res=-123;
+    CHECK(!lis_opencl_gmres_trial(&s,N,N,ptr,idx,val,b,r,NULL,x,
+        1./norm,1e-12,40,8,&iter,&res));
+    CHECK(iter==-123 && res==-123);
+    for(i=0;i<N;++i)CHECK(x[i]==0.25);
+    CHECK(history[1]==accepted_res && history[0]==-42. && history[2]==-42.);
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);
+    return ok;
+}
+
 int main(int argc,char **argv)
 {
     int hard,restart,i,eager,lazy;
@@ -169,6 +229,8 @@ int main(int argc,char **argv)
     CHECK(!unsetenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"));
     CHECK(trial(1,2,2,&lazy,y));
     CHECK(trial(1,2,0,&lazy,y));
+    CHECK(scoped_policy_trial());
+    puts("PASS: FP64 scoped Krylov policy and transactional history on reused state");
     puts("PASS: FP64 lazy basis early convergence, restart, rejection and recovery");
     return 0;
 done:

@@ -215,8 +215,7 @@ LIS_INT lis_precon_create_hybrid(LIS_SOLVER solver, LIS_PRECON precon)
 	 * snapshot: the newly created child owns its own cached factors. */
 	psolver->ilutp_memory=solver->ilutp_memory;
 	psolver->krylov_lazy=solver->krylov_lazy;
-    psolver->opencl_krylov_lazy_cap_configured=solver->opencl_krylov_lazy_cap_configured;
-    psolver->opencl_krylov_lazy_max_bytes=solver->opencl_krylov_lazy_max_bytes;
+    /* The outer OpenCL byte cap does not constrain a child solver. */
 	psolver->A = solver->A;
 	psolver->Ah = NULL;
 	psolver->precision = solver->precision;
