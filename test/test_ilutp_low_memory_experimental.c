@@ -531,11 +531,26 @@ static int per_solver_options_case(LIS_MATRIX A,LIS_VECTOR b,const RESULT *ref)
        live_memory_solve(c,A,b,&tmp)||tmp.hash==ref->hash||tmp.slots>=ref->slots||
        lis_solver_set_option("-ilutp_drop_l default -ilutp_store_l default",c)||
        live_memory_solve(c,A,b,&tmp)||tmp.hash!=ref->hash)goto done;
+    /* A valid split-drop policy is never silently replaced by uniform
+       dropping when serial setup is selected. Zero pivot threshold and
+       incompatible preconditioners also reject the bounded request. */
+    if(lis_solver_set_option("-ilutp_threads 1 -ilutp_drop_l 0.1",c)||
+       live_memory_solve(c,A,b,&tmp)!=LIS_ERR_NOT_IMPLEMENTED||
+       lis_solver_set_option("-ilutp_threads 2 -ilutp_drop_l default -ilutp_threshold 0",c)||
+       live_memory_solve(c,A,b,&tmp)!=LIS_ERR_NOT_IMPLEMENTED||
+       lis_solver_set_option("-ilutp_threshold 0.1",c))goto done;
     /* Refuse contradictory requests rather than silently using unbounded ILUT. */
     if(lis_solver_set_option("-p jacobi",c)||
        live_memory_solve(c,A,b,&tmp)!=LIS_ERR_NOT_IMPLEMENTED)goto done;
     if(strcmp(getenv("ILUTP_EXPERIMENTAL_BUDGET"),"1")||
-       strcmp(getenv("LIS186_LAZY_GMRES"),"1"))goto done;
+       strcmp(getenv("LIS186_LAZY_GMRES"),"1")||
+       strcmp(getenv("LIS183_LAZY_FGMRES"),"1"))goto done;
+    /* Legacy direct-CSR without its budget must remain a no-op. */
+    reset_config();
+    if(live_memory_solve(legacy,A,b,&ra))goto done;
+    test_env("LIS184_DIRECT_CSR","1");
+    if(live_memory_solve(legacy,A,b,&tmp)||tmp.hash!=ra.hash||
+       tmp.slots!=ra.slots||tmp.iterations!=ra.iterations)goto done;
     bad=0;
 done:
     if(a)lis_solver_destroy(a);

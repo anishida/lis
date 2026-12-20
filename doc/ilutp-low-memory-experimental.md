@@ -38,11 +38,20 @@ Setting **any** of the nine ILUTP memory options makes the entire ILUTP
 memory group solver-local: no legacy values are mixed into it. Provide
 a positive budget to activate this group; zero explicitly disables it,
 even if other group settings remain stored. A nonzero budget requires
-global incomplete FP64 ILUTP, not RAS, Schur, additive Schwarz, symbolic,
-packed or composite modes. Split-drop settings require the eligible
-parallel path; `default` clears an explicitly specified split threshold.
+global incomplete FP64 ILUTP (`-p ilut -ilutp 1`) in a non-MPI
+real64/int32 CSR build with double solver arithmetic. It requires a positive
+`-ilutp_threshold` in (0,1] (existing default 0.5); full LU, symbolic LU,
+MD, numeric reuse, RAS, Schur, additive Schwarz, packed/FP16 storage and
+composite preconditioners are not supported. Split-drop settings require the
+eligible parallel path; `default` clears an explicitly specified split threshold.
+The option parser reports invalid values as `LIS_ERR_ILL_ARG`; preconditioner
+creation reports valid but unsupported bounded configurations (including
+split-drop without an eligible parallel candidate) as `LIS_ERR_NOT_IMPLEMENTED`.
+Exceeding the retained-slot cap returns `LIS_ERR_ILUTP_BUDGET`, distinct from
+actual allocation failure (`LIS_OUT_OF_MEMORY`).
 The separate `-krylov_lazy` option overrides both legacy CPU lazy switches;
-unsupported precision/builds remain eager as in PR #334. This does not
+the internal sentinel -1 means consult the legacy switch for the chosen solver,
+not a valid public option value. Unsupported precision/builds remain eager as in PR #334. This does not
 change the independent device-resident OpenCL lazy policy.
 
 `lis_solver_set_option` updates the current solver, and

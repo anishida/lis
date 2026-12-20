@@ -578,6 +578,8 @@ jobs:
           make -C test test_ilutp_low_memory_experimental.exe
           OMP_DYNAMIC=FALSE OMP_NUM_THREADS=1 OMP_THREAD_LIMIT=8 \
             ./test/test_ilutp_low_memory_experimental.exe 2>&1 | tee bounded-ilutp-msys2.log
+          # Normalize native CRT CRLF before anchored marker checks.
+          sed -i 's/\r$//' bounded-ilutp-msys2.log
           grep -q '^LIS182_COND_TREE threads=8 ' bounded-ilutp-msys2.log
           grep -q '^bounded queue stress workers=8 repeats=6 PASS$' bounded-ilutp-msys2.log
           grep -q '^public-solve certification and budget propagation .* PASS$' bounded-ilutp-msys2.log

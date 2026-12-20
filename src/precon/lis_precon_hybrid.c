@@ -211,6 +211,8 @@ LIS_INT lis_precon_create_hybrid(LIS_SOLVER solver, LIS_PRECON precon)
 	psolver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		solver->options[LIS_OPTIONS_INITGUESS_ZEROS];
 	psolver->options[LIS_OPTIONS_PRECISION] = solver->options[LIS_OPTIONS_PRECISION];
+	/* Copy current policy, not the parent's sequence-preconditioner
+	 * snapshot: the newly created child owns its own cached factors. */
 	psolver->ilutp_memory=solver->ilutp_memory;
 	psolver->krylov_lazy=solver->krylov_lazy;
 	psolver->A = solver->A;

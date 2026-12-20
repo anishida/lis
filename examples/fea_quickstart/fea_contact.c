@@ -119,9 +119,10 @@ static LIS_INT bounded_attempt(LIS_MATRIX p,LIS_VECTOR g,LIS_VECTOR y,
     LIS_PRECON pc=NULL;
     LIS_INT rc=LIS_SUCCESS,status=-1;
     char opts[768];
+    int written;
     *it=0;*slots=0;*invariant_failed=0;
     TRY(lis_solver_create(&s));
-    snprintf(opts,sizeof(opts),"-i gmres -p ilut -ilutp 1 -ilutp_full 0 "
+    written=snprintf(opts,sizeof(opts),"-i gmres -p ilut -ilutp 1 -ilutp_full 0 "
         "-ilutp_symbolic 0 -ilutp_reuse 0 -ilutp_threshold 1e-12 "
         "-ilut_drop 1e-4 -ilut_rate 4000 -ilu_pivot_tol 1e-8 "
         "-ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -scale none "
@@ -130,6 +131,10 @@ static LIS_INT bounded_attempt(LIS_MATRIX p,LIS_VECTOR g,LIS_VECTOR y,
         "-ilutp_threads %d -ilutp_direct_csr 1 -ilutp_arena_target 65536 "
         "-ilutp_drop_l %s -ilutp_drop_u %s -ilutp_store_l 0 -krylov_lazy 1",
         maxiter,(unsigned long long)budget,threads,dl,du);
+    if(written<0 || (size_t)written>=sizeof(opts)){
+        fprintf(stderr,"bounded FEA option formatting failed\n");
+        rc=LIS_ERR_ILL_ARG;goto done;
+    }
     TRY(lis_solver_set_option(opts,s));
     TRY(lis_solver_set_num_threads(s,1));
     TRY(lis_vector_set_all(0,y));

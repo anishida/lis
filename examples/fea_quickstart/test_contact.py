@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory() as work:
         # The standalone profile must ignore hostile legacy environment.
         hostile={**os.environ,'ILUTP_EXPERIMENTAL_BUDGET':'1',
                  'ILUTP_EXPERIMENTAL_FAST':'bad','LIS185_DROP_U':'bad',
-                 'LIS186_LAZY_GMRES':'0'}
+                 'LIS186_LAZY_GMRES':'0','LIS183_LAZY_FGMRES':'1'}
         isolated=run(bounded,'--setup-threads','4',*a,env=hostile)[0]
         assert isolated['certified']=='1' and isolated['factor_slots']!='0',isolated
         # A known weak coupling is dropped in trial 1 but retained in trial 2.

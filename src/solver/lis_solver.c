@@ -6184,6 +6184,7 @@ LIS_INT lis_solver_set_option(char *text, LIS_SOLVER solver)
         if(id>=0 && !*value){
             LIS_SETERR1(LIS_ERR_ILL_ARG,"missing value for %s\n",lis_memory_option_names[id]);
             if(solver)solver->retcode=LIS_ERR_ILL_ARG;
+            LIS_DEBUG_FUNC_OUT;
             return LIS_ERR_ILL_ARG;
         }
         token=value+strcspn(value," \t\n\r");

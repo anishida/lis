@@ -861,12 +861,18 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 
     if(solver->ilutp_memory.configured && solver->ilutp_memory.budget){
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"-ilutp_budget requires a non-MPI real64/int32 build\n");
+        LIS_DEBUG_FUNC_OUT;
         return LIS_ERR_NOT_IMPLEMENTED;
 #else
         if(sizeof(LIS_SCALAR)!=8 || sizeof(LIS_INT)!=4 || !solver->A ||
            solver->A->matrix_type!=LIS_MATRIX_CSR ||
            solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"-ilutp_budget requires real64/int32 CSR and double solver arithmetic\n");
+            LIS_DEBUG_FUNC_OUT;
             return LIS_ERR_NOT_IMPLEMENTED;
+        }
 #endif
     }
 

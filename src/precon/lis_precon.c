@@ -950,7 +950,8 @@ static LIS_INT lis_precon_validate_ilutp_mode(LIS_SOLVER solver,LIS_INT type)
         solver->precon_half_mode!=LIS_PRECON_HALF_OFF))
     {
         LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-            "-ilutp_budget requires incomplete global FP64 ILUTP (-p ilut -ilutp 1), without RAS/Schur/ADDS/reuse\n");
+            "-ilutp_budget requires incomplete global FP64 ILUTP (-p ilut -ilutp 1), "
+            "positive -ilutp_threshold, and no full/symbolic/MD/reuse, RAS/Schur/ADDS or FP16 storage\n");
         return LIS_ERR_NOT_IMPLEMENTED;
     }
     if(solver->ilutp_enabled==LIS_ILUTP_FP32 &&
@@ -975,7 +976,7 @@ LIS_INT lis_precon_create(LIS_SOLVER solver, LIS_PRECON *precon)
 	*precon     = NULL;
 	precon_type = solver->options[LIS_OPTIONS_PRECON];
 	err=lis_precon_validate_ilutp_mode(solver,precon_type);
-	if(err)return err;
+	if(err){LIS_DEBUG_FUNC_OUT;return err;}
 
 	*precon = (LIS_PRECON)lis_malloc( sizeof(struct LIS_PRECON_STRUCT),"lis_precon_create::precon" );
 	if( NULL==*precon )
@@ -1043,7 +1044,7 @@ LIS_INT lis_precon_psd_create(LIS_SOLVER solver, LIS_PRECON *precon)
 	*precon     = NULL;
 	precon_type = solver->options[LIS_OPTIONS_PRECON];
 	err=lis_precon_validate_ilutp_mode(solver,precon_type);
-	if(err)return err;
+	if(err){LIS_DEBUG_FUNC_OUT;return err;}
 
 	*precon = (LIS_PRECON)lis_malloc( sizeof(struct LIS_PRECON_STRUCT),"lis_precon_psd_create::precon" );
 	if( NULL==*precon )
