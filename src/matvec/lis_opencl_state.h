@@ -342,5 +342,10 @@ typedef struct {
     int api_version, c_version;
     size_t matrix_uploads,block_spmm_calls,block_sell_calls,block_sell_fallbacks;
     int block_sell_allowed;
+    /* Solve-scoped FP64 scalar policy; zero-initialized state retains legacy.
+     * The history pointer is borrowed only for a single ordinary trial. */
+    int gmres_basis_explicit,gmres_basis_lazy,gmres_basis_cap_set,gmres_basis_print;
+    uint64_t gmres_basis_max_bytes;
+    double *gmres_history_out;
 } lis_opencl_state;
 

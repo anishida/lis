@@ -279,6 +279,8 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
     solver->ilutp_memory.drop_l=solver->ilutp_memory.drop_u=solver->ilutp_memory.store_l=-1.0;
     solver->sequence_precon_ilutp_memory=solver->ilutp_memory;
     solver->krylov_lazy=-1;
+    solver->opencl_krylov_lazy_max_bytes=0;
+    solver->opencl_krylov_lazy_cap_configured=0;
 	solver->ilutp_enabled = 0;
 	solver->ilutp_threshold = 0.5;
 	solver->sequence_precon_ilutp_enabled = 0;
@@ -2653,6 +2655,43 @@ static LIS_INT lis_solver_check_fixed_blocks(LIS_MATRIX A, LIS_SOLVER solver)
 }
 
 #undef __FUNC__
+#define __FUNC__ "lis_solver_check_opencl_krylov_cap"
+/* Only a positive explicit cap imposes this restriction. Device/runtime
+ * availability is still speculative: CPU fallback remains legal. */
+static LIS_INT lis_solver_check_opencl_krylov_cap(LIS_MATRIX A,LIS_SOLVER solver)
+{
+    if(!solver->opencl_krylov_lazy_max_bytes)return LIS_SUCCESS;
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    {
+        const char *precision=getenv("LIS_OPENCL_PRECISION");
+        const char *lazy=solver->krylov_lazy<0 ? getenv("LIS_OPENCL_GMRES_LAZY") : NULL;
+        const LIS_INT method=solver->options[LIS_OPTIONS_SOLVER];
+        const LIS_INT pc=solver->options[LIS_OPTIONS_PRECON];
+        if(sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8 &&
+           (method==LIS_SOLVER_GMRES || method==LIS_SOLVER_FGMRES) &&
+           (pc==LIS_PRECON_TYPE_NONE || pc==LIS_PRECON_TYPE_JACOBI ||
+            pc==LIS_PRECON_TYPE_ILU || pc==LIS_PRECON_TYPE_ILUT ||
+            (method==LIS_SOLVER_FGMRES && (pc==LIS_PRECON_TYPE_MFAMG ||
+             pc==LIS_PRECON_TYPE_MFAMG_ILUTP))) &&
+           !solver->options[LIS_OPTIONS_ADDS] &&
+           solver->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
+           A && A->matrix_type==LIS_MATRIX_CSR &&
+           solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+           !getenv("LIS_OPENCL_DEVICES") &&
+           (!precision || !strcmp(precision,"fp64") || !strcmp(precision,"auto")) &&
+           (solver->krylov_lazy==1 || (lazy && !strcmp(lazy,"1"))))
+            return LIS_SUCCESS;
+    }
+#else
+    (void)A;
+#endif
+    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+        "positive -opencl_krylov_lazy_max_bytes requires lazy single-device FP64 CSR GMRES/FGMRES in a compatible OpenCL build\n");
+    solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+    return LIS_ERR_NOT_IMPLEMENTED;
+}
+
+#undef __FUNC__
 #define __FUNC__ "lis_solver_check_user_matrix"
 static LIS_INT lis_solver_check_user_matrix(LIS_MATRIX A, LIS_SOLVER solver,
                                             LIS_PRECON precon)
@@ -2661,6 +2700,8 @@ static LIS_INT lis_solver_check_user_matrix(LIS_MATRIX A, LIS_SOLVER solver,
 
 	err=lis_solver_check_fixed_blocks(A,solver);
 	if(err) return err;
+    err=lis_solver_check_opencl_krylov_cap(A,solver);
+    if(err)return err;
 
 	if( A->matrix_type!=LIS_MATRIX_USER &&
 	    A->matrix_type!=LIS_MATRIX_OPERATOR ) return LIS_SUCCESS;
@@ -6072,12 +6113,12 @@ LIS_INT lis_solver_set_optionC(LIS_SOLVER solver)
 enum {
     LIS_MEM_BUDGET=0, LIS_MEM_CONSISTENT, LIS_MEM_FAST, LIS_MEM_THREADS,
     LIS_MEM_DIRECT, LIS_MEM_ARENA, LIS_MEM_DROP_L, LIS_MEM_DROP_U,
-    LIS_MEM_STORE_L, LIS_MEM_LAZY
+    LIS_MEM_STORE_L, LIS_MEM_LAZY, LIS_MEM_OPENCL_CAP
 };
 static const char *const lis_memory_option_names[]={
     "-ilutp_budget","-ilutp_consistent_drop","-ilutp_fast","-ilutp_threads",
     "-ilutp_direct_csr","-ilutp_arena_target","-ilutp_drop_l",
-    "-ilutp_drop_u","-ilutp_store_l","-krylov_lazy"
+    "-ilutp_drop_u","-ilutp_store_l","-krylov_lazy","-opencl_krylov_lazy_max_bytes"
 };
 static int lis_memory_token_equal(const char *s,size_t len,const char *lower)
 {
@@ -6117,7 +6158,7 @@ static LIS_INT lis_memory_option_set(LIS_SOLVER solver,int id,const char *value)
         if(id==LIS_MEM_THREADS){min=1;max=8;}
         else if(id==LIS_MEM_ARENA){min=4096;max=262144;}
         else if(id==LIS_MEM_FAST)max=7;
-        else if(id!=LIS_MEM_BUDGET)max=1;
+        else if(id!=LIS_MEM_BUDGET && id!=LIS_MEM_OPENCL_CAP)max=1;
         if(!value||value[0]<'0'||value[0]>'9')goto invalid;
         errno=0;
         parsed=strtoull(value,&end,10);
@@ -6130,6 +6171,10 @@ static LIS_INT lis_memory_option_set(LIS_SOLVER solver,int id,const char *value)
         case LIS_MEM_DIRECT:next.direct_csr=(unsigned)parsed;break;
         case LIS_MEM_ARENA:next.arena_target=(unsigned)parsed;break;
         case LIS_MEM_LAZY:solver->krylov_lazy=(LIS_INT)parsed;return LIS_SUCCESS;
+        case LIS_MEM_OPENCL_CAP:
+            solver->opencl_krylov_lazy_max_bytes=(uint64_t)parsed;
+            solver->opencl_krylov_lazy_cap_configured=1;
+            return LIS_SUCCESS;
         default:goto invalid;
         }
     }

@@ -9,6 +9,11 @@ on:
       - "src/matvec/lis_opencl_*.h"
       - "src/matvec/lis_matvec_opencl.h"
       - "src/matvec/lis_matvec_csr.c"
+      - "src/matvec/lis_opencl_adaptive.inc"
+      - "src/solver/lis_solver.c"
+      - "src/solver/lis_solver_options.c"
+      - "src/solver/lis_solver_gmres.c"
+      - "include/lis.h"
       - "test/test_opencl_csr.c"
       - "test/test_opencl_cg.c"
       - "test/test_opencl_lazy.c"
@@ -50,6 +55,7 @@ jobs:
           cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-policy-ubsan
           /tmp/opencl-policy-ubsan --policy-only
           OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/opencl-cg
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/opencl-cg --unified-lazy
           mkdir -p /tmp/lis-empty-icd
           export OCL_ICD_VENDORS=/tmp/lis-empty-icd
           export LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 OMP_NUM_THREADS=1
@@ -74,6 +80,27 @@ jobs:
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_lazy.c -ldl -lm -o /tmp/opencl-lazy
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
+      - name: Verify unified per-solver device and host lazy policy
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_ADAPTIVE: "0"
+          LIS_OPENCL_PRECISION: fp64
+          LIS_OPENCL_GMRES_LAZY: "1"
+          LIS_OPENCL_GMRES_LAZY_MAX_BYTES: "0"
+          LIS_OPENCL_GMRES_BASIS_TRACE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          LIS_OPENCL_MIN_VERSION: auto
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg --unified-lazy --require-resident >/tmp/opencl-unified-lazy.log 2>&1 || { cat /tmp/opencl-unified-lazy.log; exit 1; }
+          cat /tmp/opencl-unified-lazy.log
+          # Each GMRES/FGMRES case runs lazy, eager, rejected and silent.
+          test "$(grep -c 'GMRES basis lazy=1 v=2 z=1 bytes=192 capacity=8 accepted=1' /tmp/opencl-unified-lazy.log)" = 2
+          test "$(grep -c 'GMRES basis lazy=0 v=9 z=8 bytes=1088 capacity=8 accepted=1' /tmp/opencl-unified-lazy.log)" = 2
+          test "$(grep -c 'GMRES basis lazy=1 v=1 z=1 bytes=128 capacity=8 accepted=0 budget_reject=1' /tmp/opencl-unified-lazy.log)" = 2
+          test "$(grep -c 'GMRES basis lazy=' /tmp/opencl-unified-lazy.log)" = 6
+          grep -q '^PASS: unified Krylov lazy solver policy, byte cap and fallback$' /tmp/opencl-unified-lazy.log
       - name: Verify lazy FP64 Krylov allocation and certified CPU fallback
         env:
           LIS_OPENCL: "1"
@@ -376,6 +403,7 @@ jobs:
           make -C src -j2
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/lis-cpu
           OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu --unified-lazy
           if readelf -d /tmp/lis-cpu | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
   mpi-kernel:
     runs-on: ubuntu-latest

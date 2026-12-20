@@ -32,7 +32,7 @@ existing public status `LIS_ERR_ILUTP_BUDGET = 7` is unchanged.
 | `-ilutp_drop_l` | [0,1] or `default` (uniform ILUT drop) | default |
 | `-ilutp_drop_u` | [0,1] or `default` (uniform ILUT drop) | default |
 | `-ilutp_store_l` | [0,1] or `default` (zero) | default |
-| `-krylov_lazy` | 0 eager / 1 lazy CPU GMRES and FGMRES | 0 if no legacy flag |
+| `-krylov_lazy` | 0 eager / 1 lazy CPU and eligible FP64 OpenCL GMRES/FGMRES | 0 if no legacy flag |
 
 Setting **any** of the nine ILUTP memory options makes the entire ILUTP
 memory group solver-local: no legacy values are mixed into it. Provide
@@ -49,10 +49,9 @@ creation reports valid but unsupported bounded configurations (including
 split-drop without an eligible parallel candidate) as `LIS_ERR_NOT_IMPLEMENTED`.
 Exceeding the retained-slot cap returns `LIS_ERR_ILUTP_BUDGET`, distinct from
 actual allocation failure (`LIS_OUT_OF_MEMORY`).
-The separate `-krylov_lazy` option overrides both legacy CPU lazy switches;
+The separate `-krylov_lazy` option overrides the legacy CPU and eligible OpenCL lazy switches;
 the internal sentinel -1 means consult the legacy switch for the chosen solver,
-not a valid public option value. Unsupported precision/builds remain eager as in PR #334. This does not
-change the independent device-resident OpenCL lazy policy.
+not a valid public option value. Unsupported precision/builds remain eager. See [OpenCL lazy GMRES/FGMRES](opencl-lazy-gmres.md) for the separate device V/Z payload limit and diagnostics.
 
 `lis_solver_set_option` updates the current solver incrementally, as for
 existing options: values accepted before a later invalid value may remain
@@ -76,7 +75,7 @@ modify the process environment concurrently with library calls. For
 explicit groups, use `-print out` for diagnostics, rather than the legacy
 trace variable. The two groups are independent: an explicit ILUTP group
 ignores legacy ILUTP diagnostics, and an explicit `-krylov_lazy` ignores
-legacy CPU Krylov diagnostics. The other, unconfigured group still reads
+legacy CPU and device Krylov basis diagnostics. The other, unconfigured group still reads
 its legacy settings. Hybrid, extracted RAS (including Schur), and
 MFAMG_ILUTP child solvers inherit the current policy; a direct RAS view
 uses its parent policy directly. Deprecation does not remove any legacy

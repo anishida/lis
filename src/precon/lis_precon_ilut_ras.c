@@ -305,6 +305,8 @@ lis_ilut_ras_make_subdomain(LIS_SOLVER outer, struct LIS_ILUT_RAS_STRUCT *s,
      */
     p->solver->ilutp_memory=outer->ilutp_memory;
     p->solver->krylov_lazy=outer->krylov_lazy;
+    p->solver->opencl_krylov_lazy_cap_configured=outer->opencl_krylov_lazy_cap_configured;
+    p->solver->opencl_krylov_lazy_max_bytes=outer->opencl_krylov_lazy_max_bytes;
     p->solver->ilutp_enabled=outer->ilutp_enabled;
     p->solver->ilutp_threshold=outer->ilutp_threshold;
     p->solver->ilutp_full=outer->ilutp_full;

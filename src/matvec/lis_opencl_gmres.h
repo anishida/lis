@@ -684,6 +684,30 @@ static inline int lis_opencl_gmres_basis_limit(const char *text,uint64_t *cap)
     return 1;
 }
 
+/* Resolve the lazy option and diagnostic policy once, before trial allocation.
+ * Explicit lazy mode replaces the legacy flag and cap together; the standalone
+ * cap option also overrides the legacy cap, with explicit zero meaning unlimited. */
+static inline int lis_opencl_gmres_basis_policy(const lis_opencl_state *s,int eligible,
+    int *lazy,int *basis_trace,uint64_t *cap)
+{
+    const int explicit_policy=s && s->gmres_basis_explicit;
+    const char *legacy_lazy=explicit_policy && s->gmres_basis_lazy>=0 ? NULL :
+        getenv("LIS_OPENCL_GMRES_LAZY");
+    const char *legacy_trace=explicit_policy ? NULL : getenv("LIS_OPENCL_GMRES_BASIS_TRACE");
+    *lazy=eligible && (explicit_policy && s->gmres_basis_lazy>=0 ?
+        s->gmres_basis_lazy==1 : legacy_lazy && !strcmp(legacy_lazy,"1"));
+    *basis_trace=explicit_policy ? s->gmres_basis_print :
+        legacy_trace && !strcmp(legacy_trace,"1");
+    *cap=UINT64_MAX;
+    if(!*lazy)return 1;
+    if(explicit_policy) {
+        if(s->gmres_basis_cap_set && s->gmres_basis_max_bytes)
+            *cap=s->gmres_basis_max_bytes;
+        return 1;
+    }
+    return lis_opencl_gmres_basis_limit(getenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"),cap);
+}
+
 /* Compile-time unit-test seam: fault injection targets only V/Z allocation,
  * independently of driver scratch buffers of the same size. No production
  * ABI, runtime switch or additional indirection is introduced. */
@@ -750,12 +774,11 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     int i,j,k,m,iter=0,used,ok=0;
     const char *trace_option=getenv("LIS_OPENCL_GMRES_TRACE");
     int trace=trace_option && !strcmp(trace_option,"1");
-    const char *basis_trace_option=getenv("LIS_OPENCL_GMRES_BASIS_TRACE");
-    int basis_trace=basis_trace_option && !strcmp(basis_trace_option,"1");
-    const char *lazy_option=getenv("LIS_OPENCL_GMRES_LAZY");
-    int lazy=lazy_option && !strcmp(lazy_option,"1") && !snapshot &&
-        !recycle_count && !recycle_target;
+    int basis_trace=0,lazy=0;
     uint64_t basis_cap=UINT64_MAX,basis_bytes=0;
+    double *history=NULL; /* private until the original-CSR certificate passes */
+    double *history_out=s?s->gmres_history_out:NULL;
+    const int explicit_policy=s && s->gmres_basis_explicit;
     int basis_v=0,basis_z=0,basis_result=1;
     const char *fusion=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
     const char *orthog=getenv("LIS_OPENCL_GMRES_CGS2");
@@ -827,10 +850,16 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     bytes=(size_t)n*sizeof(cl_double);
     /* All trial-owned host/device allocations and profiling begin below.
      * Invalid policy can return without cleanup or changing caller state. */
-    if(lazy && !lis_opencl_gmres_basis_limit(getenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"),&basis_cap)) {
+    if(!lis_opencl_gmres_basis_policy(s,!snapshot && !recycle_count && !recycle_target,
+            &lazy,&basis_trace,&basis_cap)) {
         if(trace || basis_trace || lis_opencl_verbose())
             fprintf(stderr,"LIS OpenCL: invalid GMRES lazy basis byte limit\n");
         return 0;
+    }
+    if(history_out) {
+        if((size_t)maxiter>(SIZE_MAX/sizeof(*history))-1)return 0;
+        history=malloc(((size_t)maxiter+1)*sizeof(*history));
+        if(!history)return 0;
     }
     h=malloc(ld*(size_t)m*sizeof(*h));
     g=malloc(ld*sizeof(*g));
@@ -1055,6 +1084,10 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
             g[j+1]=-sn[j]*g[j]; g[j]*=c[j];
             ++iter; used=j+1;
             if (!isfinite(g[j+1])) goto done;
+            if(history) {
+                history[iter]=fabs(g[j+1])*bnrm;
+                if(!isfinite(history[iter]))goto done;
+            }
             if (fabs(g[j+1])*bnrm<=tol || norm==0) break;
         }
         if (!used) goto done;
@@ -1173,6 +1206,10 @@ certify:
     }
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified;
+    if(history && iter>0) {
+        history[iter]=certified;
+        memcpy(history_out+1,history+1,(size_t)iter*sizeof(*history));
+    }
     if(updates_out) *updates_out=updates;
     ok=1;
     if(reuse_norm && lis_opencl_verbose())
@@ -1192,7 +1229,7 @@ done:
     if(s->composite_isai && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: native MFAMG+ISAI applications=%zu accepted=%d\n",composite_applies,ok);
     if(trace) fprintf(stderr,"LIS OpenCL: GMRES trace phase=exit iter=%d budget=%d accepted=%d\n",iter,maxiter,ok);
-    if(basis_trace || (lazy && (trace || lis_opencl_verbose())))
+    if(basis_trace || (!explicit_policy && lazy && (trace || lis_opencl_verbose())))
         fprintf(stderr,"LIS OpenCL: GMRES basis lazy=%d v=%d z=%d bytes=%llu capacity=%d accepted=%d budget_reject=%d allocation_reject=%d\n",
             lazy,basis_v,basis_z,(unsigned long long)basis_bytes,capacity,ok,basis_result<0,!basis_result);
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_TRIAL_CLEANUP);
@@ -1215,7 +1252,7 @@ done:
         if(neww[i]) s->cl.clReleaseMemObject(neww[i]);
     }
     free(hraw);free(G);free(F);free(coef);
-    free(bc); free(candidate); free(h); free(g); free(c); free(sn);
+    free(history); free(bc); free(candidate); free(h); free(g); free(c); free(sn);
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,-1);
     return ok;
 }

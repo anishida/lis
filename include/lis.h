@@ -1252,7 +1252,9 @@ struct LIS_SOLVER_STRUCT
 	LIS_INT mfamg_terminal_spai, sequence_precon_mfamg_terminal_spai;
     /* Appended experimental memory controls; no LIS_OPTIONS_LEN change. */
     LIS_ILUTP_MEMORY_OPTIONS ilutp_memory, sequence_precon_ilutp_memory;
-    LIS_INT krylov_lazy; /* -1: legacy environment; 0 eager; 1 lazy CPU */
+    LIS_INT krylov_lazy; /* -1: legacy environment; 0 eager; 1 lazy FP64 CPU/OpenCL */
+    uint64_t opencl_krylov_lazy_max_bytes; /* 0: unlimited */
+    unsigned int opencl_krylov_lazy_cap_configured; /* distinguish explicit 0 from legacy */
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

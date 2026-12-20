@@ -259,6 +259,9 @@ static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,size_t cap
     ni=(size_t)n*sizeof(int);nd=(size_t)n*sizeof(double);
 #define LIS_PRECON_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,capacity,(p),(b)))return 0; } while(0)
     LIS_PRECON_KEY_ADD(counts,sizeof(counts));
+    LIS_PRECON_KEY_ADD(&solver->krylov_lazy,sizeof(solver->krylov_lazy));
+    LIS_PRECON_KEY_ADD(&solver->opencl_krylov_lazy_max_bytes,sizeof(solver->opencl_krylov_lazy_max_bytes));
+    LIS_PRECON_KEY_ADD(&solver->opencl_krylov_lazy_cap_configured,sizeof(solver->opencl_krylov_lazy_cap_configured));
     if(!lis_opencl_precon_execution_key(dst,used,capacity))return 0;
     LIS_PRECON_KEY_ADD(&solver->tol,sizeof(solver->tol));
     if(!revalidate){LIS_PRECON_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));}
@@ -381,6 +384,9 @@ static int lis_opencl_adaptive_fsai_key(unsigned char *dst,size_t *used,size_t c
        !isfinite(solver->tol) || !isfinite(solver->bnrm))return 0;
 #define LIS_FSAI_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,capacity,(p),(b)))return 0; } while(0)
     LIS_FSAI_KEY_ADD(counts,sizeof(counts));
+    LIS_FSAI_KEY_ADD(&solver->krylov_lazy,sizeof(solver->krylov_lazy));
+    LIS_FSAI_KEY_ADD(&solver->opencl_krylov_lazy_max_bytes,sizeof(solver->opencl_krylov_lazy_max_bytes));
+    LIS_FSAI_KEY_ADD(&solver->opencl_krylov_lazy_cap_configured,sizeof(solver->opencl_krylov_lazy_cap_configured));
     if(!lis_opencl_precon_execution_key(dst,used,capacity))return 0;
     LIS_FSAI_KEY_ADD(&solver->tol,sizeof(solver->tol));
     LIS_FSAI_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));

@@ -8,6 +8,7 @@
 #include "lis_config.h"
 #endif
 #include "lis.h"
+#include "lis_solver_options.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -869,11 +870,82 @@ done:
 }
 #endif
 
+/* Exercise the public profile with and without a resident runtime. Two
+ * live solvers use opposite policies in the same process, then a cap
+ * rejects after allocating V[0] and Z[0]. */
+static int unified_lazy_case(int strict)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SOLVER sol[2]={NULL,NULL};
+    LIS_INT i,changed=0;
+    int method=-1,policy=-1,rc=1,status;
+    char opts[256];
+    const char *names[]={"gmres","fgmres"};
+    const char *caps[]={"0","0","128","0"};
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,8))goto done;
+    for(i=0;i<8;i++)if(lis_matrix_set_value(LIS_INS_VALUE,i,i,2.0,A))goto done;
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
+       lis_solver_create(&sol[0]) || lis_solver_create(&sol[1]))goto done;
+    for(i=0;i<8;i++)if(lis_vector_set_value(LIS_INS_VALUE,i,2.0*(i+1),b))goto done;
+    for(method=0;method<2;method++)for(policy=0;policy<4;policy++) {
+        LIS_SOLVER s=sol[policy==1];
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        unsigned long before=lis_opencl_certified_count();
+#endif
+        snprintf(opts,sizeof(opts),"-i %s -p none -scale none -print %s "
+            "-restart 8 -maxiter 40 -maxiter_noimp 0 -tol 1e-12 -initx_zeros false "
+            "-krylov_lazy %d -opencl_krylov_lazy_max_bytes %s",
+            names[method],policy==3?"none":"all",policy!=1,caps[policy]);
+        if(lis_solver_set_option_replace(opts,s) ||
+           lis_solver_set_option_replace_if_changed(opts,s,&changed) || changed ||
+           lis_vector_set_all(0.25,x))goto done;
+        status=lis_solve(A,b,x,s);
+#ifndef LIS_TEST_RESIDENT_AVAILABLE
+        if(policy==2) {
+            if(status!=LIS_ERR_NOT_IMPLEMENTED)goto done;
+            continue;
+        }
+#endif
+        if(status || s->retcode || !isfinite(s->resid) || s->resid>1e-12 ||
+           s->iter!=1)goto done;
+        for(i=0;i<8;i++)if(fabs(x->value[i]-(double)(i+1))>1e-10)goto done;
+        if(policy!=3 && (!s->rhistory || !isfinite(s->rhistory[s->iter]) ||
+           fabs(s->rhistory[s->iter]-s->resid)>1e-12))goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        if(strict && lis_opencl_certified_count()-before!=(policy==2?0ul:1ul))goto done;
+#else
+        (void)strict;
+#endif
+    }
+    if(lis_solver_set_option("-opencl_krylov_lazy_max_bytes 18446744073709551615",sol[0]) ||
+       sol[0]->opencl_krylov_lazy_max_bytes!=UINT64_MAX ||
+       lis_solver_set_option_replace("-opencl_krylov_lazy_max_bytes 18446744073709551616",sol[0])!=LIS_ERR_ILL_ARG ||
+       sol[0]->opencl_krylov_lazy_max_bytes!=UINT64_MAX ||
+       lis_solver_set_option_replace("-i cg -p none -scale none -krylov_lazy 1 -opencl_krylov_lazy_max_bytes 128",sol[0]) ||
+       lis_solve(A,b,x,sol[0])!=LIS_ERR_NOT_IMPLEMENTED ||
+       lis_solver_set_option_replace("-i gmres -p none -scale none -krylov_lazy 0 -opencl_krylov_lazy_max_bytes 128",sol[0]) ||
+       lis_solve(A,b,x,sol[0])!=LIS_ERR_NOT_IMPLEMENTED ||
+       lis_solver_set_option_replace("-i gmres",sol[0]) ||
+       sol[0]->opencl_krylov_lazy_cap_configured || sol[0]->opencl_krylov_lazy_max_bytes ||
+       sol[0]->krylov_lazy!=-1)goto done;
+    puts("PASS: unified Krylov lazy solver policy, byte cap and fallback");
+    rc=0;
+done:
+    for(i=0;i<2;i++)if(sol[i])lis_solver_destroy(sol[i]);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    if(rc)fprintf(stderr,"FAIL: unified lazy policy (method=%d policy=%d)\n",method,policy);
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0,factors=0,cache=0,amg=0,precision=0,ras_view=0,lazy_basis=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0,factors=0,cache=0,amg=0,precision=0,ras_view=0,lazy_basis=0,unified_lazy=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--sell-tune-layout-cache") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed") || !strcmp(argv[1],"--ras-view") || !strcmp(argv[1],"--lazy-basis"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--sell-tune-layout-cache") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed") || !strcmp(argv[1],"--ras-view") || !strcmp(argv[1],"--lazy-basis") || !strcmp(argv[1],"--unified-lazy"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
         else if(!strcmp(argv[1],"--sell-cache")) sell_cache=1;
@@ -891,6 +963,7 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[1],"--recycle-mixed")) precision=2;
         else if(!strcmp(argv[1],"--ras-view")) ras_view=1;
         else if(!strcmp(argv[1],"--lazy-basis")) lazy_basis=1;
+        else if(!strcmp(argv[1],"--unified-lazy")) unified_lazy=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -913,6 +986,7 @@ int main(int argc,char **argv)
         lis_finalize();return 1;
     }
 #endif
+    if(unified_lazy) {rc=unified_lazy_case(strict);lis_finalize();return rc;}
     if(lazy_basis) {
         /* Direct GMRES/FGMRES with none, Jacobi, ILU and ILUT.
          * Strict mode requires device certification; non-strict mode

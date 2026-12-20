@@ -27,7 +27,7 @@ static int policy(void)
     lis_opencl_state s={0};
     uint64_t cap=0,allocated=0;
     cl_mem slots[3]={0};
-    int count=0,i,ok=0;
+    int count=0,i,ok=0,lazy=0,trace=0;
     s.cl.clCreateBuffer=mock_create;s.cl.clReleaseMemObject=mock_release;
     CHECK(lis_opencl_gmres_basis_limit(NULL,&cap) && cap==UINT64_MAX);
     CHECK(lis_opencl_gmres_basis_limit("18446744073709551615",&cap) && cap==UINT64_MAX);
@@ -46,6 +46,23 @@ static int policy(void)
     CHECK(lis_opencl_gmres_basis_ensure(&s,&slots[1],8,cap,&allocated,&count)==1);
     CHECK(lis_opencl_gmres_basis_ensure(&s,&slots[2],8,cap,&allocated,&count)==-1);
     CHECK(calls==3 && allocated==16 && count==2 && !slots[2]);
+    /* Explicit policy wins over a hostile legacy cap, trace and switch. */
+    CHECK(!setenv("LIS_OPENCL_GMRES_LAZY","1",1));
+    CHECK(!setenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES","0",1));
+    CHECK(!setenv("LIS_OPENCL_GMRES_BASIS_TRACE","1",1));
+    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && lazy && trace && cap==0);
+    s.gmres_basis_explicit=1;s.gmres_basis_lazy=0;
+    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && !lazy && !trace && cap==UINT64_MAX);
+    s.gmres_basis_lazy=1;s.gmres_basis_print=1;
+    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && lazy && trace && cap==UINT64_MAX);
+    s.gmres_basis_cap_set=1;s.gmres_basis_max_bytes=128;
+    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && lazy && trace && cap==128);
+    CHECK(lis_opencl_gmres_basis_policy(&s,0,&lazy,&trace,&cap) && !lazy && cap==UINT64_MAX);
+    s.gmres_basis_lazy=-1;s.gmres_basis_max_bytes=0;s.gmres_basis_print=0;
+    CHECK(lis_opencl_gmres_basis_policy(&s,1,&lazy,&trace,&cap) && lazy && !trace && cap==UINT64_MAX);
+    CHECK(!unsetenv("LIS_OPENCL_GMRES_LAZY"));
+    CHECK(!unsetenv("LIS_OPENCL_GMRES_LAZY_MAX_BYTES"));
+    CHECK(!unsetenv("LIS_OPENCL_GMRES_BASIS_TRACE"));
     ok=1;
 done:
     for(i=0;i<3;++i)if(slots[i])s.cl.clReleaseMemObject(slots[i]);

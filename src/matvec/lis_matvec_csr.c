@@ -418,12 +418,17 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     double resid,profile_started;
+    int output=solver->options[LIS_OPTIONS_OUTPUT];
+    int basis_explicit=method>=2 && (solver->krylov_lazy>=0 || solver->opencl_krylov_lazy_cap_configured);
+    /* Legacy output eligibility is unchanged. For explicit FP64 policy,
+     * the ordinary trial can publish its accepted residual history. */
+    int basis_output=basis_explicit && solver->rhistory && (output==LIS_PRINT_OUT || output==LIS_PRINT_ALL);
     if(auto_precon && !strcmp(auto_precon,"0"))auto_precon=NULL;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
         !solver->precon ||
         solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE ||
-        solver->options[LIS_OPTIONS_OUTPUT] != LIS_PRINT_NONE ||
+        (output!=LIS_PRINT_NONE && !basis_output) ||
         solver->options[LIS_OPTIONS_MAXITER_NO_IMP] != 0 ||
         (solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_R &&
          solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_B) ||
@@ -646,6 +651,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     if(lis_opencl_current_scope->precision>0) {
         int mode=lis_opencl_current_scope->precision;
+        if(basis_output || solver->opencl_krylov_lazy_max_bytes)return 0;
         accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
         if(!accepted) {
             state->disabled=1;
@@ -657,6 +663,16 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations (%s)\n",name,iter,mode==1?"FP32":"mixed");
         return 1;
     }
+    if(method>=2) {
+        state->gmres_basis_explicit=basis_explicit;
+        state->gmres_basis_lazy=solver->krylov_lazy;
+        state->gmres_basis_cap_set=solver->opencl_krylov_lazy_cap_configured;
+        state->gmres_basis_max_bytes=solver->opencl_krylov_lazy_max_bytes;
+        state->gmres_basis_print=!!(output&LIS_PRINT_OUT);
+    }
+    /* Full-solve timing oracles do not publish per-candidate histories.
+     * Keep their existing print eligibility; with output use CPU instead. */
+    if((basis_output || solver->opencl_krylov_lazy_max_bytes) && (auto_fsai || auto_multi))return 0;
     state->cache_allowed=!composite;
     if(!ilu && !amg && !getenv("LIS_OPENCL_DEVICES") && lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) &&
        !lis_opencl_fp64_proxy(state,A,r->value,diagonal)){
@@ -784,11 +800,18 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,!strcmp(auto_precon,"fsai-cache"),&iter,&resid);
     else if(auto_multi)
         accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,!strcmp(auto_precon,"multi-cache"),&iter,&resid);
-    else if (method >= 2)
+    else if (method >= 2) {
+        state->gmres_history_out=basis_output?solver->rhistory:NULL;
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,
             solver->options[LIS_OPTIONS_RESTART],&iter,&resid);
+        state->gmres_history_out=NULL;
+        if(accepted && basis_output && solver->rhistory) {
+            int k;
+            for(k=1;k<=iter;++k)lis_print_rhistory(A->comm,k,solver->rhistory[k]);
+        }
+    }
     else
         accepted = lis_opencl_krylov_trial(state,method,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
