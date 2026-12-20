@@ -265,6 +265,8 @@ static inline void lis_opencl_isai_cache_release(lis_cl_api *cl,lis_opencl_isai_
     free(c->key);memset(c,0,sizeof(*c));
 }
 
+enum { LIS_CL_CSR_UPLOAD_WRITE=0, LIS_CL_CSR_UPLOAD_MAP, LIS_CL_CSR_UPLOAD_STAGE };
+
 typedef struct {
     lis_cl_api cl;
     lis_opencl_profile profile;
@@ -335,6 +337,12 @@ typedef struct {
     cl_mem buffers[5];
     size_t sizes[5];
     unsigned char *shadow[3];
+    int csr_upload_mode;
+    cl_mem csr_staging;
+    size_t csr_staging_capacity;
+    /* A successful map that still needs an accepted unmap. */
+    cl_mem csr_mapped_buffer;
+    void *csr_mapped_ptr;
     int valid[3];
     int staged_structure_valid; /* exact shadows validated by host-staged SpMV */
     double *result;
