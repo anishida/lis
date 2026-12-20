@@ -80,6 +80,10 @@ lis_mfamg_ilutp_create_child(LIS_SOLVER outer, LIS_INT kind,
     child->options[LIS_OPTIONS_SCALE]=LIS_SCALE_NONE;
     child->A=outer->A;
     child->precision=outer->precision;
+    /* Both children inherit current experimental policy, including an
+     * explicit zero budget. Sequence snapshots remain child-owned. */
+    child->ilutp_memory=outer->ilutp_memory;
+    child->krylov_lazy=outer->krylov_lazy;
     child->mfamg_block_size=outer->mfamg_block_size;
     child->mfamg_fine_agg_factor=outer->mfamg_fine_agg_factor;
     child->mfamg_vcycle_smooth_steps=outer->mfamg_vcycle_smooth_steps;
@@ -124,8 +128,6 @@ lis_mfamg_ilutp_create_child(LIS_SOLVER outer, LIS_INT kind,
     else
     {
         /* The composite always uses pivoted native ILUTP, not legacy ILUT. */
-        child->ilutp_memory=outer->ilutp_memory;
-        child->krylov_lazy=outer->krylov_lazy;
         child->ilutp_enabled=1;
         child->ilutp_threshold=outer->ilutp_threshold;
         child->ilutp_full=outer->ilutp_full;

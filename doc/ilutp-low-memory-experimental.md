@@ -54,9 +54,12 @@ the internal sentinel -1 means consult the legacy switch for the chosen solver,
 not a valid public option value. Unsupported precision/builds remain eager as in PR #334. This does not
 change the independent device-resident OpenCL lazy policy.
 
-`lis_solver_set_option` updates the current solver, and
-`lis_solver_set_option_replace` / `_replace_if_changed` reset or compare the
-complete option group. Explicit ILUTP memory-group changes invalidate a
+`lis_solver_set_option` updates the current solver incrementally, as for
+existing options: values accepted before a later invalid value may remain
+applied. Use the complete-profile `lis_solver_set_option_replace` or
+`_replace_if_changed` to validate before replacing the active profile.
+Both option names and the keyword `default` are normalized by the
+existing text and command-line argument parsers. Explicit ILUTP memory-group changes invalidate a
 retained sequence preconditioner. The new state is appended to the solver
 structure without renumbering existing options/parameters or changing prior
 field offsets. Rebuild consumers that include the solver struct or depend
@@ -71,7 +74,13 @@ no explicit lazy option still observes the historical CPU lazy controls.
 Set environment variables before starting solvers or worker threads; never
 modify the process environment concurrently with library calls. For
 explicit groups, use `-print out` for diagnostics, rather than the legacy
-trace variable. Deprecation does not remove any legacy control in this PR.
+trace variable. The two groups are independent: an explicit ILUTP group
+ignores legacy ILUTP diagnostics, and an explicit `-krylov_lazy` ignores
+legacy CPU Krylov diagnostics. The other, unconfigured group still reads
+its legacy settings. Hybrid, extracted RAS (including Schur), and
+MFAMG_ILUTP child solvers inherit the current policy; a direct RAS view
+uses its parent policy directly. Deprecation does not remove any legacy
+control in this PR.
 
 ## Supported initial scope
 

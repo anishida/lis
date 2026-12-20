@@ -6170,7 +6170,9 @@ LIS_INT lis_solver_set_option(char *text, LIS_SOLVER solver)
 		token+=len;
 	}
     /* lis_text2args historically ignores a trailing key without a value.
-     * Reject that specifically for the new memory options. */
+     * Reject that specifically for the new memory options. This prescan
+     * mirrors its whitespace delimiters (space/tab/LF/CR) and key/value
+     * pairs; the actual parsing and case normalization stay in lis_text2args. */
     for(token=text;token && *token;){
         size_t len;
         const char *value;

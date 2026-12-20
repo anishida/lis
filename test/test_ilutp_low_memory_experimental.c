@@ -478,17 +478,24 @@ static int per_solver_options_case(LIS_MATRIX A,LIS_VECTOR b,const RESULT *ref)
             fprintf(stderr,"FAIL: accepted invalid option %s\n",invalid[i]);goto done;
         }
     }
-    if(lis_solver_set_option_replace_if_changed(opts,a,&changed)||changed||
+    /* The incremental API retains earlier successfully parsed options;
+       replacement validates a complete profile before committing it. */
+    if(lis_solver_set_option("-ilutp_budget 123 -ilutp_threads 99",a)!=LIS_ERR_ILL_ARG||
+       a->ilutp_memory.budget!=123||a->ilutp_memory.threads!=4||
+       lis_solver_set_option_replace("-ilutp_budget 1 -ilutp_threads 99",a)!=LIS_ERR_ILL_ARG||
+       a->ilutp_memory.budget!=123||a->ilutp_memory.threads!=4||
+       lis_solver_set_option_replace_if_changed(opts,a,&changed)||!changed||
+       lis_solver_set_option_replace_if_changed(opts,a,&changed)||changed||
        live_memory_solve(a,A,b,&ra)||live_memory_solve(c,A,b,&rc)||
        ra.hash!=ref->hash||ra.slots!=ref->slots||ra.hash!=rc.hash||
        ra.iterations!=rc.iterations||ra.work_count!=ra.iterations+3||
-       rc.work_count!=84)goto done;
+       rc.work_count!=c->options[LIS_OPTIONS_RESTART]+4)goto done;
     /* Changing only one solver's budget must not affect its neighbor. */
     if(lis_solver_set_option("-ilutp_budget 1",c)||
        live_memory_solve(c,A,b,&tmp)!=LIS_ERR_ILUTP_BUDGET||
        live_memory_solve(a,A,b,&tmp)||tmp.hash!=ra.hash)goto done;
     if(lis_solver_set_option_replace_if_changed(opts_b,c,&changed)||!changed||
-       live_memory_solve(c,A,b,&tmp)||tmp.hash!=rc.hash||tmp.work_count!=84)goto done;
+       live_memory_solve(c,A,b,&tmp)||tmp.hash!=rc.hash||tmp.work_count!=c->options[LIS_OPTIONS_RESTART]+4)goto done;
     /* The public solve propagates the same explicit budget status. */
     if(lis_solver_set_num_threads(a,1)||lis_solver_set_num_threads(c,1)||
        lis_vector_set_all(0,x)||lis_solve(A,b,x,a)||
@@ -500,7 +507,7 @@ static int per_solver_options_case(LIS_MATRIX A,LIS_VECTOR b,const RESULT *ref)
     /* Both FGMRES lazy/eager choices also override the legacy value. */
     if(lis_solver_set_option("-i fgmres",a)||lis_solver_set_option("-i fgmres",c)||
        live_memory_solve(a,A,b,&tmp)||tmp.work_count!=2*tmp.iterations+2||
-       live_memory_solve(c,A,b,&tmp)||tmp.work_count!=164)goto done;
+       live_memory_solve(c,A,b,&tmp)||tmp.work_count!=2*c->options[LIS_OPTIONS_RESTART]+4)goto done;
     /* A changed explicit budget must invalidate an existing sequence factor. */
     if(lis_solver_set_option("-i gmres",a)||
        lis_solver_sequence_prepare_precon(A,a,&cached)||!cached||
@@ -529,7 +536,7 @@ static int per_solver_options_case(LIS_MATRIX A,LIS_VECTOR b,const RESULT *ref)
     if(lis_solver_set_option(budget,c)||
        lis_solver_set_option("-i gmres -ilutp_drop_l 0.1 -ilutp_store_l 0.2",c)||
        live_memory_solve(c,A,b,&tmp)||tmp.hash==ref->hash||tmp.slots>=ref->slots||
-       lis_solver_set_option("-ilutp_drop_l default -ilutp_store_l default",c)||
+       lis_solver_set_option("-ILUTP_DROP_L DEFAULT -ilutp_store_l DeFaUlT",c)||
        live_memory_solve(c,A,b,&tmp)||tmp.hash!=ref->hash)goto done;
     /* A valid split-drop policy is never silently replaced by uniform
        dropping when serial setup is selected. Zero pivot threshold and
@@ -559,6 +566,62 @@ done:
     if(x)lis_vector_destroy(x);
     reset_config();
     printf("per-solver memory options: isolation, validation, profile reset, sequence rebuild %s\n",bad?"FAIL":"PASS");
+    return bad;
+}
+
+/* End-to-end isolation when the outer policy explicitly disables bounded
+   ILUTP. A poisoned legacy budget would reject an ILUTP child still reading
+   the environment. Exercise both extracted and direct-view RAS paths. */
+static int nested_memory_options_case(LIS_MATRIX A,LIS_VECTOR b)
+{
+    const char *profiles[]={
+        "-p hybrid -hybrid_i gmres -hybrid_p ilut -hybrid_maxiter 3",
+        "-p ilut -ilut_ras_overlap 1 -ilut_ras_domains 2 -ilut_ras_view 0",
+        "-p ilut -ilut_ras_overlap 1 -ilut_ras_domains 2 -ilut_ras_view 1",
+        "-p ilut -ilut_ras_overlap 1 -ilut_ras_domains 2 -ilut_schur 1",
+        "-p mfamg_ilutp"
+    };
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR x=NULL,basis=NULL;
+    int bad=1;
+    char opts[512];
+    reset_config();
+    test_env("ILUTP_EXPERIMENTAL_BUDGET","invalid");
+    test_env("LIS185_DROP_U","bad");
+    test_env("LIS186_LAZY_GMRES","1");
+    test_env("LIS183_LAZY_FGMRES","1");
+    if(lis_vector_duplicate(A,&x)||lis_vector_duplicate(A,&basis)||
+       lis_vector_set_all(1,basis))goto done;
+    for(size_t i=0;i<sizeof(profiles)/sizeof(*profiles);i++){
+        for(int explicit_policy=0;explicit_policy<=1;explicit_policy++){
+            LIS_INT rc,status=-1;
+            long double rho=INFINITY;
+            int n=snprintf(opts,sizeof(opts),"-i fgmres -ilutp 1 -ilutp_threshold 0.1 "
+                "-ilut_drop 1e-4 -ilut_rate 1.6 -scale none -restart 80 "
+                "-maxiter 300 -tol 1e-10 -print none %s %s",profiles[i],
+                explicit_policy?"-ilutp_budget 0 -krylov_lazy 0":"");
+            if(n<0||(size_t)n>=sizeof(opts)||lis_solver_create(&s)||
+               lis_solver_set_option(opts,s)||lis_solver_set_num_threads(s,1)||
+               lis_vector_set_all(0,x))goto done;
+            if(i==4 && lis_solver_set_near_nullspace(s,1,&basis))goto done;
+            rc=lis_solve(A,b,x,s);
+            if(lis_solver_get_status(s,&status))goto done;
+            if((explicit_policy && (rc||status||physical_residual(A,b,x,&rho)))||
+               (!explicit_policy && rc!=LIS_ERR_ILL_ARG)){
+                fprintf(stderr,"nested policy FAIL profile=%s explicit=%d rc=%d status=%d rho=%g\n",
+                    profiles[i],explicit_policy,(int)rc,(int)status,(double)rho);
+                goto done;
+            }
+            lis_solver_destroy(s);s=NULL;
+        }
+    }
+    bad=0;
+done:
+    if(s)lis_solver_destroy(s);
+    if(x)lis_vector_destroy(x);
+    if(basis)lis_vector_destroy(basis);
+    reset_config();
+    printf("nested memory options: Hybrid, RAS, RAS view, Schur, MFAMG_ILUTP %s\n",bad?"FAIL":"PASS");
     return bad;
 }
 
@@ -665,8 +728,10 @@ int main(int argc,char **argv)
        run_case("split-reference-upper",S,sb,0,4,0,20,0,
            "LIS185_DROP_U","0.9",LIS_SUCCESS,&tmp)||
        tmp.slots!=3||tmp.lower_slots!=1||tmp.upper_slots!=0||fabs(tmp.diag[1]-0.25)>1e-14)goto done;
-    if(public_solve_case(A,b)||per_solver_options_case(A,b,&par))goto done;
+    if(public_solve_case(A,b)||per_solver_options_case(A,b,&par)||
+       nested_memory_options_case(A,b))goto done;
     for(int flexible=0;flexible<2;flexible++){
+        /* At restart 80, work[0] excluded: GMRES m+4, FGMRES 2*m+4. */
         if(run_case(flexible?"fgmres-eager":"gmres-eager",A,b,flexible,4,0,80,0,NULL,NULL,LIS_SUCCESS,&eager)||
            run_case(flexible?"fgmres-lazy":"gmres-lazy",A,b,flexible,4,1,80,0,NULL,NULL,LIS_SUCCESS,&lazy)||
            eager.iterations!=lazy.iterations||eager.hash!=lazy.hash||
