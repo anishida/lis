@@ -2257,6 +2257,7 @@ extern void lis_gesolve_matrix_session_destroy(
 #define LIS_ERR_FILE_IO	6
 /* Experimental incomplete ILUTP retained-slot limit (not allocation failure). */
 #define LIS_ERR_ILUTP_BUDGET 7
+#define LIS_HAS_BOUNDED_CPU_SCOPE 1
 
 
 #if 1
