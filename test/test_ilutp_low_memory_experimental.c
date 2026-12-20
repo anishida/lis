@@ -569,6 +569,68 @@ done:
     return bad;
 }
 
+/* The same option key/value is accepted through direct option2 and the
+   actual command-line tokenizer used by lis_initialize. */
+static int memory_keyword_case(void)
+{
+    LIS_SOLVER s=NULL;
+    LIS_ARGS args=NULL,p;
+    char *argv[]={"test","-ILUTP_DROP_U","DEFAULT","-ILUTP_STORE_L","DeFaUlT"};
+    int bad=1;
+    if(lis_solver_create(&s)||
+       lis_solver_set_option("-ilutp_drop_l 0.1 -ilutp_drop_u 0.2 -ilutp_store_l 0.3",s)||
+       lis_solver_set_option2("-ILUTP_DROP_L","DEFAULT",s)||
+       s->ilutp_memory.drop_l!=-1.0||
+       lis_arg2args((LIS_INT)(sizeof(argv)/sizeof(*argv)),argv,&args))goto done;
+    for(p=args->next;p!=args;p=p->next)
+        if(lis_solver_set_option2(p->arg1,p->arg2,s))goto done;
+    if(s->ilutp_memory.drop_u!=-1.0||s->ilutp_memory.store_l!=-1.0)goto done;
+    bad=0;
+done:
+    if(args)lis_args_free(args);
+    if(s)lis_solver_destroy(s);
+    printf("memory keyword: mixed-case option2 and CLI %s\n",bad?"FAIL":"PASS");
+    return bad;
+}
+
+/* Inspect live inner work at construction: eager GMRES allocates m+4
+   full vectors (excluding work[0]); lazy initially allocates only 3.
+   In both directions, poison the legacy flag with the opposite value. */
+static int hybrid_lazy_options_case(LIS_MATRIX A)
+{
+    LIS_SOLVER s=NULL,inner;
+    LIS_PRECON pc=NULL;
+    int bad=1;
+    reset_config();
+    test_env("ILUTP_EXPERIMENTAL_BUDGET","invalid");
+    for(int lazy=0;lazy<=1;lazy++){
+        LIS_INT count=0;
+        test_env("LIS186_LAZY_GMRES",lazy?"0":"1");
+        if(lis_solver_create(&s)||
+           lis_solver_set_option("-i fgmres -p hybrid -hybrid_i gmres -hybrid_p ilut "
+             "-hybrid_maxiter 3 -hybrid_restart 12 -ilutp 1 -ilutp_budget 0 -scale none",s)||
+           lis_solver_set_option(lazy?"-krylov_lazy 1":"-krylov_lazy 0",s))goto done;
+        s->A=A;
+        if(lis_precon_create(s,&pc)||!(inner=pc->solver)||
+           inner->krylov_lazy!=lazy||inner->options[LIS_OPTIONS_RESTART]!=12||
+           inner->worklen!=17||!inner->work||!lis_is_malloc(inner->work))goto done;
+        for(LIS_INT k=1;k<inner->worklen;k++)if(inner->work[k]){
+            if(!lis_is_malloc(inner->work[k]))goto done;
+            count++;
+        }
+        if(count!=(lazy?3:16))goto done;
+        lis_precon_destroy(pc);pc=NULL;
+        lis_solver_destroy(s);s=NULL;
+    }
+    bad=0;
+done:
+    if(pc)lis_precon_destroy(pc);
+    if(s)lis_solver_destroy(s);
+    reset_config();
+    printf("Hybrid inner GMRES workspace: eager=16 lazy=3 %s\n",bad?"FAIL":"PASS");
+    return bad;
+}
+
 /* End-to-end isolation when the outer policy explicitly disables bounded
    ILUTP. A poisoned legacy budget would reject an ILUTP child still reading
    the environment. Exercise both extracted and direct-view RAS paths. */
@@ -729,6 +791,7 @@ int main(int argc,char **argv)
            "LIS185_DROP_U","0.9",LIS_SUCCESS,&tmp)||
        tmp.slots!=3||tmp.lower_slots!=1||tmp.upper_slots!=0||fabs(tmp.diag[1]-0.25)>1e-14)goto done;
     if(public_solve_case(A,b)||per_solver_options_case(A,b,&par)||
+       memory_keyword_case()||hybrid_lazy_options_case(A)||
        nested_memory_options_case(A,b))goto done;
     for(int flexible=0;flexible<2;flexible++){
         /* At restart 80, work[0] excluded: GMRES m+4, FGMRES 2*m+4. */

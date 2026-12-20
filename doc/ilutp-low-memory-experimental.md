@@ -58,8 +58,8 @@ change the independent device-resident OpenCL lazy policy.
 existing options: values accepted before a later invalid value may remain
 applied. Use the complete-profile `lis_solver_set_option_replace` or
 `_replace_if_changed` to validate before replacing the active profile.
-Both option names and the keyword `default` are normalized by the
-existing text and command-line argument parsers. Explicit ILUTP memory-group changes invalidate a
+The new option names and keyword `default` are case-insensitive,
+including when passed directly to the internal option parser. Explicit ILUTP memory-group changes invalidate a
 retained sequence preconditioner. The new state is appended to the solver
 structure without renumbering existing options/parameters or changing prior
 field offsets. Rebuild consumers that include the solver struct or depend

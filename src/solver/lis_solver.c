@@ -6079,15 +6079,19 @@ static const char *const lis_memory_option_names[]={
     "-ilutp_direct_csr","-ilutp_arena_target","-ilutp_drop_l",
     "-ilutp_drop_u","-ilutp_store_l","-krylov_lazy"
 };
+static int lis_memory_token_equal(const char *s,size_t len,const char *lower)
+{
+    size_t j;
+    if(strlen(lower)!=len)return 0;
+    for(j=0;j<len;j++)
+        if(tolower((unsigned char)s[j])!=lower[j])return 0;
+    return 1;
+}
 static int lis_memory_option_id(const char *s,size_t len)
 {
-    size_t i,j;
-    for(i=0;i<sizeof(lis_memory_option_names)/sizeof(*lis_memory_option_names);i++){
-        const char *name=lis_memory_option_names[i];
-        if(strlen(name)!=len)continue;
-        for(j=0;j<len && tolower((unsigned char)s[j])==name[j];j++);
-        if(j==len)return (int)i;
-    }
+    size_t i;
+    for(i=0;i<sizeof(lis_memory_option_names)/sizeof(*lis_memory_option_names);i++)
+        if(lis_memory_token_equal(s,len,lis_memory_option_names[i]))return (int)i;
     return -1;
 }
 #undef __FUNC__
@@ -6100,7 +6104,7 @@ static LIS_INT lis_memory_option_set(LIS_SOLVER solver,int id,const char *value)
     double d;
     if(id>=LIS_MEM_DROP_L && id<=LIS_MEM_STORE_L){
         if(!value)goto invalid;
-        if(!strcmp(value,"default"))d=-1.0;
+        if(lis_memory_token_equal(value,strlen(value),"default"))d=-1.0;
         else {
             errno=0;
             d=strtod(value,&end);
