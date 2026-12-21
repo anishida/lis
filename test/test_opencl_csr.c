@@ -1880,6 +1880,355 @@ static cl_int CL_API_CALL test_cmd_wait_event(cl_uint count,const cl_event *ev)
     ++test_cmd_waits;test_cmd_status=CL_COMPLETE;return CL_SUCCESS;
 }
 
+/* Host-only integration probe for the shared CSR uploader. Track distinct
+ * event and mapping lifetimes, rather than only counting releases. */
+enum {
+    UP_OK, UP_NO_ENTRY, UP_ALLOC_FAIL, UP_MAP_FAIL, UP_UNMAP_FAIL,
+    UP_UNMAP_REJECTED, UP_UNMAP_NO_EVENT, UP_COPY_FAIL, UP_COPY_NO_EVENT,
+    UP_FLUSH_FAIL, UP_WAIT_READY, UP_WAIT_COPY, UP_STATUS_READY, UP_STATUS_COPY,
+    UP_WRITE_FAIL
+};
+static double upload_stage[4],upload_dst[4],upload_shadow[4];
+static int upload_ready_token,upload_copy_token;
+static size_t upload_capacity;
+static cl_mem upload_mapped;
+static int upload_fault,upload_allocs,upload_frees,upload_writes,upload_maps;
+static int upload_unmaps,upload_recoveries,upload_flushes,upload_finishes;
+static int upload_events,upload_released,upload_waited,upload_bad;
+
+static int upload_event_bit(cl_event ev)
+{
+    return ev==(cl_event)&upload_ready_token?1:ev==(cl_event)&upload_copy_token?2:0;
+}
+static cl_mem CL_API_CALL upload_alloc(cl_context c,cl_mem_flags f,size_t n,void *p,cl_int *err)
+{
+    (void)c;
+    ++upload_allocs;
+    *err=CL_OUT_OF_RESOURCES;
+    if(upload_fault==UP_ALLOC_FAIL)return NULL;
+    if(!n || n>sizeof(upload_stage) || upload_capacity || p ||
+       f!=(CL_MEM_ALLOC_HOST_PTR|CL_MEM_READ_ONLY)) {
+        upload_bad=1;return NULL;
+    }
+    upload_capacity=n;
+    *err=CL_SUCCESS;
+    return (cl_mem)upload_stage;
+}
+static cl_int CL_API_CALL upload_free(cl_mem m)
+{
+    if(m!=(cl_mem)upload_stage || !upload_capacity || upload_mapped==m) {
+        upload_bad=1;return CL_INVALID_MEM_OBJECT;
+    }
+    ++upload_frees;upload_capacity=0;
+    return CL_SUCCESS;
+}
+static void *CL_API_CALL upload_map(cl_command_queue q,cl_mem m,cl_bool block,
+    cl_map_flags flags,size_t off,size_t n,cl_uint count,const cl_event *wait,
+    cl_event *ev,cl_int *err)
+{
+    (void)q;
+    ++upload_maps;
+    *err=CL_MAP_FAILURE;
+    if(upload_fault==UP_MAP_FAIL)return NULL;
+    if(upload_mapped || !block || flags!=CL_MAP_WRITE_INVALIDATE_REGION ||
+       off || !n || count || wait || ev ||
+       (m==(cl_mem)upload_stage?n>upload_capacity:
+        m!=(cl_mem)upload_dst || n>sizeof(upload_dst))) {
+        upload_bad=1;return NULL;
+    }
+    upload_mapped=m;*err=CL_SUCCESS;
+    return (void *)m;
+}
+static cl_int CL_API_CALL upload_unmap(cl_command_queue q,cl_mem m,void *p,
+    cl_uint count,const cl_event *wait,cl_event *ev)
+{
+    (void)q;
+    ++upload_unmaps;
+    if(!ev)++upload_recoveries;
+    if(!upload_mapped || m!=upload_mapped || p!=(void *)m || count || wait) {
+        upload_bad=1;return CL_INVALID_VALUE;
+    }
+    if(upload_fault==UP_UNMAP_REJECTED || (upload_fault==UP_UNMAP_FAIL && ev))
+        return CL_OUT_OF_RESOURCES;
+    upload_mapped=NULL;
+    if(ev && upload_fault!=UP_UNMAP_NO_EVENT) {
+        *ev=(cl_event)&upload_ready_token;upload_events|=1;
+    }
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_copy(cl_command_queue q,cl_mem src,cl_mem dst,
+    size_t a,size_t b,size_t n,cl_uint count,const cl_event *wait,cl_event *ev)
+{
+    (void)q;
+    if(upload_mapped || src!=(cl_mem)upload_stage || dst!=(cl_mem)upload_dst ||
+       a || b || !n || n>upload_capacity || count!=1 ||
+       !wait || upload_event_bit(*wait)!=1 || !(upload_events&1) ||
+       (upload_released&1) || !ev) {
+        upload_bad=1;return CL_INVALID_VALUE;
+    }
+    if(upload_fault==UP_COPY_FAIL)return CL_OUT_OF_RESOURCES;
+    memcpy((void *)dst,(void *)src,n);
+    if(upload_fault!=UP_COPY_NO_EVENT) {
+        *ev=(cl_event)&upload_copy_token;upload_events|=2;
+    }
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_write(cl_command_queue q,cl_mem dst,cl_bool block,
+    size_t off,size_t n,const void *src,cl_uint count,const cl_event *wait,cl_event *ev)
+{
+    (void)q;
+    ++upload_writes;
+    if(upload_mapped || dst!=(cl_mem)upload_dst || !block || off ||
+       !n || n>sizeof(upload_dst) || !src || count || wait || ev) {
+        upload_bad=1;return CL_INVALID_VALUE;
+    }
+    if(upload_fault==UP_WRITE_FAIL)return CL_OUT_OF_RESOURCES;
+    memcpy((void *)dst,src,n);
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_flush(cl_command_queue q)
+{
+    (void)q;
+    ++upload_flushes;
+    return upload_fault==UP_FLUSH_FAIL?CL_OUT_OF_RESOURCES:CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_finish(cl_command_queue q)
+{
+    (void)q;
+    ++upload_finishes;return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_queue_release(cl_command_queue q)
+{
+    (void)q;return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_wait(cl_uint n,const cl_event *ev)
+{
+    int bit=ev?upload_event_bit(*ev):0;
+    if(n!=1 || !bit || !(upload_events&bit) || (upload_released&bit)) {
+        upload_bad=1;return CL_INVALID_EVENT;
+    }
+    if((bit==1 && upload_fault==UP_WAIT_READY) ||
+       (bit==2 && upload_fault==UP_WAIT_COPY))
+        return CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+    upload_waited|=bit;
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_status(cl_event ev,cl_event_info info,
+    size_t size,void *out,size_t *ret)
+{
+    int bit=upload_event_bit(ev);
+    if(!bit || !(upload_waited&bit) || (upload_released&bit) ||
+       info!=CL_EVENT_COMMAND_EXECUTION_STATUS || size!=sizeof(cl_int) || !out) {
+        upload_bad=1;return CL_INVALID_VALUE;
+    }
+    *(cl_int *)out=((bit==1 && upload_fault==UP_STATUS_READY) ||
+                   (bit==2 && upload_fault==UP_STATUS_COPY))?-1:CL_COMPLETE;
+    if(ret)*ret=sizeof(cl_int);
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_release(cl_event ev)
+{
+    int bit=upload_event_bit(ev);
+    if(!bit || !(upload_events&bit) || (upload_released&bit)) {
+        upload_bad=1;return CL_INVALID_EVENT;
+    }
+    upload_released|=bit;
+    return CL_SUCCESS;
+}
+static void upload_setup(lis_opencl_state *s,int mode,int fault)
+{
+    memset(s,0,sizeof(*s));
+    memset(upload_shadow,0,sizeof(upload_shadow));
+    memset(upload_dst,0,sizeof(upload_dst));
+    upload_fault=fault;upload_capacity=0;upload_mapped=NULL;
+    upload_allocs=upload_frees=upload_writes=upload_maps=0;
+    upload_unmaps=upload_recoveries=upload_flushes=upload_finishes=0;
+    upload_events=upload_released=upload_waited=upload_bad=0;
+    s->csr_upload_mode=mode;
+    /* Non-NULL identity token for mock teardown, never a real OpenCL queue. */
+    s->queue=(cl_command_queue)s;
+    s->sizes[2]=sizeof(double);
+    s->buffers[2]=(cl_mem)upload_dst;
+    s->shadow[2]=(unsigned char *)upload_shadow;
+    s->cl.clCreateBuffer=upload_alloc;
+    s->cl.clReleaseMemObject=upload_free;
+    s->cl.clEnqueueMapBuffer=fault==UP_NO_ENTRY?NULL:upload_map;
+    s->cl.clEnqueueUnmapMemObject=upload_unmap;
+    s->cl.clEnqueueCopyBuffer=upload_copy;
+    s->cl.clEnqueueWriteBuffer=upload_write;
+    s->cl.clFlush=upload_flush;
+    s->cl.clFinish=upload_finish;
+    s->cl.clReleaseCommandQueue=upload_queue_release;
+    s->cl.clWaitForEvents=upload_wait;
+    s->cl.clGetEventInfo=upload_status;
+    s->cl.clReleaseEvent=upload_release;
+}
+
+/* Preserve the one-allocation memory bound on a rejected growth, and do
+ * not repeatedly allocate/map for the same or a larger rejected size.
+ * A smaller request can still succeed, and remains usable after a larger
+ * request is routed directly to the blocking-write fallback. */
+static int test_upload_staging_rejections(void)
+{
+    const double input[]={42.,43.,44.,45.};
+    const size_t rejected=2*sizeof(double);
+    for(int scenario=0;scenario<3;++scenario) {
+        lis_opencl_state s;
+        int allocs,frees,maps;
+        /* Allocation failure on growth, map failure on growth, and map
+         * failure while reusing an existing staging allocation. */
+        upload_setup(&s,LIS_CL_CSR_UPLOAD_STAGE,UP_OK);
+        if(scenario==2)s.sizes[2]=rejected;
+        if(!lis_opencl_upload_matrix(&s,2,input) || upload_allocs!=1 ||
+           upload_maps!=1 || s.csr_staging_rejected_bytes)return 0;
+        upload_events=upload_released=upload_waited=0;
+        s.sizes[2]=rejected;s.valid[2]=0;
+        upload_fault=scenario==0?UP_ALLOC_FAIL:UP_MAP_FAIL;
+        allocs=scenario==2?1:2;
+        frees=scenario==1?2:1;
+        maps=scenario==0?1:2;
+        if(!lis_opencl_upload_matrix(&s,2,input+1) || !s.valid[2] ||
+           s.disabled || s.csr_staging || s.csr_staging_capacity ||
+           s.csr_staging_rejected_bytes!=rejected || upload_allocs!=allocs ||
+           upload_frees!=frees || upload_maps!=maps || upload_writes!=1 ||
+           memcmp(upload_dst,input+1,rejected) ||
+           memcmp(upload_shadow,input+1,rejected) || upload_bad)return 0;
+
+        /* Even if the driver recovers, the same and larger sizes must
+         * use write without extra allocation or map attempts. */
+        upload_fault=UP_OK;
+        if(!lis_opencl_upload_matrix(&s,2,input) || upload_writes!=2 ||
+           upload_allocs!=allocs || upload_maps!=maps)return 0;
+        s.sizes[2]=sizeof(input);s.valid[2]=0;
+        if(!lis_opencl_upload_matrix(&s,2,input) || upload_writes!=3 ||
+           upload_allocs!=allocs || upload_maps!=maps ||
+           memcmp(upload_dst,input,sizeof(input)))return 0;
+
+        s.sizes[2]=sizeof(double);s.valid[2]=0;
+        if(!lis_opencl_upload_matrix(&s,2,input+2) || upload_writes!=3 ||
+           upload_allocs!=allocs+1 || upload_maps!=maps+1 ||
+           s.csr_staging_capacity!=sizeof(double) ||
+           upload_dst[0]!=input[2] || upload_shadow[0]!=input[2] ||
+           upload_released!=3 || upload_bad)return 0;
+        s.sizes[2]=rejected;s.valid[2]=0;
+        if(!lis_opencl_upload_matrix(&s,2,input+1) || upload_writes!=4 ||
+           upload_allocs!=allocs+1 || upload_maps!=maps+1 ||
+           upload_frees!=frees || s.csr_staging_capacity!=sizeof(double) ||
+           s.csr_staging_rejected_bytes!=rejected || s.matrix_uploads!=6 ||
+           memcmp(upload_dst,input+1,rejected) ||
+           memcmp(upload_shadow,input+1,rejected))return 0;
+        /* The mock borrows destination/shadow arrays; teardown owns staging. */
+        s.buffers[2]=NULL;s.shadow[2]=NULL;
+        lis_opencl_state_destroy(&s);
+        if(upload_frees!=frees+1 || upload_capacity || upload_bad ||
+           s.csr_staging || s.csr_staging_capacity ||
+           s.csr_staging_rejected_bytes)return 0;
+    }
+    return 1;
+}
+
+static int test_upload_modes(void)
+{
+    lis_opencl_state s;
+    const double input[]={42.,43.,44.,45.};
+    double row_shadow=0;
+    if(lis_opencl_csr_upload_policy(NULL)!=LIS_CL_CSR_UPLOAD_WRITE ||
+       lis_opencl_csr_upload_policy("")!=LIS_CL_CSR_UPLOAD_WRITE ||
+       lis_opencl_csr_upload_policy("garbage")!=LIS_CL_CSR_UPLOAD_WRITE ||
+       lis_opencl_csr_upload_policy("write")!=LIS_CL_CSR_UPLOAD_WRITE ||
+       lis_opencl_csr_upload_policy("map")!=LIS_CL_CSR_UPLOAD_MAP ||
+       lis_opencl_csr_upload_policy("stage")!=LIS_CL_CSR_UPLOAD_STAGE)return 0;
+    for(int mode=LIS_CL_CSR_UPLOAD_WRITE;mode<=LIS_CL_CSR_UPLOAD_STAGE;++mode) {
+        int stage=mode==LIS_CL_CSR_UPLOAD_STAGE;
+        for(int fault=UP_OK;fault<=UP_WRITE_FAIL;++fault) {
+            int success,write,late,expect_events;
+            /* A blocking write has no map, unmap, copy or wait failure. */
+            if(mode==LIS_CL_CSR_UPLOAD_WRITE && fault!=UP_OK && fault!=UP_WRITE_FAIL)continue;
+            if(mode!=LIS_CL_CSR_UPLOAD_WRITE && fault==UP_WRITE_FAIL)continue;
+            /* Allocation and copy failures only apply to staging. */
+            if(!stage && (fault==UP_ALLOC_FAIL || fault==UP_COPY_FAIL ||
+                fault==UP_COPY_NO_EVENT || fault==UP_WAIT_COPY || fault==UP_STATUS_COPY))continue;
+            upload_setup(&s,mode,fault);
+            /* Start with a valid old snapshot, and require invalidation on a failure. */
+            s.valid[2]=1;
+            late=fault>=UP_UNMAP_FAIL && fault<=UP_STATUS_COPY;
+            success=!late && fault!=UP_WRITE_FAIL;
+            write=mode==LIS_CL_CSR_UPLOAD_WRITE || fault==UP_NO_ENTRY ||
+                  fault==UP_ALLOC_FAIL || fault==UP_MAP_FAIL;
+            expect_events=write || fault==UP_UNMAP_FAIL || fault==UP_UNMAP_REJECTED ||
+                          fault==UP_UNMAP_NO_EVENT?0:
+                          stage && fault!=UP_COPY_FAIL && fault!=UP_COPY_NO_EVENT?3:1;
+            if(lis_opencl_upload_matrix(&s,2,input)!=success ||
+               s.valid[2]!=success || s.matrix_uploads!=(size_t)success ||
+               s.disabled!=late || upload_writes!=write ||
+               upload_events!=expect_events || upload_released!=expect_events ||
+               upload_finishes!=late || upload_bad)return 0;
+            if(success && (upload_shadow[0]!=input[0] || upload_dst[0]!=input[0]))return 0;
+            if(s.csr_staging_rejected_bytes!=
+               (stage && (fault==UP_ALLOC_FAIL || fault==UP_MAP_FAIL)?sizeof(double):0))return 0;
+            if(fault==UP_UNMAP_FAIL &&
+               (upload_unmaps!=2 || upload_recoveries!=1 || upload_mapped))return 0;
+            if(fault==UP_UNMAP_NO_EVENT && (upload_unmaps!=1 || upload_recoveries))return 0;
+            if(late && lis_opencl_upload_matrix(&s,2,input))return 0;
+            if(fault==UP_UNMAP_REJECTED) {
+                if(upload_unmaps!=2 || upload_recoveries!=1 ||
+                   !upload_mapped || s.csr_mapped_ptr!=(void *)upload_mapped ||
+                   s.csr_mapped_buffer!=upload_mapped)return 0;
+                /* Simulate the runtime recovering at the real teardown
+                 * retry. The destination and shadow are borrowed test
+                 * arrays and must not be released by the destructor. */
+                upload_fault=UP_OK;
+                s.buffers[2]=NULL;s.shadow[2]=NULL;
+                lis_opencl_state_destroy(&s);
+                if(upload_unmaps!=3 || upload_recoveries!=2 ||
+                   upload_finishes!=2 || upload_mapped || s.csr_mapped_ptr ||
+                   upload_capacity || upload_bad || upload_frees!=stage)return 0;
+                continue;
+            }else if(fault!=UP_UNMAP_FAIL && upload_recoveries)return 0;
+            if(upload_mapped || s.csr_mapped_ptr || upload_bad)return 0;
+            lis_opencl_csr_staging_release(&s);
+            if(upload_capacity || upload_bad ||
+               upload_frees!=upload_allocs-(fault==UP_ALLOC_FAIL))return 0;
+        }
+    }
+    /* A valid identical snapshot skips the upload; changed values reuse the
+     * staging buffer, then a larger transfer grows it exactly once. */
+    upload_setup(&s,LIS_CL_CSR_UPLOAD_STAGE,UP_OK);
+    if(!lis_opencl_upload_matrix(&s,2,input) || !lis_opencl_upload_matrix(&s,2,input) ||
+       s.matrix_uploads!=1 || upload_allocs!=1 || upload_maps!=1)return 0;
+    upload_events=upload_released=upload_waited=0;
+    if(!lis_opencl_upload_matrix(&s,2,input+1) || s.matrix_uploads!=2 ||
+       upload_allocs!=1 || upload_maps!=2 || upload_dst[0]!=input[1])return 0;
+    upload_events=upload_released=upload_waited=0;
+    s.sizes[2]=sizeof(input);s.valid[2]=0;
+    if(!lis_opencl_upload_matrix(&s,2,input) || s.matrix_uploads!=3 ||
+       upload_allocs!=2 || upload_frees!=1 ||
+       memcmp(upload_dst,input,sizeof(input)) || memcmp(upload_shadow,input,sizeof(input)))return 0;
+    upload_events=upload_released=upload_waited=0;
+    s.sizes[0]=sizeof(row_shadow);s.buffers[0]=(cl_mem)upload_dst;
+    s.shadow[0]=(unsigned char *)&row_shadow;
+    s.staged_structure_valid=1;s.spmv_vector_rows=1;
+    if(!lis_opencl_upload_matrix(&s,0,input+1) || s.matrix_uploads!=4 ||
+       upload_allocs!=2 || upload_frees!=1 || row_shadow!=input[1] ||
+       s.staged_structure_valid || s.spmv_vector_rows)return 0;
+    lis_opencl_csr_staging_release(&s);
+    if(upload_frees!=2 || upload_capacity || upload_bad)return 0;
+    /* The default mode cannot revive a disabled device, even for an
+     * identical snapshot. With a healthy state, write is unchanged. */
+    upload_setup(&s,LIS_CL_CSR_UPLOAD_WRITE,UP_OK);
+    if(!lis_opencl_upload_matrix(&s,2,input) || upload_writes!=1 ||
+       !s.valid[2] || s.matrix_uploads!=1)return 0;
+    s.disabled=1;
+    if(lis_opencl_upload_matrix(&s,2,input) ||
+       lis_opencl_upload_matrix(&s,2,input+1) || upload_writes!=1 ||
+       upload_maps || upload_allocs || s.matrix_uploads!=1 ||
+       !s.valid[2] || upload_shadow[0]!=input[0] ||
+       upload_dst[0]!=input[0] || upload_bad)return 0;
+    if(!test_upload_staging_rejections())return 0;
+    puts("PASS: CSR upload policy, write guard, snapshot reuse, staging growth/rejection, events and recovery");
+    return 1;
+}
+
 static int test_ilu_arg_calls;
 static cl_int CL_API_CALL test_ilu_set_arg(cl_kernel k,cl_uint index,size_t bytes,const void *arg)
 {
@@ -2023,16 +2372,18 @@ static int test_discovery_failure(void)
 {
     lis_opencl_state s={0},other={0};
     int ok=0;
+    int upload_policy=lis_opencl_csr_upload_policy(getenv("LIS_OPENCL_CSR_UPLOAD"));
     discovery_loads=discovery_selects=discovery_load_ok=0;
     if(lis_opencl_state_init_ordinal_impl(&s,-2,test_discovery_load,test_discovery_select) ||
-       !s.disabled || s.cl.handle || discovery_loads!=1 || discovery_selects!=0) goto done;
+       !s.disabled || s.cl.handle || discovery_loads!=1 || discovery_selects!=0 ||
+       s.csr_upload_mode!=upload_policy) goto done;
     discovery_load_ok=1;
     if(lis_opencl_state_init_ordinal_impl(&s,-2,test_discovery_load,test_discovery_select) ||
        lis_opencl_state_init(&s) || discovery_loads!=1 || discovery_selects!=0) goto done;
     /* An independent device state is not poisoned by the first failure. */
     if(lis_opencl_state_init_ordinal_impl(&other,3,test_discovery_load,test_discovery_select) ||
        !other.disabled || other.cl.handle || discovery_loads!=2 || discovery_selects!=1 ||
-       discovery_ordinal!=3) goto done;
+       discovery_ordinal!=3 || other.csr_upload_mode!=upload_policy) goto done;
     if(lis_opencl_state_init_ordinal_impl(&other,3,test_discovery_load,test_discovery_select) ||
        discovery_loads!=2 || discovery_selects!=1) goto done;
     lis_opencl_state_destroy(&s);
@@ -4332,6 +4683,8 @@ int main(int argc, char **argv)
     cl_mem buffers[5];
     int rc = 1;
 
+    CHECK(test_upload_modes());
+    if(argc==2 && !strcmp(argv[1],"--upload-test"))return 0;
     CHECK(!lis_opencl_csr_spmv_cached(&s, 0, 0, ptr, idx, val, x, y));
     CHECK(y[0] == 99);
     /* Pure policy tests, including the exact auto threshold. */

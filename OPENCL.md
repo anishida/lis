@@ -112,6 +112,87 @@ back to CPU. These settings are per process, not per thread.
   A failed or exhausted trial restarts the CPU method from the original
   state. The speculative trial is limited independently of the CPU budget.
 
+### Experimental FP64 CSR transfers
+
+`LIS_OPENCL_CSR_UPLOAD` controls changes to row pointers (slot 0), column
+indices (1) and values (2) in the shared FP64 CSR uploader. Unchanged slots
+retain their existing snapshot within a solve. Set the environment before
+starting solves; the mode is read once per newly initialized OpenCL state.
+This setting does not change factor, vector, SELL-specific or independent
+FP32 uploads.
+
+* `write` (default, also used for unknown values) keeps blocking writes.
+* `map` maps and overwrites the destination via OpenCL.
+* `stage` maps a solve-local CL_MEM_ALLOC_HOST_PTR buffer and queues a copy
+  into the original device buffer. One staging buffer is shared by the CSR
+  slots. Growing it releases the old allocation before allocating the new
+  one, so at most one staging allocation is retained. Allow extra memory
+  for the largest uploaded slot.
+
+The map is blocking; unmap and optional copy can overlap host snapshot
+creation. Completion is checked before marking each snapshot valid. Staging
+is released at state teardown, before the idle context cache is populated.
+Even with `LIS_OPENCL_RECYCLE=1`, only eligible recycle vectors and other
+explicitly cached resources can survive a solve, not the staging allocation
+or its rejected-size policy.
+
+**Failure handling.** A missing entry point, rejected allocation or rejected
+map falls back to a blocking write. If staging allocation or mapping fails,
+that size and larger requests bypass staging for the rest of the state;
+smaller requests may still try. This avoids repeated allocation/map overhead
+after a rejection, and the next solve starts with a fresh policy. Later
+errors invalidate the slot and disable the GPU trial; the solve falls back
+to CPU. Rejected unmap commands receive a bounded recovery attempt; persistent
+driver failure can prevent complete cleanup.
+
+**Measurements.**
+With `LIS_OPENCL_VERBOSE=1`, check for `CSR upload slot=2` and the actual mode
+followed by `complete`. A mapped pointer may refer to a driver-managed copy.
+Mapping and staging can be slower than blocking writes; measure on the
+target device and driver.
+Neither mode requires, detects or guarantees PCIe Resizable BAR or zero-copy.
+
+Build from a clean LIS 2.2.0 tree after applying the patch. In MSYS2 (prefer
+UCRT64 for standard C99 size formatting) or sh:
+
+```sh
+sh configure-opencl.sh --enable-omp --disable-shared
+make -j
+make -C test test_opencl_csr bench_opencl_native
+./test/test_opencl_csr --upload-test
+export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_RECYCLE=1
+export LIS_OPENCL_PROFILE=1
+export LIS_OPENCL_BENCH_REUSE_REPEATS=6
+for update in 0 1; do
+    export LIS_OPENCL_BENCH_UPDATE_VALUES="$update"
+    for mode in write map stage; do
+        export LIS_OPENCL_CSR_UPLOAD="$mode"
+        ./test/test_opencl_csr || exit $?
+        ./test/bench_opencl_native matrix.mtx known gcrodr ilu 1e-5 >"$mode-$update.csv" 2>"$mode-$update.log" || exit $?
+    done
+done
+```
+
+Use a representative nonsingular Matrix Market system in place of matrix.mtx.
+The upload probe runs without a GPU. The full CSR test returns 77 if no
+suitable GPU is found. With `LIS_OPENCL_BENCH_UPDATE_VALUES=1`, the benchmark
+alternates the original matrix and D*A*D (positive diagonal D with entries
+1.01 to 1.03), preserving sparsity and rebuilding the known RHS and
+independent residual reference outside the solve timer. This is a controlled
+coefficient-update workload, not a representative nonlinear FEM model.
+Check the benchmark logs for resident GCRO-DR certification on each run and
+exclude mapped modes that fell back to write or failed. With resident
+profiling enabled, each successful changed-slot upload records a host
+`wall_s` interval including the transfer, staging allocation if needed,
+snapshot and completion checks (not the initial destination allocation).
+Compare these per-slot times separately from CSV whole-solve `wall_s` and
+independent residuals. Use medians after warm-up and repeat with a different
+mode order. Logging and profiling can affect timing; confirm end-to-end
+measurements with diagnostics disabled as a separate run. To measure a
+ReBAR effect separately, repeat
+the same tests with verified platform settings and the same GPU and driver.
+Rebuild statically linked clients with matching LIS headers and library.
+
 ### Limit speculative GPU work
 
 `LIS_OPENCL_TRIAL_MAXITER` limits the resident GPU trial, not the native
