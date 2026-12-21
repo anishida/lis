@@ -94,6 +94,14 @@ unsigned long lis_opencl_certified_count(void)
 static _Thread_local size_t lis_opencl_suspended;
 static _Thread_local char lis_opencl_suspended_token;
 
+/* Paired with lis_opencl_solve_end on the same thread. */
+void *lis_opencl_cpu_begin_internal(void)
+{
+    if(lis_opencl_suspended==SIZE_MAX)return NULL;
+    ++lis_opencl_suspended;
+    return &lis_opencl_suspended_token;
+}
+
 static int lis_opencl_requested(void)
 {
     const char *enabled = getenv("LIS_OPENCL");

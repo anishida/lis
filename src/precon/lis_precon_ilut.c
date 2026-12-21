@@ -500,12 +500,21 @@ LIS_INT lis_ilutp_refresh_attached(LIS_SOLVER s,LIS_PRECON p) { (void)s;(void)p;
 void lis_ilutp_destroy_attached(LIS_PRECON p) { (void)p; }
 #endif
 
-int lis_ilutp_bounded_profile_supported_internal(void)
+int lis_ilutp_bounded_cpu_supported_internal(void)
 {
-#if defined(LIS_ILUTP_BOUNDED_PARALLEL_ENABLED) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG) && !defined(LIS_ENABLE_OPENCL)
+#if defined(LIS_ILUTP_BOUNDED_PARALLEL_ENABLED) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
     return sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8;
 #else
     return 0;
+#endif
+}
+
+int lis_ilutp_bounded_profile_supported_internal(void)
+{
+#ifdef LIS_ENABLE_OPENCL
+    return 0;
+#else
+    return lis_ilutp_bounded_cpu_supported_internal();
 #endif
 }
 
