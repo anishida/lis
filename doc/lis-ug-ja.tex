@@ -374,7 +374,9 @@ Lisの導入にはCコンパイラが必要である.
 また, Fortranインタフェースを使用する場合はFortranコンパイラ, 
 AMG前処理ルーチンを使用する場合はFortran 90コンパイラが必要
 である. 並列計算環境では, OpenMPライブラリ\cite{OpenMP}またはMPI-1
-ライブラリ\cite{MPI}を使用する\cite{kota1,kota2}. 
+ライブラリ\cite{MPI}を使用する\cite{kota1,kota2}.
+さらに, OpenCLライブラリを用いてビルドすることにより, 
+GPU／アクセラレータが利用可能である. 
 データの入出力には, Harwell-Boeing 
 形式\cite{duff92}, Matrix Market形式\cite{matrixmarket}が利用可能である. 
 表\ref{platforms}に主な動作確認環境を示す
@@ -477,6 +479,7 @@ lis-($VERSION)
 \hline
 \verb+--enable-omp+      & OpenMPライブラリを使用\\ \hline
 \verb+--enable-mpi+      & MPIライブラリを使用\\ \hline
+\verb+--enable-opencl+   & OpenCLライブラリを使用\\ \hline
 \verb+--enable-fortran+  & FORTRAN 77互換インタフェースを使用\\ \hline
 \verb+--enable-f90    +  & Fortran 90互換インタフェースを使用\\ \hline
 \verb+--enable-saamg+    & SA-AMG前処理を使用\\ \hline
@@ -8881,6 +8884,10 @@ R. D. Falgout, J. E. Jones, and U. M. Yang.
 B. Chapman, G. Jost, and R. van der Pas.
 \newblock Using OpenMP: Portable Shared Memory Parallel Programming.
 \newblock MIT Press, 2007.
+
+\bibitem{OpenCL}
+\newblock Khronos Group.   
+\newblock Khronos OpenCL Registry.
 
 \bibitem{HPCG}
 J. Dongarra and M. Heroux.

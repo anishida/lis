@@ -396,7 +396,9 @@ Installing Lis requires a C compiler. If you wish to use the Fortran interface,
 a Fortran compiler is needed, and the
 algebraic multigrid preconditioner requires a Fortran 90 compiler.
 For parallel computing environments, an OpenMP\cite{OpenMP} or 
-MPI-1\cite{MPI} library is necessary\cite{kota1,kota2}.
+MPI-1\cite{MPI} library is necessary\cite{kota1,kota2}. 
+In addition, GPU/accelerator support via OpenCL\cite{OpenCL} is
+available when built with an OpenCL library.
 Lis supports both the Harwell-Boeing\cite{duff92} and 
 Matrix Market\cite{matrixmarket} formats for importing and
 exporting user data. 
@@ -504,6 +506,7 @@ by \verb+TARGET+.
 \hline
 \verb+--enable-omp+      & Build with OpenMP library\\ \hline
 \verb+--enable-mpi+      & Build with MPI library\\ \hline
+\verb+--enable-opencl+   & Build with OpenCL library\\ \hline
 \verb+--enable-fortran+  & Enable FORTRAN 77 compatible interface\\ \hline
 \verb+--enable-f90+      & Enable Fortran 90 compatible interface\\ \hline
 \verb+--enable-saamg+    & Enable SA-AMG preconditioner\\ \hline
@@ -9329,6 +9332,10 @@ R. D. Falgout, J. E. Jones, and U. M. Yang.
 B. Chapman, G. Jost, and R. van der Pas.
 \newblock Using OpenMP: Portable Shared Memory Parallel Programming.
 \newblock MIT Press, 2007.
+
+\bibitem{OpenCL}
+\newblock Khronos Group.   
+\newblock Khronos OpenCL Registry.
 
 \bibitem{HPCG}
 J. Dongarra and M. Heroux.
