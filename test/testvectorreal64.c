@@ -283,6 +283,56 @@ done:
     return failed;
 }
 
+/*
+ * Strided writes must scale the values, check the last row, and leave
+ * the vector unchanged on error.
+ */
+static int test_vector_set_values_strided(void)
+{
+    LIS_VECTOR v=NULL;
+    LIS_SCALAR in[5]={(LIS_SCALAR)1.0,(LIS_SCALAR)99.0,(LIS_SCALAR)2.0,(LIS_SCALAR)99.0,(LIS_SCALAR)3.0};
+    const double ins[7]={0,2,0,4,0,6,0};
+    const double add[7]={0,8,0,8,0,8,0};
+    const double unset[7]={2,0,0,4,0,0,6};
+    LIS_INT err,i;
+    int failed=1;
+
+    err=lis_vector_create(LIS_COMM_WORLD,&v);
+    if(err) goto done;
+    err=lis_vector_set_size(v,0,7);
+    if(err || v->n!=7) goto done;
+
+    err=lis_vector_set_values_strided(LIS_INS_VALUE,1,2,3,in,v,(LIS_SCALAR)2.0,0,2);
+    if(err) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)ins[i]) goto done;
+    /* Negative stride: the values are added in reverse order. */
+    err=lis_vector_set_values_strided(LIS_ADD_VALUE,5,-2,3,in,v,(LIS_SCALAR)2.0,0,2);
+    if(err) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)add[i]) goto done;
+
+    /* start+count fits in v, but the last row does not. */
+    err=lis_vector_set_values_strided(LIS_INS_VALUE,2,3,3,in,v,(LIS_SCALAR)2.0,0,2);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    err=lis_vector_set_values_strided(LIS_INS_VALUE,0,1,-1,in,v,(LIS_SCALAR)2.0,0,2);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    err=lis_vector_set_values_strided(LIS_SUB_VALUE,1,2,3,in,v,(LIS_SCALAR)2.0,0,2);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)add[i]) goto done;
+
+    /* One-based rows, after unset: storage must start from zero. */
+    v->origin=1;
+    err=lis_vector_unset(v);
+    if(err) goto done;
+    err=lis_vector_set_values_strided(LIS_ADD_VALUE,1,3,3,in,v,(LIS_SCALAR)2.0,1,2);
+    if(err) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)unset[i]) goto done;
+
+    failed=0;
+done:
+    if(v) lis_vector_destroy(v);
+    return failed;
+}
+
 int main(int argc,char **argv)
 {
     LIS_VECTOR v=NULL;
@@ -316,6 +366,11 @@ int main(int argc,char **argv)
     }
     if(test_vector_get_values_strided()) {
         fprintf(stderr,"VECTOR_GET_VALUES_STRIDED=FAIL\n");
+        lis_finalize();
+        return 1;
+    }
+    if(test_vector_set_values_strided()) {
+        fprintf(stderr,"VECTOR_SET_VALUES_STRIDED=FAIL\n");
         lis_finalize();
         return 1;
     }
