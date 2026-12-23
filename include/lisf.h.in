@@ -319,6 +319,9 @@
 #define lis_matrix_shift_diagonal lis_matrix_shift_diagonal_f
 #define LIS_MATRIX_SHIFT_DIAGONAL lis_matrix_shift_diagonal_f
 
+#define lis_matrix_shift_matrix lis_matrix_shift_matrix_f
+#define LIS_MATRIX_SHIFT_MATRIX lis_matrix_shift_matrix_f
+
 #define lis_matrix_set_blocksize lis_matrix_set_blocksize_f
 #define LIS_MATRIX_SET_BLOCKSIZE lis_matrix_set_blocksize_f
 
