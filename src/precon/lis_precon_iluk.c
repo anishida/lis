@@ -3548,7 +3548,7 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 	LIS_INT	col,jpos,jrow;
 	LIS_INT	*jw,*bsz;
 	LIS_INT	is,ie,my_rank,nprocs;
-	LIS_SCALAR buf[1024];
+	LIS_SCALAR *buf,*bufs;
 	LIS_MATRIX A;
 	LIS_MATRIX_ILU L,U;
 	LIS_MATRIX_DIAG	D;
@@ -3576,12 +3576,21 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
 	}
+	/* work space for the largest block of each thread */
+	bufs = (LIS_SCALAR *)lis_malloc(nprocs*D->bn*D->bn*sizeof(LIS_SCALAR),"lis_numerical_fact_vbr::bufs");
+	if( bufs==NULL )
+	{
+		LIS_SETERR_MEM(nprocs*D->bn*D->bn*sizeof(LIS_SCALAR));
+		lis_free(jw);
+		return LIS_OUT_OF_MEMORY;
+	}
 
 
 	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,dim,sz,mm,nn,kk,col,jpos,jrow,buf)
 	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
+		buf = &bufs[my_rank*D->bn*D->bn];
 
 		for(i=is;i<ie;i++) jw[i] = -1;
 
@@ -3677,7 +3686,7 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 			lis_array_ge(dim,D->v_value[i]);
 		}
 	}
-	lis_free(jw);
+	lis_free2(2,jw,bufs);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -3686,7 +3695,7 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 	LIS_INT	n,nr;
 	LIS_INT	col,jpos,jrow;
 	LIS_INT	*jw,*bsz;
-	LIS_SCALAR buf[1024];
+	LIS_SCALAR *buf;
 	LIS_MATRIX A;
 	LIS_MATRIX_ILU L,U;
 	LIS_MATRIX_DIAG	D;
@@ -3709,6 +3718,14 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 	if( jw==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+		return LIS_OUT_OF_MEMORY;
+	}
+	/* work space for the largest block */
+	buf = (LIS_SCALAR *)lis_malloc(D->bn*D->bn*sizeof(LIS_SCALAR),"lis_numerical_fact_vbr::buf");
+	if( buf==NULL )
+	{
+		LIS_SETERR_MEM(D->bn*D->bn*sizeof(LIS_SCALAR));
+		lis_free(jw);
 		return LIS_OUT_OF_MEMORY;
 	}
 
@@ -3806,7 +3823,7 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 
 		lis_array_ge(dim,D->v_value[i]);
 	}
-	lis_free(jw);
+	lis_free2(2,jw,buf);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -3820,7 +3837,7 @@ LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 #ifdef _OPENMP
 	LIS_INT i,j,jj,nr,bnr,dim,sz,*bsz;
 	LIS_INT is,ie,my_rank,nprocs;
-	LIS_SCALAR w[1024];
+	LIS_SCALAR *w,*ws;
 	LIS_SCALAR *x;
 	LIS_MATRIX_ILU L,U;
 	LIS_MATRIX_DIAG D;
@@ -3842,11 +3859,20 @@ LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	bsz = L->bsz;
 	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 
+	/* work space for the largest block of each thread */
+	ws = (LIS_SCALAR *)lis_malloc(nprocs*D->bn*sizeof(LIS_SCALAR),"lis_psolve_iluk_vbr::ws");
+	if( ws==NULL )
+	{
+		LIS_SETERR_MEM(nprocs*D->bn*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
+	}
+
 	lis_vector_copy(B,X);
 	#pragma omp parallel for schedule(static) private(i,j,jj,bnr,dim,sz,is,ie,my_rank,w)
 	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
+		w = &ws[my_rank*D->bn];
 
 		for(i=is;i<ie;i++)
 		{
@@ -3873,12 +3899,13 @@ LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
 		}
 	}
+	lis_free(ws);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
 #else
 	LIS_INT i,j,jj,nr,bnr,dim,sz,*bsz;
-	LIS_SCALAR w[1024];
+	LIS_SCALAR *w;
 	LIS_SCALAR *b,*x;
 	LIS_MATRIX_ILU L,U;
 	LIS_MATRIX_DIAG D;
@@ -3899,6 +3926,14 @@ LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	x = X->value;
 	nr = solver->A->nr;
 	bsz = L->bsz;
+
+	/* work space for the largest block */
+	w = (LIS_SCALAR *)lis_malloc(D->bn*sizeof(LIS_SCALAR),"lis_psolve_iluk_vbr::w");
+	if( w==NULL )
+	{
+		LIS_SETERR_MEM(D->bn*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
+	}
 
 	lis_vector_copy(B,X);
 	for(i=0; i<nr; i++)
@@ -3925,6 +3960,7 @@ LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		lis_array_matvec_ns(dim,dim,D->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
 		memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
 	}
+	lis_free(w);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;

@@ -147,10 +147,11 @@ LIS_INT lis_matrix_ilu_setVR(LIS_MATRIX_ILU A)
 	LIS_DEBUG_FUNC_IN;
 
 	n = A->n;
-	bsz = (LIS_INT *)lis_malloc( n*sizeof(LIS_INT),"lis_matrix_ilu_setVR::bsz" );
+	/* start of each block and end of the last one */
+	bsz = (LIS_INT *)lis_malloc( (n+1)*sizeof(LIS_INT),"lis_matrix_ilu_setVR::bsz" );
 	if( bsz==NULL )
 	{
-		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+		LIS_SETERR_MEM((n+1)*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
 	}
 	values = (LIS_SCALAR ***)lis_malloc( n*sizeof(LIS_SCALAR **),"lis_matrix_ilu_setVR::values" );
