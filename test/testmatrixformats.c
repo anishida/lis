@@ -2,6 +2,7 @@
  * operation on the entries themselves: products and transposed products, before
  * and after splitting the matrix into L, D and U.
  * Also conversion, copy, shift and norm.
+ * Also diagonal scaling.
  *
  * With OpenMP, everything runs with one and with three threads. The program
  * can be started on one or more MPI processes.
@@ -118,13 +119,15 @@ static LIS_INT build(LIS_INT type, LIS_INT block, LIS_INT n, LIS_MATRIX *A)
 }
 
 /* What the matrix should hold: entry(i,j), changed by one of the operations */
-enum change { NONE, SHIFTED };
+enum change { NONE, SHIFTED, JACOBI, SYMMETRIC };
 
 static LIS_SCALAR expected(enum change c, LIS_INT i, LIS_INT j)
 {
 	LIS_SCALAR a = entry(i, j);
 
 	if (c == SHIFTED) return a - (LIS_SCALAR)0.25 * a;
+	if (c == JACOBI) return a / entry(i, i);
+	if (c == SYMMETRIC) return a / (LIS_SCALAR)sqrt(size_of(entry(i, i)) * size_of(entry(j, j)));
 	return a;
 }
 
@@ -220,6 +223,26 @@ static void test_conversion(LIS_INT type, LIS_INT block, LIS_INT n, int split)
 	lis_matrix_destroy(A);
 }
 
+/* The vectors are created without the matrix, as a caller would do. */
+static void test_scaling(LIS_INT type, LIS_INT block, LIS_INT n, int split, LIS_INT action)
+{
+	LIS_MATRIX A;
+	LIS_VECTOR b, d;
+
+	if (build(type, block, n, &A)) return;
+	if (split) lis_matrix_split(A);
+	lis_vector_create(LIS_COMM_WORLD, &b);
+	lis_vector_set_size(b, 0, n);
+	lis_vector_create(LIS_COMM_WORLD, &d);
+	lis_vector_set_size(d, 0, n);
+	lis_matrix_scale(A, b, d, action);
+	if (action == LIS_SCALE_JACOBI) check(products_differ(A, JACOBI), "Jacobi scaling", type, block, n, split);
+	else check(products_differ(A, SYMMETRIC), "symmetric scaling", type, block, n, split);
+	lis_vector_destroy(b);
+	lis_vector_destroy(d);
+	lis_matrix_destroy(A);
+}
+
 int main(int argc, char *argv[])
 {
 	static const LIS_INT size[] = {13, 31, 64};
@@ -252,6 +275,8 @@ int main(int argc, char *argv[])
 					for (split = 0; split < 2; split++)
 					{
 						test_conversion(type, block, n, split);
+						test_scaling(type, block, n, split, LIS_SCALE_JACOBI);
+						test_scaling(type, block, n, split, LIS_SCALE_SYMM_DIAG);
 					}
 				}
 			}
