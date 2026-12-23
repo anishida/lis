@@ -236,6 +236,10 @@ void lis_matvech_vbr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 				k  = A->L->row[i];
 				lis_array_matvec(bn,A->D->v_value[i],&x[k],&y[k],LIS_INS_VALUE);
 			}
+			for(i=n; i<np; i++)
+			{
+				y[i] = 0.0;
+			}
 			for(bi=0;bi<nr;bi++)
 			{
 				for(bc=A->L->bptr[bi];bc<A->L->bptr[bi+1];bc++)
@@ -312,7 +316,7 @@ void lis_matvech_vbr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 			}
 			lis_free(w);
 		#else
-			for(i=0; i<n; i++)
+			for(i=0; i<np; i++)
 			{
 				y[i] = 0.0;
 			}

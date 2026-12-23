@@ -265,22 +265,23 @@ LIS_INT lis_matrix_copy_vbr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 #define __FUNC__ "lis_matrix_get_vbr_rowcol"
 LIS_INT lis_matrix_get_vbr_rowcol(LIS_MATRIX Ain, LIS_INT *nr, LIS_INT *nc, LIS_INT **row, LIS_INT **col)
 {
-	LIS_INT i,j,k,jj,kk,n;
+	LIS_INT i,j,k,jj,kk,n,np;
 	LIS_INT *iw;
 
 	LIS_DEBUG_FUNC_IN;
 
 	n        = Ain->n;
+	np       = Ain->np;
 	iw       = NULL;
 
-	iw = (LIS_INT *)lis_malloc( (n+1)*sizeof(LIS_INT),"lis_matrix_get_vbr_rowcol::iw" );
+	iw = (LIS_INT *)lis_malloc( (np+1)*sizeof(LIS_INT),"lis_matrix_get_vbr_rowcol::iw" );
 	if( iw==NULL )
 	{
-		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+		LIS_SETERR_MEM((np+1)*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
 	}
 
-	for(i=0;i<n+1;i++) iw[i] = 0;
+	for(i=0;i<np+1;i++) iw[i] = 0;
 	for(i=0;i<n;i++)
 	{
 		if( Ain->ptr[i]<Ain->ptr[i+1] )
@@ -302,23 +303,28 @@ LIS_INT lis_matrix_get_vbr_rowcol(LIS_MATRIX Ain, LIS_INT *nr, LIS_INT *nc, LIS_
 		}
 	}
 
+	/* the row blocks end at n, the columns of other processes follow */
+	iw[n]  = 1;
+	iw[np] = 1;
+
 	k=0;
+	*nr = 0;
 	iw[0] = 0;
-	for(i=1;i<n+1;i++)
+	for(i=1;i<np+1;i++)
 	{
 		if( iw[i]!=0 )
 		{
 			k++;
 			iw[k] = i;
+			if( i==n ) *nr = k;
 		}
 	}
 
-	*nr = k;
 	*nc = k;
-	*row = (LIS_INT *)lis_malloc((k+1)*sizeof(LIS_INT),"lis_matrix_get_vbr_rowcol::row");
+	*row = (LIS_INT *)lis_malloc((*nr+1)*sizeof(LIS_INT),"lis_matrix_get_vbr_rowcol::row");
 	if( (*row)==NULL )
 	{
-		LIS_SETERR_MEM((k+1)*sizeof(LIS_INT));
+		LIS_SETERR_MEM((*nr+1)*sizeof(LIS_INT));
 		lis_free(iw);
 		return LIS_OUT_OF_MEMORY;
 	}
@@ -329,7 +335,7 @@ LIS_INT lis_matrix_get_vbr_rowcol(LIS_MATRIX Ain, LIS_INT *nr, LIS_INT *nc, LIS_
 		lis_free2(2,iw,*row);
 		return LIS_OUT_OF_MEMORY;
 	}
-	memcpy(*row,iw,(k+1)*sizeof(LIS_INT));
+	memcpy(*row,iw,(*nr+1)*sizeof(LIS_INT));
 	memcpy(*col,iw,(k+1)*sizeof(LIS_INT));
 
 	lis_free(iw);
@@ -1230,13 +1236,13 @@ LIS_INT lis_matrix_split_vbr(LIS_MATRIX A)
 				jj = A->bindex[j];
 				if( jj<i )
 				{
-					nnzl++;
-					bnnzl += (A->row[i+1]-A->row[i]) * (A->col[jj+1]-A->col[jj]);
+					bnnzl++;
+					nnzl += (A->row[i+1]-A->row[i]) * (A->col[jj+1]-A->col[jj]);
 				}
 				else if( jj>i )
 				{
-					nnzu++;
-					bnnzu += (A->row[i+1]-A->row[i]) * (A->col[jj+1]-A->col[jj]);
+					bnnzu++;
+					nnzu += (A->row[i+1]-A->row[i]) * (A->col[jj+1]-A->col[jj]);
 				}
 			}
 		}
@@ -1533,6 +1539,7 @@ LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
+				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
 				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,&x[A->U->col[jj]],&x[bnr],LIS_SUB_VALUE);
 			}
@@ -1563,6 +1570,7 @@ LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
+				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
 				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,&x[A->U->col[jj]],w,LIS_ADD_VALUE);
 			}
@@ -1600,6 +1608,7 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
+				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
 				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,&x[A->U->col[jj]],&x[bnr],LIS_SUB_VALUE);
 			}
@@ -1631,6 +1640,7 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
+				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
 				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,w,&x[A->U->col[jj]],LIS_SUB_VALUE);
 			}
