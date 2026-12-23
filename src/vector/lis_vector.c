@@ -59,6 +59,7 @@
  * lis_vector_set_values_strided
  * lis_vector_set_values_indexed
  * lis_vector_set_value_strided
+ * lis_vector_set_values_from_vector
  * lis_vector_get_value
  * lis_vector_get_values
  * lis_vector_get_values_indexed
@@ -1041,6 +1042,49 @@ LIS_INT lis_vector_set_value_strided(LIS_INT flag, LIS_INT start, LIS_INT stride
 		for(i=0;i<count;i++)
 		{
 			v->value[first + i*stride] += alpha;
+		}
+	}
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_set_values_from_vector"
+LIS_INT lis_vector_set_values_from_vector(LIS_INT flag, LIS_INT start, LIS_INT stride, LIS_INT count, LIS_VECTOR src, LIS_VECTOR v, LIS_SCALAR scale, LIS_INT src_start, LIS_INT src_stride)
+{
+	LIS_INT err,i,first,src_first;
+
+	LIS_DEBUG_FUNC_IN;
+
+	err = lis_vector_check(v,LIS_VECTOR_CHECK_NULL);
+	if( err ) return err;
+	err = lis_vector_check(src,LIS_VECTOR_CHECK_NULL);
+	if( err ) return err;
+	err = lis_vector_check_stride(v,start,stride,count,&first);
+	if( err ) return err;
+	err = lis_vector_check_stride(src,src_start,src_stride,count,&src_first);
+	if( err ) return err;
+	if( count>0 && src->value==NULL )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG, "vector src has no values\n");
+		return LIS_ERR_ILL_ARG;
+	}
+	err = lis_vector_prepare_set(flag,v);
+	if( err ) return err;
+
+	if( flag==LIS_INS_VALUE )
+	{
+		for(i=0;i<count;i++)
+		{
+			v->value[first + i*stride] = scale * src->value[src_first + i*src_stride];
+		}
+	}
+	else
+	{
+		for(i=0;i<count;i++)
+		{
+			v->value[first + i*stride] += scale * src->value[src_first + i*src_stride];
 		}
 	}
 

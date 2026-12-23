@@ -365,6 +365,9 @@
 #define lis_vector_set_value_strided lis_vector_set_value_strided_f
 #define LIS_VECTOR_SET_VALUE_STRIDED lis_vector_set_value_strided_f
 
+#define lis_vector_set_values_from_vector lis_vector_set_values_from_vector_f
+#define LIS_VECTOR_SET_VALUES_FROM_VECTOR lis_vector_set_values_from_vector_f
+
 #define lis_vector_get_value lis_vector_get_value_f
 #define LIS_VECTOR_GET_VALUE lis_vector_get_value_f
 

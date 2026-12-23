@@ -270,6 +270,19 @@ void lis_vector_set_value_strided_f(LIS_INT *flag, LIS_INT *start, LIS_INT *stri
 }
 
 #undef __FUNC__
+#define __FUNC__ "lis_vector_set_values_from_vector_f"
+void lis_vector_set_values_from_vector_f(LIS_INT *flag, LIS_INT *start, LIS_INT *stride, LIS_INT *count, LIS_VECTOR_F *src, LIS_VECTOR_F *v, LIS_SCALAR *scale, LIS_INT *src_start, LIS_INT *src_stride, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_set_values_from_vector(*flag,*start,*stride,*count,(LIS_VECTOR)LIS_V2P(src),(LIS_VECTOR)LIS_V2P(v),*scale,*src_start,*src_stride);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
 #define __FUNC__ "lis_vector_get_value_f"
 void lis_vector_get_value_f(LIS_VECTOR_F *v, LIS_INT *i, LIS_SCALAR *value, LIS_INT *ierr)
 {
