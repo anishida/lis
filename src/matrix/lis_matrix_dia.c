@@ -1065,12 +1065,39 @@ LIS_INT lis_matrix_sort_dia(LIS_MATRIX A)
 	return LIS_SUCCESS;
 }
 
+/* The values of rows is,...,ie-1 are stored together, one part per thread.
+ * The two functions below use row i of M without the ghost columns:
+ * the first returns M(i,:)*x, the second computes x -= M(i,:)^H*t. */
+static LIS_SCALAR lis_matrix_dia_dot(LIS_MATRIX_CORE M, LIS_INT i, LIS_INT is, LIS_INT ie, LIS_INT n, LIS_SCALAR x[])
+{
+	LIS_INT j,jj;
+	LIS_SCALAR t;
+
+	t = 0.0;
+	for(j=0;j<M->nnd;j++)
+	{
+		jj = i + M->index[j];
+		if( jj>=0 && jj<n ) t += M->value[is*M->nnd + j*(ie-is) + i-is] * x[jj];
+	}
+	return t;
+}
+
+static void lis_matrix_dia_sub(LIS_MATRIX_CORE M, LIS_INT i, LIS_INT is, LIS_INT ie, LIS_INT n, LIS_SCALAR t, LIS_SCALAR x[])
+{
+	LIS_INT j,jj;
+
+	for(j=0;j<M->nnd;j++)
+	{
+		jj = i + M->index[j];
+		if( jj>=0 && jj<n ) x[jj] -= conj(M->value[is*M->nnd + j*(ie-is) + i-is]) * t;
+	}
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_solve_dia"
 LIS_INT lis_matrix_solve_dia(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
-	LIS_INT i,j,n;
-	LIS_SCALAR t;
+	LIS_INT i,n,p,is,ie,nprocs;
 	LIS_SCALAR *b,*x;
 
 	LIS_DEBUG_FUNC_IN;
@@ -1078,49 +1105,50 @@ LIS_INT lis_matrix_solve_dia(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 	n  = A->n;
 	b  = B->value;
 	x  = X->value;
+	#ifdef _OPENMP
+		nprocs = omp_get_max_threads();
+	#else
+		nprocs = 1;
+	#endif
 
 	switch(flag)
 	{
 	case LIS_MATRIX_LOWER:
-		for(i=0;i<n;i++)
+		for(p=0;p<nprocs;p++)
 		{
-			t = b[i];
-			for(j=0;j<A->L->nnd;j++)
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			for(i=is;i<ie;i++)
 			{
-				if( i+A->L->index[j] >= 0 ) t -= A->L->value[j*n + i] * x[i + A->L->index[j]];
+				x[i] = (b[i] - lis_matrix_dia_dot(A->L,i,is,ie,n,x)) * A->WD->value[i];
 			}
-			x[i]   = t * A->WD->value[i];
 		}
 		break;
 	case LIS_MATRIX_UPPER:
-		for(i=n-1;i>=0;i--)
+		for(p=nprocs-1;p>=0;p--)
 		{
-			t = b[i];
-			for(j=0;j<A->U->nnd;j++)
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			for(i=ie-1;i>=is;i--)
 			{
-				if( i+A->U->index[j] < n ) t -= A->U->value[j*n + i] * x[i + A->U->index[j]];
+				x[i] = (b[i] - lis_matrix_dia_dot(A->U,i,is,ie,n,x)) * A->WD->value[i];
 			}
-			x[i]   = t * A->WD->value[i];
 		}
 		break;
 	case LIS_MATRIX_SSOR:
-		for(i=0;i<n;i++)
+		for(p=0;p<nprocs;p++)
 		{
-			t = b[i];
-			for(j=0;j<A->L->nnd;j++)
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			for(i=is;i<ie;i++)
 			{
-				if( i+A->L->index[j] >= 0 ) t -= A->L->value[j*n + i] * x[i + A->L->index[j]];
+				x[i] = (b[i] - lis_matrix_dia_dot(A->L,i,is,ie,n,x)) * A->WD->value[i];
 			}
-			x[i]   = t * A->WD->value[i];
 		}
-		for(i=n-1;i>=0;i--)
+		for(p=nprocs-1;p>=0;p--)
 		{
-			t = 0.0;
-			for(j=0;j<A->U->nnd;j++)
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			for(i=ie-1;i>=is;i--)
 			{
-				if( i+A->U->index[j] < n ) t += A->U->value[j*n + i] * x[i + A->U->index[j]];
+				x[i] -= lis_matrix_dia_dot(A->U,i,is,ie,n,x) * A->WD->value[i];
 			}
-			x[i]  -= t * A->WD->value[i];
 		}
 		break;
 	}
@@ -1133,7 +1161,7 @@ LIS_INT lis_matrix_solve_dia(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 #define __FUNC__ "lis_matrix_solveh_dia"
 LIS_INT lis_matrix_solveh_dia(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
-	LIS_INT i,j,n;
+	LIS_INT i,n,p,is,ie,nprocs;
 	LIS_SCALAR t;
 	LIS_SCALAR *x;
 
@@ -1141,46 +1169,54 @@ LIS_INT lis_matrix_solveh_dia(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 
 	n  = A->n;
 	x  = X->value;
+	#ifdef _OPENMP
+		nprocs = omp_get_max_threads();
+	#else
+		nprocs = 1;
+	#endif
 
 	lis_vector_copy(B,X);
 	switch(flag)
 	{
 	case LIS_MATRIX_LOWER:
-		for(i=0;i<n;i++)
+		for(p=0;p<nprocs;p++)
 		{
-			x[i]  = x[i] * conj(A->WD->value[i]);
-			for(j=0;j<A->U->nnd;j++)
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			for(i=is;i<ie;i++)
 			{
-				if( i+A->U->index[j] < n ) x[i + A->U->index[j]] -= conj(A->U->value[j*n + i]) * x[i];
+				x[i] = x[i] * conj(A->WD->value[i]);
+				lis_matrix_dia_sub(A->U,i,is,ie,n,x[i],x);
 			}
 		}
 		break;
 	case LIS_MATRIX_UPPER:
-		for(i=n-1;i>=0;i--)
+		for(p=nprocs-1;p>=0;p--)
 		{
-			x[i]  = x[i] * conj(A->WD->value[i]);
-			for(j=0;j<A->L->nnd;j++)
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			for(i=ie-1;i>=is;i--)
 			{
-				if( i+A->L->index[j] >= 0 ) x[i + A->L->index[j]] -= conj(A->L->value[j*n + i]) * x[i];
+				x[i] = x[i] * conj(A->WD->value[i]);
+				lis_matrix_dia_sub(A->L,i,is,ie,n,x[i],x);
 			}
 		}
 		break;
 	case LIS_MATRIX_SSOR:
-		for(i=0;i<n;i++)
+		for(p=0;p<nprocs;p++)
 		{
-			t  = x[i] * conj(A->WD->value[i]);
-			for(j=0;j<A->U->nnd;j++)
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			for(i=is;i<ie;i++)
 			{
-				if( i+A->U->index[j] < n ) x[i + A->U->index[j]] -= conj(A->U->value[j*n + i]) * t;
+				t = x[i] * conj(A->WD->value[i]);
+				lis_matrix_dia_sub(A->U,i,is,ie,n,t,x);
 			}
 		}
-		for(i=n-1;i>=0;i--)
+		for(p=nprocs-1;p>=0;p--)
 		{
-			x[i]  = x[i] * conj(A->WD->value[i]);
-			t     = x[i];
-			for(j=0;j<A->L->nnd;j++)
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			for(i=ie-1;i>=is;i--)
 			{
-				if( i+A->L->index[j] >= 0 ) x[i + A->L->index[j]] -= conj(A->L->value[j*n + i]) * t;
+				x[i] = x[i] * conj(A->WD->value[i]);
+				lis_matrix_dia_sub(A->L,i,is,ie,n,x[i],x);
 			}
 		}
 		break;
