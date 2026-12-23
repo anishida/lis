@@ -1583,6 +1583,23 @@ LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 	return LIS_SUCCESS;
 }
 
+/* y = y - A^H * x for the block A of size m x n */
+static void lis_matrix_vbr_subh(LIS_INT m, LIS_INT n, LIS_SCALAR *a, LIS_SCALAR *x, LIS_SCALAR *y)
+{
+	LIS_INT i,j;
+	LIS_SCALAR t;
+
+	for(j=0;j<n;j++)
+	{
+		t = 0.0;
+		for(i=0;i<m;i++)
+		{
+			t += conj(a[j*m+i]) * x[i];
+		}
+		y[j] -= t;
+	}
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_solveh_vbr"
 LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
@@ -1603,14 +1620,14 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		{
 			dim = A->U->row[i+1] - A->U->row[i];
 			bnr = A->U->row[i];
-			lis_array_matvec_ns(dim,dim,A->WD->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
+			lis_array_matvech(dim,A->WD->v_value[i],&x[bnr],w,LIS_INS_VALUE);
 			memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
 				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
-				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,&x[A->U->col[jj]],&x[bnr],LIS_SUB_VALUE);
+				lis_matrix_vbr_subh(dim,sz,&A->U->value[A->U->ptr[j]],w,&x[A->U->col[jj]]);
 			}
 		}
 		break;
@@ -1620,13 +1637,13 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		{
 			dim = A->L->row[i+1] - A->L->row[i];
 			bnr = A->L->row[i];
-			lis_array_matvec_ns(dim,dim,A->WD->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
+			lis_array_matvech(dim,A->WD->v_value[i],&x[bnr],w,LIS_INS_VALUE);
 			memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
 			for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
 			{
 				jj     = A->L->bindex[j];
 				sz     = A->L->col[jj+1] - A->L->col[jj];
-				lis_array_matvec_ns(dim,sz,&A->L->value[A->L->ptr[j]],dim,&x[A->L->col[jj]],&x[bnr],LIS_SUB_VALUE);
+				lis_matrix_vbr_subh(dim,sz,&A->L->value[A->L->ptr[j]],w,&x[A->L->col[jj]]);
 			}
 		}
 		break;
@@ -1636,26 +1653,26 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		{
 			dim = A->U->row[i+1] - A->U->row[i];
 			bnr = A->U->row[i];
-			lis_array_matvec_ns(dim,dim,A->WD->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
+			lis_array_matvech(dim,A->WD->v_value[i],&x[bnr],w,LIS_INS_VALUE);
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
 				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
-				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,w,&x[A->U->col[jj]],LIS_SUB_VALUE);
+				lis_matrix_vbr_subh(dim,sz,&A->U->value[A->U->ptr[j]],w,&x[A->U->col[jj]]);
 			}
 		}
 		for(i=nr-1;i>=0;i--)
 		{
 			dim = A->L->row[i+1] - A->L->row[i];
 			bnr = A->L->row[i];
-			lis_array_matvec_ns(dim,dim,A->WD->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
+			lis_array_matvech(dim,A->WD->v_value[i],&x[bnr],w,LIS_INS_VALUE);
 			memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
 			for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
 			{
 				jj     = A->L->bindex[j];
 				sz     = A->L->col[jj+1] - A->L->col[jj];
-				lis_array_matvec_ns(dim,sz,&A->L->value[A->L->ptr[j]],dim,w,&x[A->L->col[jj]],LIS_SUB_VALUE);
+				lis_matrix_vbr_subh(dim,sz,&A->L->value[A->L->ptr[j]],w,&x[A->L->col[jj]]);
 			}
 		}
 		break;
