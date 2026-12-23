@@ -152,6 +152,10 @@ void lis_matvech_ell(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 		{
 			y[i] = conj(A->D->value[i])*x[i];
 		}
+		for(i=n; i<np; i++)
+		{
+			y[i] = 0.0;
+		}
 		for(j=0;j<A->L->maxnzr;j++)
 		{
 			jj = j*n;
@@ -227,7 +231,7 @@ void lis_matvech_ell(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 			#pragma cdir nodep
 			#pragma _NEC ivdep
 			#endif
-			for(i=0; i<n; i++)
+			for(i=0; i<np; i++)
 			{
 				y[i] = 0.0;
 			}
