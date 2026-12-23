@@ -864,6 +864,7 @@ LIS_INT lis_matrix_solve_ell(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 			t = b[i];
 			for(j=0;j<A->U->maxnzr;j++)
 			{
+				if( A->U->index[j*n + i]>=n ) continue;
 				t -= A->U->value[j*n + i] * x[A->U->index[j*n + i]];
 			}
 			x[i]   = t * A->WD->value[i];

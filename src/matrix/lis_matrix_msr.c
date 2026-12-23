@@ -887,6 +887,7 @@ LIS_INT lis_matrix_solve_msr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 			t = b[i];
 			for(j=A->U->index[i];j<A->U->index[i+1];j++)
 			{
+				if( A->U->index[j]>=n ) continue;
 				t -= A->U->value[j] * x[A->U->index[j]];
 			}
 			x[i]   = t * A->WD->value[i];

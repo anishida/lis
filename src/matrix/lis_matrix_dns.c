@@ -616,14 +616,13 @@ LIS_INT lis_matrix_sort_dns(LIS_MATRIX A)
 #define __FUNC__ "lis_matrix_solve_dns"
 LIS_INT lis_matrix_solve_dns(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
-	LIS_INT i,j,n,np;
+	LIS_INT i,j,n;
 	LIS_SCALAR t;
 	LIS_SCALAR *b,*x;
 
 	LIS_DEBUG_FUNC_IN;
 
 	n  = A->n;
-	np = A->np;
 	b  = B->value;
 	x  = X->value;
 
@@ -644,7 +643,7 @@ LIS_INT lis_matrix_solve_dns(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 		for(i=n-1;i>=0;i--)
 		{
 			t = b[i];
-			for(j=i+1;j<np;j++)
+			for(j=i+1;j<n;j++)
 			{
 				t -= A->value[j*n + i] * x[j];
 			}
