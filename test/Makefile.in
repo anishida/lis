@@ -150,7 +150,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testmatrixautosession$(EXEEXT) testvectorreal64$(EXEEXT) \
 	benchautojacobirefresh$(EXEEXT) testabi$(EXEEXT) \
 	testgesolvepair$(EXEEXT) testrcoalloc$(EXEEXT) \
-	testilutp$(EXEEXT) testilutequil$(EXEEXT) benchilutp$(EXEEXT) \
+	testilutp$(EXEEXT) testilutequil$(EXEEXT) testmatrixformats$(EXEEXT) benchilutp$(EXEEXT) \
 	benchilutpequil$(EXEEXT) $(am__EXEEXT_2) $(am__EXEEXT_3) \
 	$(am__EXEEXT_4) $(am__EXEEXT_5) testfgcrodrblocked$(EXEEXT) \
 	testfgcrodrtransport$(EXEEXT) test_krylov_modes$(EXEEXT) \
@@ -796,6 +796,10 @@ am_testilutequil_OBJECTS = testilutequil.$(OBJEXT)
 testilutequil_OBJECTS = $(am_testilutequil_OBJECTS)
 testilutequil_LDADD = $(LDADD)
 testilutequil_DEPENDENCIES =
+am_testmatrixformats_OBJECTS = testmatrixformats.$(OBJEXT)
+testmatrixformats_OBJECTS = $(am_testmatrixformats_OBJECTS)
+testmatrixformats_LDADD = $(LDADD)
+testmatrixformats_DEPENDENCIES =
 am_testilutp_OBJECTS = testilutp.$(OBJEXT)
 testilutp_OBJECTS = $(am_testilutp_OBJECTS)
 testilutp_LDADD = $(LDADD)
@@ -1456,7 +1460,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testhalfiluksimd_SOURCES) $(testhalfilut_SOURCES) \
 	$(testhalfprobe_SOURCES) $(testhalfstorage_SOURCES) \
 	$(testhybridnested_SOURCES) $(testilucbsrsmoke_SOURCES) \
-	$(testilupivot_SOURCES) $(testilutequil_SOURCES) \
+	$(testilupivot_SOURCES) $(testilutequil_SOURCES) $(testmatrixformats_SOURCES) \
 	$(testilutp_SOURCES) $(testilutras_SOURCES) \
 	$(testjacobiuser_SOURCES) $(testkrylovrobust_SOURCES) \
 	$(testmatrixautosession_SOURCES) \
@@ -1576,7 +1580,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testhalfilut_SOURCES) $(testhalfprobe_SOURCES) \
 	$(testhalfstorage_SOURCES) $(testhybridnested_SOURCES) \
 	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
-	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
+	$(testilutequil_SOURCES) $(testmatrixformats_SOURCES) $(testilutp_SOURCES) \
 	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
 	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
 	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
@@ -2040,6 +2044,7 @@ testvectorreal64_SOURCES = testvectorreal64.c
 testfrozenilut_SOURCES = testfrozenilut.c
 testilutp_SOURCES = testilutp.c
 testilutequil_SOURCES = testilutequil.c
+testmatrixformats_SOURCES = testmatrixformats.c
 benchilutpequil_SOURCES = benchilutpequil.c
 benchilutp_SOURCES = benchilutp.c
 benchfrozenilut_SOURCES = benchfrozenilut.c
@@ -2244,7 +2249,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testexactnullspace$(EXEEXT) testhalfconfig$(EXEEXT) \
 	testhalfconvert$(EXEEXT) testnullspacecandidates$(EXEEXT) \
 	testesolverselection$(EXEEXT) testilutp$(EXEEXT) \
-	testilutequil$(EXEEXT) testmatrixautosession$(EXEEXT) \
+	testilutequil$(EXEEXT) testmatrixformats$(EXEEXT) testmatrixautosession$(EXEEXT) \
 	testvectorreal64$(EXEEXT) testgesolvepair$(EXEEXT) \
 	testabi$(EXEEXT) testrcoalloc$(EXEEXT) $(am__append_6) \
 	testfgcrodrblocked$(EXEEXT) testfgcrodrtransport$(EXEEXT) \
@@ -3017,6 +3022,9 @@ testilupivot$(EXEEXT): $(testilupivot_OBJECTS) $(testilupivot_DEPENDENCIES) $(EX
 testilutequil$(EXEEXT): $(testilutequil_OBJECTS) $(testilutequil_DEPENDENCIES) $(EXTRA_testilutequil_DEPENDENCIES) 
 	@rm -f testilutequil$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testilutequil_OBJECTS) $(testilutequil_LDADD) $(LIBS)
+testmatrixformats$(EXEEXT): $(testmatrixformats_OBJECTS) $(testmatrixformats_DEPENDENCIES) $(EXTRA_testmatrixformats_DEPENDENCIES) 
+	@rm -f testmatrixformats$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testmatrixformats_OBJECTS) $(testmatrixformats_LDADD) $(LIBS)
 
 testilutp$(EXEEXT): $(testilutp_OBJECTS) $(testilutp_DEPENDENCIES) $(EXTRA_testilutp_DEPENDENCIES) 
 	@rm -f testilutp$(EXEEXT)
@@ -3535,6 +3543,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilucbsrsmoke.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilupivot.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutequil.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixformats.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutp.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutras.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testjacobiuser.Po@am__quote@ # am--include-marker
@@ -4473,6 +4482,13 @@ testilutequil.log: testilutequil$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testmatrixformats.log: testmatrixformats$(EXEEXT)
+	@p='testmatrixformats$(EXEEXT)'; \
+	b='testmatrixformats'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testmatrixautosession.log: testmatrixautosession$(EXEEXT)
 	@p='testmatrixautosession$(EXEEXT)'; \
 	b='testmatrixautosession'; \
@@ -5250,6 +5266,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testilucbsrsmoke.Po
 	-rm -f ./$(DEPDIR)/testilupivot.Po
 	-rm -f ./$(DEPDIR)/testilutequil.Po
+	-rm -f ./$(DEPDIR)/testmatrixformats.Po
 	-rm -f ./$(DEPDIR)/testilutp.Po
 	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
@@ -5496,6 +5513,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testilucbsrsmoke.Po
 	-rm -f ./$(DEPDIR)/testilupivot.Po
 	-rm -f ./$(DEPDIR)/testilutequil.Po
+	-rm -f ./$(DEPDIR)/testmatrixformats.Po
 	-rm -f ./$(DEPDIR)/testilutp.Po
 	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po

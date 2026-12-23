@@ -1,0 +1,205 @@
+/* Compare operations on matrices in every storage format with the same
+ * operation on the entries themselves: products and transposed products, before
+ * and after splitting the matrix into L, D and U.
+ *
+ * With OpenMP, everything runs with one and with three threads. The program
+ * can be started on one or more MPI processes.
+ */
+#ifdef HAVE_CONFIG_H
+#include "lis_config.h"
+#endif
+#include "lislib.h"
+#include <math.h>
+#include <stdio.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+#define TOL 1.0e-9
+
+
+static const char *format[] = {"", "CSR", "CSC", "MSR", "DIA", "ELL", "JAD", "BSR", "BSC", "VBR", "COO", "DNS"};
+static int nfail = 0;
+static int rank = 0;
+
+static double size_of(LIS_SCALAR x)
+{
+#ifdef _COMPLEX
+	return (double)cabs(x);
+#else
+	return fabs((double)x);
+#endif
+}
+
+/* Dense blocks of 2, 3, 1 and 4 rows, coupled to the blocks next to them.
+ * The matrix is not symmetric.
+ */
+static LIS_INT group(LIS_INT i)
+{
+	LIS_INT q = i % 10;
+	return 4 * (i / 10) + (q < 2 ? 0 : q < 5 ? 1 : q < 6 ? 2 : 3);
+}
+
+static LIS_SCALAR entry(LIS_INT i, LIS_INT j)
+{
+	LIS_INT d = group(i) - group(j);
+	double  a = 0.0;
+
+	if (i == j) a = 12.0 + i % 7;
+	else if (d == 0) a = 1.0 + 0.3 * (i % 3) - 0.2 * (j % 4);
+	else if (d == 1) a = -0.5 - 0.1 * (j % 4);
+	else if (d == -1) a = 0.7 + 0.1 * (i % 3);
+#ifdef _COMPLEX
+	return (LIS_SCALAR)(a + (i == j ? 0.0 : 0.3 * a * ((i + 2 * j) % 3)) * _Complex_I);
+#else
+	return (LIS_SCALAR)a;
+#endif
+}
+
+static LIS_SCALAR xvalue(LIS_INT i)
+{
+#ifdef _COMPLEX
+	return (LIS_SCALAR)(1.0 + i % 5 + (i % 3) * _Complex_I);
+#else
+	return (LIS_SCALAR)(1.0 + i % 5);
+#endif
+}
+
+/* Count a failure once, although every process calls this. */
+static void check(int bad, const char *what, LIS_INT type, LIS_INT block, LIS_INT n, int split)
+{
+#ifdef USE_MPI
+	int all;
+	MPI_Allreduce(&bad, &all, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+	bad = all;
+#endif
+	if (!bad) return;
+	nfail++;
+	if (rank == 0) printf("%s, block size %d, n = %d%s: %s failed\n", format[type], (int)block, (int)n, split ? ", split" : "", what);
+}
+
+static LIS_INT convert(LIS_MATRIX A, LIS_INT type, LIS_INT block, LIS_MATRIX *B)
+{
+	LIS_INT err;
+
+	err = lis_matrix_duplicate(A, B);
+	if (err) return err;
+	lis_matrix_set_type(*B, type);
+	if (type == LIS_MATRIX_BSR || type == LIS_MATRIX_BSC) lis_matrix_set_blocksize(*B, block, block, NULL, NULL);
+	return lis_matrix_convert(A, *B);
+}
+
+static LIS_INT build(LIS_INT type, LIS_INT block, LIS_INT n, LIS_MATRIX *A)
+{
+	LIS_MATRIX B;
+	LIS_INT    err, i, j, is, ie;
+
+	err = lis_matrix_create(LIS_COMM_WORLD, &B);
+	if (err) return err;
+	lis_matrix_set_size(B, 0, n);
+	lis_matrix_get_range(B, &is, &ie);
+	for (i = is; i < ie; i++)
+		for (j = 0; j < n; j++)
+			if (size_of(entry(i, j)) != 0.0) lis_matrix_set_value(LIS_INS_VALUE, i, j, entry(i, j), B);
+	lis_matrix_set_type(B, LIS_MATRIX_CSR);
+	err = lis_matrix_assemble(B);
+	if (err || type == LIS_MATRIX_CSR)
+	{
+		*A = B;
+		return err;
+	}
+	err = convert(B, type, block, A);
+	lis_matrix_destroy(B);
+	return err;
+}
+
+/* y = A x and y = A^H x, twice, as the second call finds the values the first
+ * one left in y */
+static int products_differ(LIS_MATRIX A)
+{
+	LIS_VECTOR x, y;
+	LIS_SCALAR value, sum;
+	LIS_INT    i, j, is, ie, n, ln;
+	int        k, bad = 0;
+
+	lis_matrix_get_size(A, &ln, &n);
+	lis_matrix_get_range(A, &is, &ie);
+	lis_vector_duplicate(A, &x);
+	lis_vector_duplicate(A, &y);
+	for (i = is; i < ie; i++) lis_vector_set_value(LIS_INS_VALUE, i, xvalue(i), x);
+	for (k = 0; k < 4; k++)
+	{
+		if (k < 2) lis_matvec(A, x, y);
+		else lis_matvech(A, x, y);
+		for (i = is; i < ie; i++)
+		{
+			sum = 0.0;
+			for (j = 0; j < n; j++) sum += (k < 2 ? entry(i, j) : conj(entry(j, i))) * xvalue(j);
+			lis_vector_get_value(y, i, &value);
+			if (!(size_of(value - sum) <= TOL * (1.0 + size_of(sum)))) bad = 1;
+		}
+	}
+	lis_vector_destroy(x);
+	lis_vector_destroy(y);
+	return bad;
+}
+
+static void test_products(LIS_INT type, LIS_INT block, LIS_INT n)
+{
+	LIS_MATRIX A;
+	LIS_INT    err;
+
+	err = build(type, block, n, &A);
+	check(err != LIS_SUCCESS, "building the matrix", type, block, n, 0);
+	if (err) return;
+	check(products_differ(A), "product", type, block, n, 0);
+	/* CSC matrices cannot be split correctly yet */
+	if (type != LIS_MATRIX_CSC)
+	{
+		err = lis_matrix_split(A);
+		check(err != LIS_SUCCESS || products_differ(A), "product", type, block, n, 1);
+	}
+	lis_matrix_destroy(A);
+}
+
+int main(int argc, char *argv[])
+{
+	static const LIS_INT size[] = {13, 31, 64};
+	LIS_INT type, block, last, n;
+	int     k, t, nprocs = 1;
+
+	if (lis_initialize(&argc, &argv)) return 1;
+#ifdef USE_MPI
+	MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+	MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+#endif
+	for (t = 1; t <= 3; t += 2)
+	{
+#ifdef _OPENMP
+		omp_set_num_threads(t);
+#else
+		if (t > 1) break;
+#endif
+		for (k = 0; k < 3; k++)
+		{
+			n = size[k];
+			for (type = LIS_MATRIX_CSR; type <= LIS_MATRIX_DNS; type++)
+			{
+				/* Not correct yet: VBR matrices, and BSC with MPI */
+				if (type == LIS_MATRIX_VBR || (type == LIS_MATRIX_BSC && nprocs > 1)) continue;
+				last = type == LIS_MATRIX_BSR || type == LIS_MATRIX_BSC ? 4 : 1;
+				for (block = 1; block <= last; block++)
+				{
+					test_products(type, block, n);
+				}
+			}
+		}
+	}
+	if (rank == 0)
+	{
+		if (nfail) printf("testmatrixformats: %d checks failed\n", nfail);
+		else printf("testmatrixformats: all checks passed\n");
+	}
+	lis_finalize();
+	return nfail != 0;
+}
