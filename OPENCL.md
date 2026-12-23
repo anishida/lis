@@ -92,7 +92,8 @@ back to CPU. These settings are per process, not per thread.
 
 - FP64 CSR SpMV, COPY, SCALE, AXPY, DOT, stable NRM2 and Jacobi.
 - Multi-pass reductions keep intermediate partials on GPU; only final
-  scalars reach CPU. NRM2 uses hypot instead of naive squaring.
+  scalars reach CPU. Each work-item accumulates 32 interleaved entries per
+  pass. NRM2 scales by a power of two before squaring, not naive squaring.
 - A solve-scoped thread-local context owns queues, compiled kernels,
   buffers, reductions and optional preconditioner plans. Nested solves
   restore the parent scope; mutable resources are released on return.
@@ -591,7 +592,7 @@ one work-group barrier and a leader sum of subgroup partials. They do
 not hard-code subgroup width, number of subgroups, or vendor warp
 size. Local memory is conservatively allocated for the full work-group;
 multi-pass scratch and scalar readback remain unchanged. Stable NRM2
-always uses the portable hypot reduction; subgroup reductions do not
+always uses the portable scaled reduction; subgroup reductions do not
 replace it with an unsafe sum of squares. Floating-point addition order
 can differ, so independent final residual certification still applies.
 
@@ -761,7 +762,7 @@ cost more than they save; actual MPI progress and overlap are unmeasured.
 No sparse neighbor communicator or GPU-direct transport is implemented.
 
 Local GPU dots are combined with MPI_Allreduce. Global NRM2 combines
-local hypot norms via max scaling and a sum of normalized squares.
+local scaled norms via max scaling and a sum of normalized squares.
 Rank-wide status votes precede communication and convergence decisions:
 a missing runtime, invalid device, allocation or OpenCL operation failure
 or exhausted trial triggers collective rejection without committing X.
