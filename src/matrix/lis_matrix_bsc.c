@@ -1024,7 +1024,7 @@ LIS_INT lis_matrix_normf_bsc(LIS_MATRIX A, LIS_SCALAR *nrm)
 {
 	LIS_INT j;
 	LIS_INT bi,bj,bs;
-	LIS_INT nr;
+	LIS_INT nr,nc;
 	LIS_INT bnr,bnc;
 	LIS_SCALAR sum;
 
@@ -1033,6 +1033,7 @@ LIS_INT lis_matrix_normf_bsc(LIS_MATRIX A, LIS_SCALAR *nrm)
 	bnr  = A->bnr;
 	bnc  = A->bnc;
 	nr   = A->nr;
+	nc   = A->nc;
 	bs   = bnr*bnc;
 	sum  = (LIS_SCALAR)0;
 
@@ -1041,20 +1042,27 @@ LIS_INT lis_matrix_normf_bsc(LIS_MATRIX A, LIS_SCALAR *nrm)
 		#ifdef _OPENMP
 		#pragma omp parallel for reduction(+:sum) private(bi,bj,j)
 		#endif
-		for(bi=0;bi<nr;bi++)
+		for(bi=0;bi<nc;bi++)
 		{
+			if( bi<nr )
+			{
+				for(j=0;j<bs;j++)
+				{
+					sum += A->D->value[bi*bs+j]*A->D->value[bi*bs+j];
+				}
+			}
 			for(bj=A->L->bptr[bi];bj<A->L->bptr[bi+1];bj++)
 			{
 				for(j=0;j<bs;j++)
 				{
-					sum += A->L->value[bj+j]*A->L->value[bj+j];
+					sum += A->L->value[bj*bs+j]*A->L->value[bj*bs+j];
 				}
 			}
 			for(bj=A->U->bptr[bi];bj<A->U->bptr[bi+1];bj++)
 			{
 				for(j=0;j<bs;j++)
 				{
-					sum += A->U->value[bj+j]*A->U->value[bj+j];
+					sum += A->U->value[bj*bs+j]*A->U->value[bj*bs+j];
 				}
 			}
 		}
@@ -1064,13 +1072,13 @@ LIS_INT lis_matrix_normf_bsc(LIS_MATRIX A, LIS_SCALAR *nrm)
 		#ifdef _OPENMP
 		#pragma omp parallel for reduction(+:sum) private(bi,bj,j)
 		#endif
-		for(bi=0;bi<nr;bi++)
+		for(bi=0;bi<nc;bi++)
 		{
 			for(bj=A->bptr[bi];bj<A->bptr[bi+1];bj++)
 			{
 				for(j=0;j<bs;j++)
 				{
-					sum += A->value[bj+j]*A->value[bj+j];
+					sum += A->value[bj*bs+j]*A->value[bj*bs+j];
 				}
 			}
 		}
