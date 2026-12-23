@@ -1,6 +1,7 @@
 /* Compare operations on matrices in every storage format with the same
  * operation on the entries themselves: products and transposed products, before
  * and after splitting the matrix into L, D and U.
+ * Also conversion, copy, shift and norm.
  *
  * With OpenMP, everything runs with one and with three threads. The program
  * can be started on one or more MPI processes.
@@ -17,6 +18,9 @@
 
 #define TOL 1.0e-9
 
+/* not declared in the headers */
+extern LIS_INT lis_matrix_normf_bsr(LIS_MATRIX A, LIS_SCALAR *nrm);
+extern LIS_INT lis_matrix_normf_bsc(LIS_MATRIX A, LIS_SCALAR *nrm);
 
 static const char *format[] = {"", "CSR", "CSC", "MSR", "DIA", "ELL", "JAD", "BSR", "BSC", "VBR", "COO", "DNS"};
 static int nfail = 0;
@@ -113,9 +117,20 @@ static LIS_INT build(LIS_INT type, LIS_INT block, LIS_INT n, LIS_MATRIX *A)
 	return err;
 }
 
+/* What the matrix should hold: entry(i,j), changed by one of the operations */
+enum change { NONE, SHIFTED };
+
+static LIS_SCALAR expected(enum change c, LIS_INT i, LIS_INT j)
+{
+	LIS_SCALAR a = entry(i, j);
+
+	if (c == SHIFTED) return a - (LIS_SCALAR)0.25 * a;
+	return a;
+}
+
 /* y = A x and y = A^H x, twice, as the second call finds the values the first
  * one left in y */
-static int products_differ(LIS_MATRIX A)
+static int products_differ(LIS_MATRIX A, enum change c)
 {
 	LIS_VECTOR x, y;
 	LIS_SCALAR value, sum;
@@ -134,7 +149,7 @@ static int products_differ(LIS_MATRIX A)
 		for (i = is; i < ie; i++)
 		{
 			sum = 0.0;
-			for (j = 0; j < n; j++) sum += (k < 2 ? entry(i, j) : conj(entry(j, i))) * xvalue(j);
+			for (j = 0; j < n; j++) sum += (k < 2 ? expected(c, i, j) : conj(expected(c, j, i))) * xvalue(j);
 			lis_vector_get_value(y, i, &value);
 			if (!(size_of(value - sum) <= TOL * (1.0 + size_of(sum)))) bad = 1;
 		}
@@ -152,12 +167,55 @@ static void test_products(LIS_INT type, LIS_INT block, LIS_INT n)
 	err = build(type, block, n, &A);
 	check(err != LIS_SUCCESS, "building the matrix", type, block, n, 0);
 	if (err) return;
-	check(products_differ(A), "product", type, block, n, 0);
-	/* CSC matrices cannot be split correctly yet */
-	if (type != LIS_MATRIX_CSC)
+	check(products_differ(A, NONE), "product", type, block, n, 0);
+	err = lis_matrix_split(A);
+	check(err != LIS_SUCCESS || products_differ(A, NONE), "product", type, block, n, 1);
+	lis_matrix_destroy(A);
+}
+
+static void test_conversion(LIS_INT type, LIS_INT block, LIS_INT n, int split)
+{
+	LIS_MATRIX A, B;
+	LIS_INT    err, target;
+#ifndef _COMPLEX
+	LIS_SCALAR norm;
+	LIS_INT    i, j, is, ie;
+	double     sum = 0.0;
+#endif
+
+	if (build(type, block, n, &A)) return;
+	if (split) lis_matrix_split(A);
+
+	target = type == LIS_MATRIX_CSR ? LIS_MATRIX_CSC : LIS_MATRIX_CSR;
+	err = convert(A, target, 1, &B);
+	check(err != LIS_SUCCESS || products_differ(B, NONE), "conversion", type, block, n, split);
+	lis_matrix_destroy(B);
+
+	lis_matrix_duplicate(A, &B);
+	lis_matrix_set_type(B, type);
+	err = lis_matrix_copy(A, B);
+	check(err != LIS_SUCCESS || products_differ(B, NONE), "copy", type, block, n, split);
+	lis_matrix_destroy(B);
+
+#ifndef _COMPLEX
+	/* The norms do not take the absolute values of complex numbers. */
+	if (type == LIS_MATRIX_BSR || type == LIS_MATRIX_BSC)
 	{
-		err = lis_matrix_split(A);
-		check(err != LIS_SUCCESS || products_differ(A), "product", type, block, n, 1);
+		lis_matrix_get_range(A, &is, &ie);
+		for (i = is; i < ie; i++)
+			for (j = 0; j < n; j++) sum += size_of(entry(i, j)) * size_of(entry(i, j));
+		if (type == LIS_MATRIX_BSR) lis_matrix_normf_bsr(A, &norm);
+		else lis_matrix_normf_bsc(A, &norm);
+		check(!(fabs(size_of(norm) - sqrt(sum)) <= TOL * sqrt(sum)), "norm", type, block, n, split);
+	}
+#endif
+
+	if (!split)
+	{
+		build(LIS_MATRIX_CSR, 1, n, &B);
+		err = lis_matrix_shift_matrix(A, B, (LIS_SCALAR)0.25);
+		check(err != LIS_SUCCESS || products_differ(A, SHIFTED), "shift by a matrix", type, block, n, 0);
+		lis_matrix_destroy(B);
 	}
 	lis_matrix_destroy(A);
 }
@@ -166,12 +224,12 @@ int main(int argc, char *argv[])
 {
 	static const LIS_INT size[] = {13, 31, 64};
 	LIS_INT type, block, last, n;
-	int     k, t, nprocs = 1;
+	int     k, t;
+	int     split;
 
 	if (lis_initialize(&argc, &argv)) return 1;
 #ifdef USE_MPI
 	MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-	MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
 #endif
 	for (t = 1; t <= 3; t += 2)
 	{
@@ -185,12 +243,16 @@ int main(int argc, char *argv[])
 			n = size[k];
 			for (type = LIS_MATRIX_CSR; type <= LIS_MATRIX_DNS; type++)
 			{
-				/* Not correct yet: VBR matrices, and BSC with MPI */
-				if (type == LIS_MATRIX_VBR || (type == LIS_MATRIX_BSC && nprocs > 1)) continue;
+				/* Not correct yet */
+				if (type == LIS_MATRIX_VBR) continue;
 				last = type == LIS_MATRIX_BSR || type == LIS_MATRIX_BSC ? 4 : 1;
 				for (block = 1; block <= last; block++)
 				{
 					test_products(type, block, n);
+					for (split = 0; split < 2; split++)
+					{
+						test_conversion(type, block, n, split);
+					}
 				}
 			}
 		}
