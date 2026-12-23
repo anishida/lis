@@ -381,7 +381,7 @@ LIS_INT lis_precon_create_iluk(LIS_SOLVER solver, LIS_PRECON precon)
 		err = lis_numerical_fact_vbr(solver,precon);
 		if( err ) return err;
 		lis_psolve_xxx[LIS_PRECON_TYPE_ILU]  = lis_psolve_iluk_vbr;
-/*		lis_psolveh_xxx[LIS_PRECON_TYPE_ILU]  = lis_psolveh_iluk_vbr;*/
+		lis_psolveh_xxx[LIS_PRECON_TYPE_ILU]  = lis_psolveh_iluk_vbr;
 		break;
 	case LIS_MATRIX_OPERATOR:
 	case LIS_MATRIX_USER:
@@ -4014,6 +4014,160 @@ LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		}
 		lis_array_matvec_ns(dim,dim,D->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
 		memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
+	}
+	lis_free(w);
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+#endif
+}
+
+/* y = y - A^H * x for the block A of size m x n */
+static void lis_psolveh_iluk_vbr_sub(LIS_INT m, LIS_INT n, LIS_SCALAR *a, LIS_SCALAR *x, LIS_SCALAR *y)
+{
+	LIS_INT i,j;
+	LIS_SCALAR t;
+
+	for(j=0;j<n;j++)
+	{
+		t = 0.0;
+		for(i=0;i<m;i++)
+		{
+			t += conj(a[j*m+i]) * x[i];
+		}
+		y[j] -= t;
+	}
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_psolveh_iluk_vbr"
+LIS_INT lis_psolveh_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+{
+#ifdef _OPENMP
+	LIS_INT i,j,jj,nr,bnr,dim,sz,*bsz;
+	LIS_INT is,ie,my_rank,nprocs;
+	LIS_SCALAR *w,*ws;
+	LIS_SCALAR *x;
+	LIS_MATRIX_ILU L,U;
+	LIS_MATRIX_DIAG D;
+	LIS_PRECON precon;
+
+	/*
+	 *  (LU)^H x = b
+	 *  LU  = (D + L*A) * (I + D^-1 * U*A)
+	 */
+
+	LIS_DEBUG_FUNC_IN;
+
+	precon = solver->precon;
+	L = precon->L;
+	U = precon->U;
+	D = precon->WD;
+	x = X->value;
+	nr = solver->A->nr;
+	bsz = L->bsz;
+	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
+
+	/* work space for the largest block of each thread */
+	ws = (LIS_SCALAR *)lis_malloc(nprocs*D->bn*sizeof(LIS_SCALAR),"lis_psolveh_iluk_vbr::ws");
+	if( ws==NULL )
+	{
+		LIS_SETERR_MEM(nprocs*D->bn*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
+	}
+
+	lis_vector_copy(B,X);
+	#pragma omp parallel for schedule(static) private(i,j,jj,bnr,dim,sz,is,ie,my_rank,w)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
+	{
+		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
+		w = &ws[my_rank*D->bn];
+
+		for(i=is;i<ie;i++)
+		{
+			dim = _DIM(bsz,i);
+			bnr = bsz[i];
+			lis_array_matvech(dim,D->v_value[i],&x[bnr],w,LIS_INS_VALUE);
+			memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
+			for(j=0;j<U->nnz[i];j++)
+			{
+				jj = U->index[i][j];
+				sz = _DIM(bsz,jj);
+				lis_psolveh_iluk_vbr_sub(dim,sz,U->values[i][j],&x[bnr],&x[bsz[jj]]);
+			}
+		}
+		for(i=ie-1;i>=is;i--)
+		{
+			dim = _DIM(bsz,i);
+			bnr = bsz[i];
+			for(j=0;j<L->nnz[i];j++)
+			{
+				jj = L->index[i][j];
+				sz = _DIM(bsz,jj);
+				lis_psolveh_iluk_vbr_sub(dim,sz,L->values[i][j],&x[bnr],&x[bsz[jj]]);
+			}
+		}
+	}
+	lis_free(ws);
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+#else
+	LIS_INT i,j,jj,nr,bnr,dim,sz,*bsz;
+	LIS_SCALAR *w;
+	LIS_SCALAR *b,*x;
+	LIS_MATRIX_ILU L,U;
+	LIS_MATRIX_DIAG D;
+	LIS_PRECON precon;
+
+	/*
+	 *  (LU)^H x = b
+	 *  LU  = (D + L*A) * (I + D^-1 * U*A)
+	 */
+
+	LIS_DEBUG_FUNC_IN;
+
+	precon = solver->precon;
+	L = precon->L;
+	U = precon->U;
+	D = precon->WD;
+	b = B->value;
+	x = X->value;
+	nr = solver->A->nr;
+	bsz = L->bsz;
+
+	/* work space for the largest block */
+	w = (LIS_SCALAR *)lis_malloc(D->bn*sizeof(LIS_SCALAR),"lis_psolveh_iluk_vbr::w");
+	if( w==NULL )
+	{
+		LIS_SETERR_MEM(D->bn*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
+	}
+
+	lis_vector_copy(B,X);
+	for(i=0;i<nr;i++)
+	{
+		dim = _DIM(bsz,i);
+		bnr = bsz[i];
+		lis_array_matvech(dim,D->v_value[i],&x[bnr],w,LIS_INS_VALUE);
+		memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
+		for(j=0;j<U->nnz[i];j++)
+		{
+			jj = U->index[i][j];
+			sz = _DIM(bsz,jj);
+			lis_psolveh_iluk_vbr_sub(dim,sz,U->values[i][j],&x[bnr],&x[bsz[jj]]);
+		}
+	}
+	for(i=nr-1;i>=0;i--)
+	{
+		dim = _DIM(bsz,i);
+		bnr = bsz[i];
+		for(j=0;j<L->nnz[i];j++)
+		{
+			jj = L->index[i][j];
+			sz = _DIM(bsz,jj);
+			lis_psolveh_iluk_vbr_sub(dim,sz,L->values[i][j],&x[bnr],&x[bsz[jj]]);
+		}
 	}
 	lis_free(w);
 
