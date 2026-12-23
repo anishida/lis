@@ -303,6 +303,7 @@ extern LIS_Comm_f lis_comm_world_f;
 #define lis_vector_get_value_f F77_FUNC_(lis_vector_get_value_f, LIS_VECTOR_GET_VALUE_F) 
 #define lis_vector_get_values_f F77_FUNC_(lis_vector_get_values_f, LIS_VECTOR_GET_VALUES_F) 
 #define lis_vector_get_values_indexed_f F77_FUNC_(lis_vector_get_values_indexed_f, LIS_VECTOR_GET_VALUES_INDEXED_F)
+#define lis_vector_get_values_strided_f F77_FUNC_(lis_vector_get_values_strided_f, LIS_VECTOR_GET_VALUES_STRIDED_F)
 #define lis_vector_scatter_f F77_FUNC_(lis_vector_scatter_f, LIS_VECTOR_SCATTER_F) 
 #define lis_vector_gather_f F77_FUNC_(lis_vector_gather_f, LIS_VECTOR_GATHER_F) 
 #define lis_vector_print_f F77_FUNC_(lis_vector_print_f, LIS_VECTOR_PRINT_F) 

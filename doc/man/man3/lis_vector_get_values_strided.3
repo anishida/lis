@@ -1,0 +1,58 @@
+.TH lis_vector_get_values_strided 3 "23 Dec 2026" "Man Page" "Lis Library Functions"
+
+.SH NAME
+
+lis_vector_get_values_strided \- get the values of equally spaced rows of the vector
+
+.SH SYNOPSIS
+
+#include "lis.h"
+
+\fBLIS_INT lis_vector_get_values_strided\fR(\fBLIS_VECTOR v\fR, \fBLIS_INT start\fR, \fBLIS_INT stride\fR, \fBLIS_INT count\fR, \fBLIS_SCALAR value[]\fR, \fBLIS_INT value_start\fR, \fBLIS_INT value_stride\fR);
+
+.SH DESCRIPTION
+
+Get scalar \fIvalue\fR[\fIvalue_start\fR+\fIi\fR*\fIvalue_stride\fR] of the \fIstart\fR+\fIi\fR*\fIstride\fR-th row of the vector \fIv\fR, where \fIi\fR=0,1,...,\fIcount\fR-1.
+
+.SH INPUT
+
+.IP "\fBv\fR"
+The source vector
+
+.IP "\fBstart\fR"
+The first row to get
+
+.IP "\fBstride\fR"
+The distance between two rows
+
+.IP "\fBcount\fR"
+The number of the values to get
+
+.IP "\fBvalue_start\fR"
+The first location in value
+
+.IP "\fBvalue_stride\fR"
+The distance between two locations in value
+
+.SH OUTPUT
+
+.IP "\fBvalue\fR"
+The array to store the scalar values
+
+.SH EXIT STATUS
+
+The following exit values are returned:
+.IP "0"
+The process is normally terminated
+.IP "unspecified"
+An error occurred
+
+.SH NOTE
+
+For the multiprocessing environment, \fIstart\fR must be specified as the row number of the global vector, and the rows must be owned by the calling process. The origin of \fIvalue_start\fR is the same as that of \fIstart\fR: 0 for C and 1 for Fortran by default. If an error occurs, \fIvalue\fR is not modified.
+
+.SH SEE ALSO
+
+.BR lis (3)
+.PP
+http://www.ssisc.org/lis/

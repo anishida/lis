@@ -59,6 +59,7 @@
  * lis_vector_get_value
  * lis_vector_get_values
  * lis_vector_get_values_indexed
+ * lis_vector_get_values_strided
  * lis_vector_get_range
  * lis_vector_get_size
  * lis_vector_scatter
@@ -974,6 +975,56 @@ LIS_INT lis_vector_get_values_indexed(LIS_VECTOR v, LIS_INT count, LIS_INT index
 	for(i=0;i<count;i++)
 	{
 		value[i] = v->value[index[i]-offset-is];
+	}
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_get_values_strided"
+LIS_INT lis_vector_get_values_strided(LIS_VECTOR v, LIS_INT start, LIS_INT stride, LIS_INT count, LIS_SCALAR value[], LIS_INT value_start, LIS_INT value_stride)
+{
+	LIS_INT err,i,n,first,steps,offset;
+
+	LIS_DEBUG_FUNC_IN;
+
+	err = lis_vector_check(v,LIS_VECTOR_CHECK_NULL);
+	if( err ) return err;
+
+	n      = v->n;
+	offset = v->origin ? 1 : 0;
+	if( count<0 )
+	{
+		LIS_SETERR1(LIS_ERR_ILL_ARG, "count(=%D) is less than 0\n",count);
+		return LIS_ERR_ILL_ARG;
+	}
+	if( count>0 )
+	{
+		if( v->value==NULL )
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG, "vector v has no values\n");
+			return LIS_ERR_ILL_ARG;
+		}
+		if( start<v->is+offset || start>=v->ie+offset )
+		{
+			LIS_SETERR3(LIS_ERR_ILL_ARG, "start(=%D) is less than %D or not less than %D\n",start,v->is+offset,v->ie+offset);
+			return LIS_ERR_ILL_ARG;
+		}
+		first = start - offset - v->is;
+		/* Number of strides that stay in range; dividing avoids overflow. */
+		steps = count - 1;
+		if( stride>0 )      steps = (n-1-first)/stride;
+		else if( stride<0 ) steps = -(first/stride);
+		if( count-1>steps )
+		{
+			LIS_SETERR3(LIS_ERR_ILL_ARG, "start(=%D), stride(=%D) and count(=%D) exceed the range of vector v\n",start,stride,count);
+			return LIS_ERR_ILL_ARG;
+		}
+		for(i=0;i<count;i++)
+		{
+			value[value_start-offset + i*value_stride] = v->value[first + i*stride];
+		}
 	}
 
 	LIS_DEBUG_FUNC_OUT;

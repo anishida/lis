@@ -218,6 +218,71 @@ done:
     return failed;
 }
 
+/*
+ * Strided reads must check the last row, start+(count-1)*stride,
+ * and must not modify the output on error.
+ */
+static int test_vector_get_values_strided(void)
+{
+    LIS_VECTOR v=NULL;
+    LIS_SCALAR out[6];
+    LIS_INT err,i;
+    int failed=1;
+
+    err=lis_vector_create(LIS_COMM_WORLD,&v);
+    if(err) goto done;
+    err=lis_vector_set_size(v,0,10);
+    if(err || v->n!=10) goto done;
+    for(i=0;i<10;i++) v->value[i]=(LIS_SCALAR)(1.0*i);
+    for(i=0;i<6;i++) out[i]=(LIS_SCALAR)-1.0;
+
+    /* The last row read is exactly the last row of v. */
+    err=lis_vector_get_values_strided(v,0,3,4,out,0,1);
+    if(err) goto done;
+    for(i=0;i<4;i++) if(out[i]!=(LIS_SCALAR)(3.0*i)) goto done;
+    if(out[4]!=(LIS_SCALAR)-1.0) goto done;
+
+    /* start+count fits in v, but the last row does not. */
+    out[0]=(LIS_SCALAR)7.0;
+    err=lis_vector_get_values_strided(v,0,3,5,out,0,1);
+    if(err!=LIS_ERR_ILL_ARG || out[0]!=(LIS_SCALAR)7.0) goto done;
+    err=lis_vector_get_values_strided(v,1,3,4,out,0,1);
+    if(err!=LIS_ERR_ILL_ARG || out[0]!=(LIS_SCALAR)7.0) goto done;
+
+    /* Negative stride, with a stride in the output array. */
+    for(i=0;i<6;i++) out[i]=(LIS_SCALAR)-1.0;
+    err=lis_vector_get_values_strided(v,8,-4,3,out,1,2);
+    if(err || out[1]!=(LIS_SCALAR)8.0 || out[3]!=(LIS_SCALAR)4.0 ||
+       out[5]!=(LIS_SCALAR)0.0) goto done;
+    if(out[0]!=(LIS_SCALAR)-1.0 || out[2]!=(LIS_SCALAR)-1.0) goto done;
+    err=lis_vector_get_values_strided(v,8,-4,4,out,0,1);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+
+    err=lis_vector_get_values_strided(v,0,1,-1,out,0,1);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    err=lis_vector_get_values_strided(v,0,1,0,NULL,0,1);
+    if(err) goto done;
+
+    /* One-based start=2 means zero-based vector position 1. */
+    v->origin=1;
+    err=lis_vector_get_values_strided(v,2,3,3,out,1,1);
+    if(err || out[0]!=(LIS_SCALAR)1.0 || out[1]!=(LIS_SCALAR)4.0 ||
+       out[2]!=(LIS_SCALAR)7.0) goto done;
+    err=lis_vector_get_values_strided(v,0,1,1,out,1,1);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+
+    /* A vector without storage must be rejected, not read. */
+    err=lis_vector_unset(v);
+    if(err) goto done;
+    err=lis_vector_get_values_strided(v,2,3,3,out,1,1);
+    if(err!=LIS_ERR_ILL_ARG || out[0]!=(LIS_SCALAR)1.0) goto done;
+
+    failed=0;
+done:
+    if(v) lis_vector_destroy(v);
+    return failed;
+}
+
 int main(int argc,char **argv)
 {
     LIS_VECTOR v=NULL;
@@ -246,6 +311,11 @@ int main(int argc,char **argv)
     }
     if(test_vector_get_values_indexed()) {
         fprintf(stderr,"VECTOR_GET_VALUES_INDEXED=FAIL\n");
+        lis_finalize();
+        return 1;
+    }
+    if(test_vector_get_values_strided()) {
+        fprintf(stderr,"VECTOR_GET_VALUES_STRIDED=FAIL\n");
         lis_finalize();
         return 1;
     }
