@@ -444,14 +444,14 @@ LIS_INT lis_matrix_scale_symm_coo(LIS_MATRIX A, LIS_SCALAR d[])
 		for(k=0; k<A->L->nnz; k++)
 		{
 			i = A->L->row[k];
-			j = A->L->row[k];
+			j = A->L->col[k];
 			A->L->value[k] *= d[i]*d[j];
 		}
 		for(i=0;i<n;i++) A->D->value[i] = 1.0;
 		for(k=0; k<A->U->nnz; k++)
 		{
 			i = A->U->row[k];
-			j = A->U->row[k];
+			j = A->U->col[k];
 			A->U->value[k] *= d[i]*d[j];
 		}
 	}
@@ -461,7 +461,7 @@ LIS_INT lis_matrix_scale_symm_coo(LIS_MATRIX A, LIS_SCALAR d[])
 		for(k=0; k<nnz; k++)
 		{
 			i = A->row[k];
-			j = A->row[k];
+			j = A->col[k];
 			A->value[k] *= d[i]*d[j];
 		}
 	}
