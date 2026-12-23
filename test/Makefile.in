@@ -185,7 +185,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
 	$(am__EXEEXT_6) $(am__EXEEXT_7) $(am__EXEEXT_8)
 @ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_2 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
-@ENABLE_FORTRAN_TRUE@am__append_3 = etest1f etest4f test1f test4f test7f
+@ENABLE_FORTRAN_TRUE@am__append_3 = etest1f etest4f test1f test4f test7f testfortranargs
 @ENABLE_F90_TRUE@am__append_4 = test2f test6f 
 @ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__append_5 = test8f
 bin_PROGRAMS = esolve$(EXEEXT) esolver$(EXEEXT) gesolve$(EXEEXT) \
@@ -255,7 +255,7 @@ am__installdirs = "$(DESTDIR)$(bindir)" "$(DESTDIR)$(testdir)" \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@	testhalfilut$(EXEEXT)
 @ENABLE_FORTRAN_TRUE@am__EXEEXT_3 = etest1f$(EXEEXT) etest4f$(EXEEXT) \
 @ENABLE_FORTRAN_TRUE@	test1f$(EXEEXT) test4f$(EXEEXT) \
-@ENABLE_FORTRAN_TRUE@	test7f$(EXEEXT)
+@ENABLE_FORTRAN_TRUE@	test7f$(EXEEXT) testfortranargs$(EXEEXT)
 @ENABLE_F90_TRUE@am__EXEEXT_4 = test2f$(EXEEXT) test6f$(EXEEXT)
 @ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__EXEEXT_5 = test8f$(EXEEXT)
 @ENABLE_OPENCL_TRUE@am__EXEEXT_6 = test_opencl_csr$(EXEEXT) \
@@ -455,6 +455,11 @@ am__test4f_SOURCES_DIST = test4f.F
 test4f_OBJECTS = $(am_test4f_OBJECTS)
 test4f_LDADD = $(LDADD)
 test4f_DEPENDENCIES =
+am__testfortranargs_SOURCES_DIST = testfortranargs.F
+@ENABLE_FORTRAN_TRUE@am_testfortranargs_OBJECTS = testfortranargs.$(OBJEXT)
+testfortranargs_OBJECTS = $(am_testfortranargs_OBJECTS)
+testfortranargs_LDADD = $(LDADD)
+testfortranargs_DEPENDENCIES =
 am_test5_OBJECTS = test5.$(OBJEXT)
 test5_OBJECTS = $(am_test5_OBJECTS)
 test5_LDADD = $(LDADD)
@@ -1407,7 +1412,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(spmvtest5_SOURCES) $(test1_SOURCES) $(test1f_SOURCES) \
 	$(test2_SOURCES) $(test2b_SOURCES) $(test2f_SOURCES) \
 	$(test3_SOURCES) $(test3b_SOURCES) $(test3c_SOURCES) \
-	$(test4_SOURCES) $(test4f_SOURCES) $(test5_SOURCES) \
+	$(test4_SOURCES) $(test4f_SOURCES) $(testfortranargs_SOURCES) $(test5_SOURCES) \
 	$(test6_SOURCES) $(test6f_SOURCES) $(test7_SOURCES) \
 	$(test7f_SOURCES) $(test8f_SOURCES) \
 	$(test_krylov_adaptive_ex_SOURCES) \
@@ -1524,7 +1529,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(spmvtest5_SOURCES) $(test1_SOURCES) \
 	$(am__test1f_SOURCES_DIST) $(test2_SOURCES) $(test2b_SOURCES) \
 	$(am__test2f_SOURCES_DIST) $(test3_SOURCES) $(test3b_SOURCES) \
-	$(test3c_SOURCES) $(test4_SOURCES) $(am__test4f_SOURCES_DIST) \
+	$(test3c_SOURCES) $(test4_SOURCES) $(am__test4f_SOURCES_DIST) $(am__testfortranargs_SOURCES_DIST) \
 	$(test5_SOURCES) $(test6_SOURCES) $(am__test6f_SOURCES_DIST) \
 	$(test7_SOURCES) $(am__test7f_SOURCES_DIST) \
 	$(am__test8f_SOURCES_DIST) $(test_krylov_adaptive_ex_SOURCES) \
@@ -2140,6 +2145,7 @@ testkrylovrobust_SOURCES = testkrylovrobust.c
 @ENABLE_FORTRAN_TRUE@etest4f_SOURCES = etest4f.F
 @ENABLE_FORTRAN_TRUE@test1f_SOURCES = test1f.F
 @ENABLE_FORTRAN_TRUE@test4f_SOURCES = test4f.F
+@ENABLE_FORTRAN_TRUE@testfortranargs_SOURCES = testfortranargs.F
 @ENABLE_FORTRAN_TRUE@test7f_SOURCES = test7f.F
 @ENABLE_F90_TRUE@test2f_SOURCES = test2f.F90
 @ENABLE_F90_TRUE@test6f_SOURCES = test6f.F90
@@ -2692,6 +2698,9 @@ test4$(EXEEXT): $(test4_OBJECTS) $(test4_DEPENDENCIES) $(EXTRA_test4_DEPENDENCIE
 test4f$(EXEEXT): $(test4f_OBJECTS) $(test4f_DEPENDENCIES) $(EXTRA_test4f_DEPENDENCIES) 
 	@rm -f test4f$(EXEEXT)
 	$(AM_V_F77LD)$(F77LINK) $(test4f_OBJECTS) $(test4f_LDADD) $(LIBS)
+testfortranargs$(EXEEXT): $(testfortranargs_OBJECTS) $(testfortranargs_DEPENDENCIES) $(EXTRA_testfortranargs_DEPENDENCIES) 
+	@rm -f testfortranargs$(EXEEXT)
+	$(AM_V_F77LD)$(F77LINK) $(testfortranargs_OBJECTS) $(testfortranargs_LDADD) $(LIBS)
 
 test5$(EXEEXT): $(test5_OBJECTS) $(test5_DEPENDENCIES) $(EXTRA_test5_DEPENDENCIES) 
 	@rm -f test5$(EXEEXT)

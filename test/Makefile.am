@@ -78,7 +78,7 @@ if ENABLE_HALF_REAL_DOUBLE
 endif
 
 if ENABLE_FORTRAN
-  test_PROGRAMS += etest1f etest4f test1f test4f test7f
+  test_PROGRAMS += etest1f etest4f test1f test4f test7f testfortranargs
 endif
 if ENABLE_F90
   test_PROGRAMS += test2f test6f 
@@ -185,6 +185,7 @@ if ENABLE_FORTRAN
   etest4f_SOURCES = etest4f.F
   test1f_SOURCES = test1f.F
   test4f_SOURCES = test4f.F
+  testfortranargs_SOURCES = testfortranargs.F
   test7f_SOURCES = test7f.F
 endif
 if ENABLE_F90
