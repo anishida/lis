@@ -2146,7 +2146,8 @@ lis_matvech_csr_serial_fallback(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
     LIS_SCALAR t;
     if(A->is_splited)
     {
-        for(i=0;i<np;i++) y[i]=conj(A->D->value[i])*x[i];
+        for(i=0;i<n;i++) y[i]=conj(A->D->value[i])*x[i];
+        for(i=n;i<np;i++) y[i]=0.0;
         for(i=0;i<n;i++)
         {
             t=x[i];
@@ -2269,14 +2270,18 @@ void lis_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 					{
 						t += w[j*np+i];
 					}
-					y[i] = conj(A->D->value[i]) * x[i] + t;
+					y[i] = i<n ? conj(A->D->value[i]) * x[i] + t : t;
 				}
 			}
 			lis_free(w);
 		#else
-			for(i=0; i<np; i++)
+			for(i=0; i<n; i++)
 			{
 				y[i] = conj(A->D->value[i]) * x[i];
+			}
+			for(i=n; i<np; i++)
+			{
+				y[i] = 0.0;
 			}
 			for(i=0; i<n; i++)
 			{
