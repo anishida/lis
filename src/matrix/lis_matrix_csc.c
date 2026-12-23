@@ -541,11 +541,11 @@ LIS_INT lis_matrix_split_csc(LIS_MATRIX A)
 		{
 			for(j=A->ptr[i];j<A->ptr[i+1];j++)
 			{
-				if( A->index[j]<i )
+				if( A->index[j]>i )
 				{
 					liw[i+1]++;
 				}
-				else if( A->index[j]>i )
+				else if( A->index[j]<i )
 				{
 					uiw[i+1]++;
 				}
@@ -612,13 +612,13 @@ LIS_INT lis_matrix_split_csc(LIS_MATRIX A)
 			ku = uptr[i];
 			for(j=A->ptr[i];j<A->ptr[i+1];j++)
 			{
-				if( A->index[j]<i )
+				if( A->index[j]>i )
 				{
 					lindex[kl]   = A->index[j];
 					lvalue[kl]   = A->value[j];
 					kl++;
 				}
-				else if( A->index[j]>i )
+				else if( A->index[j]<i )
 				{
 					uindex[ku]   = A->index[j];
 					uvalue[ku]   = A->value[j];
