@@ -357,7 +357,7 @@ LIS_INT lis_matrix_convert_csc2bsc(LIS_MATRIX Ain, LIS_MATRIX Aout)
 {
 	LIS_INT	i,j,k,n,bnr,bnc;
 	LIS_INT	ii,jj,kk,pad;
-	LIS_INT	bnnz,bj,nr,nc,jpos,nnz,ij,kv,bi;
+	LIS_INT	bnnz,bj,nr,nc,ncl,jpos,nnz,ij,kv,bi;
 	LIS_INT	err;
 	LIS_INT	np,nprocs,my_rank;
 	LIS_INT *iw,*iw2;
@@ -372,6 +372,7 @@ LIS_INT lis_matrix_convert_csc2bsc(LIS_MATRIX Ain, LIS_MATRIX Aout)
 	n       = Ain->n;
 	np      = Ain->np;
 	nr      = 1 + (n - 1)/bnr;
+	ncl     = 1 + (n - 1)/bnc;
 	pad     = (bnc - n%bnc)%bnc;
 	if( n==np )
 	{
@@ -381,6 +382,9 @@ LIS_INT lis_matrix_convert_csc2bsc(LIS_MATRIX Ain, LIS_MATRIX Aout)
 	{
 		nc      = 2 + (n - 1)/bnc + (np - n - 1)/bnc;
 	}
+
+	/* Block columns from ncl on hold the ghost columns n,...,np-1. They start
+	 * a new block, so column c>=n is stored at position c+pad. */
 
 	bptr    = NULL;
 	bindex  = NULL;
@@ -421,10 +425,10 @@ LIS_INT lis_matrix_convert_csc2bsc(LIS_MATRIX Ain, LIS_MATRIX Aout)
 		for(i=0;i<nc;i++)
 		{
 			k = 0;
-			kk   = bnc*i;
+			kk   = (i<ncl)?bnc*i:bnc*i-pad;
 			jj   = 0;
 			#ifdef USE_MPI
-				for(ii=0;ii+kk<np&&ii<bnc;ii++)
+				for(ii=0;ii+kk<((i<ncl)?n:np)&&ii<bnc;ii++)
 				{
 					for(j=Ain->ptr[kk+ii];j<Ain->ptr[kk+ii+1];j++)
 					{
@@ -439,7 +443,7 @@ LIS_INT lis_matrix_convert_csc2bsc(LIS_MATRIX Ain, LIS_MATRIX Aout)
 					}
 				}
 			#else
-				for(ii=0;ii+kk<np&&ii<bnc;ii++)
+				for(ii=0;ii+kk<((i<ncl)?n:np)&&ii<bnc;ii++)
 				{
 					for(j=Ain->ptr[kk+ii];j<Ain->ptr[kk+ii+1];j++)
 					{
@@ -504,10 +508,10 @@ LIS_INT lis_matrix_convert_csc2bsc(LIS_MATRIX Ain, LIS_MATRIX Aout)
 		#endif
 		for(bi=0;bi<nc;bi++)
 		{
-			i  = bi*bnc;
+			i  = (bi<ncl)?bi*bnc:bi*bnc-pad;
 			ii = 0;
 			kk = bptr[bi];
-			while( i+ii<np && ii<=bnc-1 )
+			while( i+ii<((bi<ncl)?n:np) && ii<=bnc-1 )
 			{
 				for( k=Ain->ptr[i+ii];k<Ain->ptr[i+ii+1];k++)
 				{
@@ -702,7 +706,6 @@ LIS_INT lis_matrix_convert_bsc2csr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 		{
 			for(j=0;j<bnc;j++)
 			{
-				if( bj*bnc+j==n ) break;
 				for(bi=Ain->bptr[bj];bi<Ain->bptr[bj+1];bi++)
 				{
 					for(i=0;i<bnr;i++)
@@ -712,6 +715,9 @@ LIS_INT lis_matrix_convert_bsc2csr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 							k        = iw[my_rank*n + Ain->bindex[bi]*bnr + i]++;
 							value[k] = Ain->value[bi*bs + j*bnr + i];
 							index[k] = bj*bnc + j;
+							#ifdef USE_MPI
+								if( index[k]>=n ) index[k] -= Ain->pad_comm;
+							#endif
 						}
 					}
 				}
@@ -1076,7 +1082,7 @@ LIS_INT lis_matrix_normf_bsc(LIS_MATRIX A, LIS_SCALAR *nrm)
 #define __FUNC__ "lis_matrix_split_bsc"
 LIS_INT lis_matrix_split_bsc(LIS_MATRIX A)
 {
-        LIS_INT i,j,np;
+        LIS_INT i,j;
 	LIS_INT bnr,bnc,nr,nc,bs;
 	LIS_INT nnzl,nnzu;
 	LIS_INT err;
@@ -1090,7 +1096,6 @@ LIS_INT lis_matrix_split_bsc(LIS_MATRIX A)
 
 	LIS_DEBUG_FUNC_IN;
 
-	np       = A->np;
 	bnr      = A->bnr;
 	bnc      = A->bnc;
 	nr       = A->nr;
@@ -1175,12 +1180,12 @@ LIS_INT lis_matrix_split_bsc(LIS_MATRIX A)
 	{
 		return err;
 	}
-	err = lis_matrix_malloc_bsc(np,bnr,bnc,nnzl,&lptr,&lindex,&lvalue);
+	err = lis_matrix_malloc_bsc(nc*bnc,bnr,bnc,nnzl,&lptr,&lindex,&lvalue);
 	if( err )
 	{
 		return err;
 	}
-	err = lis_matrix_malloc_bsc(np,bnr,bnc,nnzu,&uptr,&uindex,&uvalue);
+	err = lis_matrix_malloc_bsc(nc*bnc,bnr,bnc,nnzu,&uptr,&uindex,&uvalue);
 	if( err )
 	{
 		lis_free2(6,lptr,lindex,lvalue,uptr,uindex,uvalue);
@@ -1283,7 +1288,7 @@ LIS_INT lis_matrix_split_bsc(LIS_MATRIX A)
 #define __FUNC__ "lis_matrix_merge_bsc"
 LIS_INT lis_matrix_merge_bsc(LIS_MATRIX A)
 {
-	LIS_INT i,j,np,nr,nc;
+	LIS_INT i,j,nr,nc;
 	LIS_INT bnnz,bnr,bnc,bs;
 	LIS_INT err;
 	LIS_INT *bptr,*bindex;
@@ -1292,7 +1297,6 @@ LIS_INT lis_matrix_merge_bsc(LIS_MATRIX A)
 	LIS_DEBUG_FUNC_IN;
 
 
-	np      = A->np;
 	nc      = A->nc;
 	nr      = A->nr;
 	bnr     = A->bnr;
@@ -1303,7 +1307,7 @@ LIS_INT lis_matrix_merge_bsc(LIS_MATRIX A)
 	value   = NULL;
 	bnnz    = A->L->bnnz + A->U->bnnz + nr;
 
-	err = lis_matrix_malloc_bsc(np,bnr,bnc,bnnz,&bptr,&bindex,&value);
+	err = lis_matrix_malloc_bsc(nc*bnc,bnr,bnc,bnnz,&bptr,&bindex,&value);
 	if( err )
 	{
 		return err;
@@ -1319,9 +1323,12 @@ LIS_INT lis_matrix_merge_bsc(LIS_MATRIX A)
 			memcpy(&value[bs*bnnz],&A->L->value[bs*j],bs*sizeof(LIS_SCALAR));;
 			bnnz++;
 		}
-		bindex[bnnz] = i;
-		memcpy(&value[bs*bnnz],&A->D->value[bs*i],bs*sizeof(LIS_SCALAR));;
-		bnnz++;
+		if( i<nr )
+		{
+			bindex[bnnz] = i;
+			memcpy(&value[bs*bnnz],&A->D->value[bs*i],bs*sizeof(LIS_SCALAR));;
+			bnnz++;
+		}
 		for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 		{
 			bindex[bnnz]   = A->U->bindex[j];
