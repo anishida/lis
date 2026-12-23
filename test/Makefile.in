@@ -455,11 +455,6 @@ am__test4f_SOURCES_DIST = test4f.F
 test4f_OBJECTS = $(am_test4f_OBJECTS)
 test4f_LDADD = $(LDADD)
 test4f_DEPENDENCIES =
-am__testfortranargs_SOURCES_DIST = testfortranargs.F
-@ENABLE_FORTRAN_TRUE@am_testfortranargs_OBJECTS = testfortranargs.$(OBJEXT)
-testfortranargs_OBJECTS = $(am_testfortranargs_OBJECTS)
-testfortranargs_LDADD = $(LDADD)
-testfortranargs_DEPENDENCIES =
 am_test5_OBJECTS = test5.$(OBJEXT)
 test5_OBJECTS = $(am_test5_OBJECTS)
 test5_LDADD = $(LDADD)
@@ -724,6 +719,12 @@ testfgcrodrtransport_DEPENDENCIES =
 am_testfgmresprojected_OBJECTS = testfgmresprojected.$(OBJEXT)
 testfgmresprojected_OBJECTS = $(am_testfgmresprojected_OBJECTS)
 testfgmresprojected_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am__testfortranargs_SOURCES_DIST = testfortranargs.F
+@ENABLE_FORTRAN_TRUE@am_testfortranargs_OBJECTS =  \
+@ENABLE_FORTRAN_TRUE@	testfortranargs.$(OBJEXT)
+testfortranargs_OBJECTS = $(am_testfortranargs_OBJECTS)
+testfortranargs_LDADD = $(LDADD)
+testfortranargs_DEPENDENCIES =
 am_testfrozenilut_OBJECTS = testfrozenilut.$(OBJEXT)
 testfrozenilut_OBJECTS = $(am_testfrozenilut_OBJECTS)
 testfrozenilut_LDADD = $(LDADD)
@@ -1412,7 +1413,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(spmvtest5_SOURCES) $(test1_SOURCES) $(test1f_SOURCES) \
 	$(test2_SOURCES) $(test2b_SOURCES) $(test2f_SOURCES) \
 	$(test3_SOURCES) $(test3b_SOURCES) $(test3c_SOURCES) \
-	$(test4_SOURCES) $(test4f_SOURCES) $(testfortranargs_SOURCES) $(test5_SOURCES) \
+	$(test4_SOURCES) $(test4f_SOURCES) $(test5_SOURCES) \
 	$(test6_SOURCES) $(test6f_SOURCES) $(test7_SOURCES) \
 	$(test7f_SOURCES) $(test8f_SOURCES) \
 	$(test_krylov_adaptive_ex_SOURCES) \
@@ -1448,18 +1449,18 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testfgcrodr_SOURCES) $(testfgcrodrblocked_SOURCES) \
 	$(testfgcrodrintra_SOURCES) $(testfgcrodrmaxiter_SOURCES) \
 	$(testfgcrodrtransport_SOURCES) $(testfgmresprojected_SOURCES) \
-	$(testfrozenilut_SOURCES) $(testgcrodrconfig_SOURCES) \
-	$(testgcrodroptions_SOURCES) $(testgcrodrsequence_SOURCES) \
-	$(testgesolvepair_SOURCES) $(testgmreswork_SOURCES) \
-	$(testhalfconfig_SOURCES) $(testhalfconvert_SOURCES) \
-	$(testhalfdispatch_SOURCES) $(testhalfilukmemory_SOURCES) \
-	$(testhalfiluksimd_SOURCES) $(testhalfilut_SOURCES) \
-	$(testhalfprobe_SOURCES) $(testhalfstorage_SOURCES) \
-	$(testhybridnested_SOURCES) $(testilucbsrsmoke_SOURCES) \
-	$(testilupivot_SOURCES) $(testilutequil_SOURCES) \
-	$(testilutp_SOURCES) $(testilutras_SOURCES) \
-	$(testjacobiuser_SOURCES) $(testkrylovrobust_SOURCES) \
-	$(testmatrixautosession_SOURCES) \
+	$(testfortranargs_SOURCES) $(testfrozenilut_SOURCES) \
+	$(testgcrodrconfig_SOURCES) $(testgcrodroptions_SOURCES) \
+	$(testgcrodrsequence_SOURCES) $(testgesolvepair_SOURCES) \
+	$(testgmreswork_SOURCES) $(testhalfconfig_SOURCES) \
+	$(testhalfconvert_SOURCES) $(testhalfdispatch_SOURCES) \
+	$(testhalfilukmemory_SOURCES) $(testhalfiluksimd_SOURCES) \
+	$(testhalfilut_SOURCES) $(testhalfprobe_SOURCES) \
+	$(testhalfstorage_SOURCES) $(testhybridnested_SOURCES) \
+	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
+	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
+	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
+	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
 	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
 	$(testmatrixmaterialize_SOURCES) \
 	$(testmatrixmaterializeomp_SOURCES) \
@@ -1529,7 +1530,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(spmvtest5_SOURCES) $(test1_SOURCES) \
 	$(am__test1f_SOURCES_DIST) $(test2_SOURCES) $(test2b_SOURCES) \
 	$(am__test2f_SOURCES_DIST) $(test3_SOURCES) $(test3b_SOURCES) \
-	$(test3c_SOURCES) $(test4_SOURCES) $(am__test4f_SOURCES_DIST) $(am__testfortranargs_SOURCES_DIST) \
+	$(test3c_SOURCES) $(test4_SOURCES) $(am__test4f_SOURCES_DIST) \
 	$(test5_SOURCES) $(test6_SOURCES) $(am__test6f_SOURCES_DIST) \
 	$(test7_SOURCES) $(am__test7f_SOURCES_DIST) \
 	$(am__test8f_SOURCES_DIST) $(test_krylov_adaptive_ex_SOURCES) \
@@ -1567,7 +1568,8 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testfeastshifted_SOURCES) $(testfgcrodr_SOURCES) \
 	$(testfgcrodrblocked_SOURCES) $(testfgcrodrintra_SOURCES) \
 	$(testfgcrodrmaxiter_SOURCES) $(testfgcrodrtransport_SOURCES) \
-	$(testfgmresprojected_SOURCES) $(testfrozenilut_SOURCES) \
+	$(testfgmresprojected_SOURCES) \
+	$(am__testfortranargs_SOURCES_DIST) $(testfrozenilut_SOURCES) \
 	$(testgcrodrconfig_SOURCES) $(testgcrodroptions_SOURCES) \
 	$(testgcrodrsequence_SOURCES) $(testgesolvepair_SOURCES) \
 	$(testgmreswork_SOURCES) $(testhalfconfig_SOURCES) \
@@ -2698,9 +2700,6 @@ test4$(EXEEXT): $(test4_OBJECTS) $(test4_DEPENDENCIES) $(EXTRA_test4_DEPENDENCIE
 test4f$(EXEEXT): $(test4f_OBJECTS) $(test4f_DEPENDENCIES) $(EXTRA_test4f_DEPENDENCIES) 
 	@rm -f test4f$(EXEEXT)
 	$(AM_V_F77LD)$(F77LINK) $(test4f_OBJECTS) $(test4f_LDADD) $(LIBS)
-testfortranargs$(EXEEXT): $(testfortranargs_OBJECTS) $(testfortranargs_DEPENDENCIES) $(EXTRA_testfortranargs_DEPENDENCIES) 
-	@rm -f testfortranargs$(EXEEXT)
-	$(AM_V_F77LD)$(F77LINK) $(testfortranargs_OBJECTS) $(testfortranargs_LDADD) $(LIBS)
 
 test5$(EXEEXT): $(test5_OBJECTS) $(test5_DEPENDENCIES) $(EXTRA_test5_DEPENDENCIES) 
 	@rm -f test5$(EXEEXT)
@@ -2945,6 +2944,10 @@ testfgcrodrtransport$(EXEEXT): $(testfgcrodrtransport_OBJECTS) $(testfgcrodrtran
 testfgmresprojected$(EXEEXT): $(testfgmresprojected_OBJECTS) $(testfgmresprojected_DEPENDENCIES) $(EXTRA_testfgmresprojected_DEPENDENCIES) 
 	@rm -f testfgmresprojected$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testfgmresprojected_OBJECTS) $(testfgmresprojected_LDADD) $(LIBS)
+
+testfortranargs$(EXEEXT): $(testfortranargs_OBJECTS) $(testfortranargs_DEPENDENCIES) $(EXTRA_testfortranargs_DEPENDENCIES) 
+	@rm -f testfortranargs$(EXEEXT)
+	$(AM_V_F77LD)$(F77LINK) $(testfortranargs_OBJECTS) $(testfortranargs_LDADD) $(LIBS)
 
 testfrozenilut$(EXEEXT): $(testfrozenilut_OBJECTS) $(testfrozenilut_DEPENDENCIES) $(EXTRA_testfrozenilut_DEPENDENCIES) 
 	@rm -f testfrozenilut$(EXEEXT)
