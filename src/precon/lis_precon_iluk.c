@@ -3194,13 +3194,14 @@ LIS_INT lis_symbolic_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	for(i=0;i<nr;i++) iw[i]=-1;
 
-	#pragma omp parallel private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin)
+	/* each block of rows is factorized on its own, as for BSR */
+	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank  = omp_get_thread_num();
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
-		for(i=0;i<nr;i++)
+		for(i=is;i<ie;i++)
 		{
-			incl = 0;
+			incl = is;
 			incu = i;
 
 			for(j=A->bptr[i];j<A->bptr[i+1];j++)
@@ -3209,6 +3210,7 @@ LIS_INT lis_symbolic_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 				#ifdef USE_MPI
 					if( col>=nr ) continue;
 				#endif
+				if( col<is || col>=ie ) continue;
 				if( col < i )
 				{
 					jbuf[incl] = col;
@@ -3223,7 +3225,7 @@ LIS_INT lis_symbolic_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 				}
 			}
 
-			jpiv = -1;
+			jpiv = is-1;
 			while( ++jpiv < incl )
 			{
 				k = jbuf[jpiv];
@@ -3277,18 +3279,19 @@ LIS_INT lis_symbolic_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 					}
 				}
 			}
-			for(j=0;j<incl;j++) iw[jbuf[j]] = -1;
+			for(j=is;j<incl;j++) iw[jbuf[j]] = -1;
 			for(j=i;j<incu;j++) iw[jbuf[j]] = -1;
 
-			L->nnz[i] = incl;
-			if( incl > 0 )
+			k = incl-is;
+			L->nnz[i] = k;
+			if( k > 0 )
 			{
-				L->index[i] = (LIS_INT *)malloc(incl*sizeof(LIS_INT));
-				L->values[i] = (LIS_SCALAR **)malloc(incl*sizeof(LIS_SCALAR *));
-				memcpy(L->index[i],jbuf,incl*sizeof(LIS_INT));
+				L->index[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
+				L->values[i] = (LIS_SCALAR **)malloc(k*sizeof(LIS_SCALAR *));
+				memcpy(L->index[i],jbuf+is,k*sizeof(LIS_INT));
 				/*
-				printf("i=%d L_nnz=%d\n",i,incl);
-				for(j=0;j<incl;j++)
+				printf("i=%d L_nnz=%d\n",i,k);
+				for(j=is;j<incl;j++)
 				{
 					printf("(%d,%d) ",j,jbuf[j]);
 				}
@@ -3317,6 +3320,7 @@ LIS_INT lis_symbolic_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 		}
 	}
 
+	L->factor_blocks = U->factor_blocks = nprocs;
 	precon->L  = L;
 	precon->U  = U;
 	precon->WD  = D;
@@ -3561,6 +3565,8 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 	U = precon->U;
 	D = precon->WD;
 
+	if(L->factor_blocks>0) nprocs=L->factor_blocks;
+
 	bsz = A->row;
 
 
@@ -3572,14 +3578,14 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 	}
 
 
-	#pragma omp parallel private(i,j,k,is,ie,my_rank,col,jpos,jrow,buf)
+	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,dim,sz,mm,nn,kk,col,jpos,jrow,buf)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank  = omp_get_thread_num();
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
 
-		for(i=0;i<nr;i++) jw[i] = -1;
+		for(i=is;i<ie;i++) jw[i] = -1;
 
-		for(i=0;i<nr;i++)
+		for(i=is;i<ie;i++)
 		{
 			dim = _DIM(bsz,i);
 			for(j=0;j<L->nnz[i];j++)
@@ -3609,6 +3615,7 @@ LIS_INT lis_numerical_fact_vbr(LIS_SOLVER solver, LIS_PRECON precon)
 				#ifdef USE_MPI
 					if( col>=nr ) continue;
 				#endif
+				if( col<is || col>=ie ) continue;
 				sz   = _DIM(bsz,col);
 				jpos = jw[col];
 				if( col<i )
@@ -3833,15 +3840,15 @@ LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	x = X->value;
 	nr = solver->A->nr;
 	bsz = L->bsz;
-	nprocs = omp_get_max_threads();
+	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 
 	lis_vector_copy(B,X);
-	#pragma omp parallel private(i,j,jj,is,ie,my_rank,w)
+	#pragma omp parallel for schedule(static) private(i,j,jj,bnr,dim,sz,is,ie,my_rank,w)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank = omp_get_thread_num();
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
 
-		for(i=0; i<nr; i++)
+		for(i=is;i<ie;i++)
 		{
 			dim = _DIM(bsz,i);
 			bnr = bsz[i];
@@ -3852,7 +3859,7 @@ LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 				lis_array_matvec_ns(dim,sz,L->values[i][j],dim,&x[bsz[jj]],&x[bnr],LIS_SUB_VALUE);
 			}
 		}
-		for(i=nr-1; i>=0; i--)
+		for(i=ie-1;i>=is;i--)
 		{
 			dim = _DIM(bsz,i);
 			bnr = bsz[i];
