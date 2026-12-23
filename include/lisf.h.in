@@ -365,6 +365,9 @@
 #define lis_vector_get_values_indexed lis_vector_get_values_indexed_f
 #define LIS_VECTOR_GET_VALUES_INDEXED lis_vector_get_values_indexed_f
 
+#define lis_vector_get_values_strided lis_vector_get_values_strided_f
+#define LIS_VECTOR_GET_VALUES_STRIDED lis_vector_get_values_strided_f
+
 #define lis_vector_scatter lis_vector_scatter_f
 #define LIS_VECTOR_SCATTER lis_vector_scatter_f
 

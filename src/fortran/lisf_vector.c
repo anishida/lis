@@ -270,6 +270,19 @@ void lis_vector_get_values_indexed_f(LIS_VECTOR_F *v, LIS_INT *count, LIS_INT *i
 }
 
 #undef __FUNC__
+#define __FUNC__ "lis_vector_get_values_strided_f"
+void lis_vector_get_values_strided_f(LIS_VECTOR_F *v, LIS_INT *start, LIS_INT *stride, LIS_INT *count, LIS_SCALAR *values, LIS_INT *value_start, LIS_INT *value_stride, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_get_values_strided((LIS_VECTOR)LIS_V2P(v),*start,*stride,*count,values,*value_start,*value_stride);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
 #define __FUNC__ "lis_vector_scatter_f"
 void lis_vector_scatter_f(LIS_SCALAR *values, LIS_VECTOR_F *v, LIS_INT *ierr)
 {
