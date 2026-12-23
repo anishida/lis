@@ -273,10 +273,11 @@ LIS_INT lis_matrix_copy_bsc(LIS_MATRIX Ain, LIS_MATRIX Aout)
 
 	LIS_DEBUG_FUNC_IN;
 
-	np      = Ain->np;
 	bnnz    = Ain->bnnz;
 	bnr     = Ain->bnr;
 	bnc     = Ain->bnc;
+	/* number of columns with the padding of the blocks */
+	np      = Ain->nc*bnc;
     
 	if( Ain->is_splited )
 	{
@@ -341,6 +342,7 @@ LIS_INT lis_matrix_copy_bsc(LIS_MATRIX Ain, LIS_MATRIX Aout)
 		}
 	}
 
+	Aout->pad_comm = Ain->pad_comm;
 	err = lis_matrix_assemble(Aout);
 	if( err )
 	{
