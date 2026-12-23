@@ -4,6 +4,7 @@
  * Also conversion, copy, shift and norm.
  * Also diagonal scaling.
  * Also the triangular solves and the SSOR preconditioner.
+ * Also the ILU preconditioner.
  *
  * With OpenMP, everything runs with one and with three threads. The program
  * can be started on one or more MPI processes.
@@ -402,6 +403,8 @@ int main(int argc, char *argv[])
 	LIS_INT type, block, last, n;
 	int     k, t;
 	int     split;
+	int     fill;
+	char    options[64];
 
 	if (lis_initialize(&argc, &argv)) return 1;
 #ifdef USE_MPI
@@ -435,6 +438,15 @@ int main(int argc, char *argv[])
 					test_solver(type, block, n, "-p ssor");
 				}
 			}
+			for (block = 1; block <= 6; block++)
+				for (fill = 0; fill < 2; fill++)
+				{
+					sprintf(options, "-p ilu -ilu_fill %d", fill);
+					test_solver(LIS_MATRIX_BSR, block, n, options);
+					if (block > 1) continue;
+					test_solver(LIS_MATRIX_CSR, 1, n, options);
+					test_solver(LIS_MATRIX_VBR, 1, n, options);
+				}
 		}
 		test_vbr();
 	}
