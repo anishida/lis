@@ -244,6 +244,19 @@ void lis_vector_set_values_strided_f(LIS_INT *flag, LIS_INT *start, LIS_INT *str
 }
 
 #undef __FUNC__
+#define __FUNC__ "lis_vector_set_values_indexed_f"
+void lis_vector_set_values_indexed_f(LIS_INT *flag, LIS_INT *count, LIS_INT *index, LIS_SCALAR *value, LIS_VECTOR_F *v, LIS_SCALAR *scale, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_set_values_indexed(*flag,*count,index,value,(LIS_VECTOR)LIS_V2P(v),*scale);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
 #define __FUNC__ "lis_vector_get_value_f"
 void lis_vector_get_value_f(LIS_VECTOR_F *v, LIS_INT *i, LIS_SCALAR *value, LIS_INT *ierr)
 {

@@ -1,0 +1,55 @@
+.TH lis_vector_set_values_indexed 3 "23 Dec 2026" "Man Page" "Lis Library Functions"
+
+.SH NAME
+
+lis_vector_set_values_indexed \- set scaled values to a list of rows of the vector
+
+.SH SYNOPSIS
+
+#include "lis.h"
+
+\fBLIS_INT lis_vector_set_values_indexed\fR(\fBLIS_INT flag\fR, \fBLIS_INT count\fR, \fBLIS_INT index[]\fR, \fBLIS_SCALAR value[]\fR, \fBLIS_VECTOR v\fR, \fBLIS_SCALAR scale\fR);
+
+.SH DESCRIPTION
+
+Insert or add \fIscale\fR*\fIvalue\fR[\fIi\fR] to the \fIindex\fR[\fIi\fR]-th row of the vector \fIv\fR, where \fIi\fR=0,1,...,\fIcount\fR-1.
+
+.SH INPUT
+
+.IP "\fBflag\fR"
+LIS_INS_VALUE: insert, LIS_ADD_VALUE: add
+
+.IP "\fBcount\fR"
+The number of the rows to set
+
+.IP "\fBindex\fR"
+The array to store the row numbers
+
+.IP "\fBvalue\fR"
+The array to store the scalar values
+
+.IP "\fBscale\fR"
+The factor to multiply the values by
+
+.SH OUTPUT
+
+.IP "\fBv\fR"
+The target vector
+
+.SH EXIT STATUS
+
+The following exit values are returned:
+.IP "0"
+The process is normally terminated
+.IP "unspecified"
+An error occurred
+
+.SH NOTE
+
+For the multiprocessing environment, the row numbers of the global vector must be specified, and the rows must be owned by the calling process. If an error occurs, the values of \fIv\fR are not modified.
+
+.SH SEE ALSO
+
+.BR lis (3)
+.PP
+http://www.ssisc.org/lis/
