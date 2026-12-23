@@ -886,13 +886,11 @@ LIS_INT lis_matrix_convert_vbr2csr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 LIS_INT lis_matrix_get_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR d[])
 {
 	LIS_INT i,j,k,bi,bj,bjj,nr;
-	LIS_INT bnr,bnc;
-	LIS_INT n;
+	LIS_INT bnr;
 
 	LIS_DEBUG_FUNC_IN;
 
 
-	n   = A->n;
 	nr  = A->nr;
 
 	if( A->is_splited )
@@ -913,27 +911,23 @@ LIS_INT lis_matrix_get_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR d[])
 	else
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(bi,bj,bjj,bnr,bnc,i,j,k)
+		#pragma omp parallel for private(bi,bj,bjj,bnr,i,j,k)
 		#endif
 		for(bi=0;bi<nr;bi++)
 		{
-			k = 0;
 			i = A->row[bi];
 			bnr = A->row[bi+1] - A->row[bi];
 			for(bj=A->bptr[bi];bj<A->bptr[bi+1];bj++)
 			{
 				bjj = A->bindex[bj];
-				bnc = A->col[bjj+1] - A->col[bjj];
-				if( i>=bjj*bnc && i<(bjj+1)*bnc )
+				k   = A->col[bjj];
+				for(j=k;j<A->col[bjj+1];j++)
 				{
-					for(j=i%bnc;j<bnc&&k<bnr&&i<n;j++)
+					if( j>=i && j<i+bnr )
 					{
-						d[i] = A->value[A->ptr[bj] + j*bnr + k];
-						i++;
-						k++;
+						d[j] = A->value[A->ptr[bj] + (j-k)*bnr + j-i];
 					}
 				}
-				if( k==bnr ) break;
 			}
 		}
 	}
@@ -947,13 +941,11 @@ LIS_INT lis_matrix_get_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR d[])
 LIS_INT lis_matrix_shift_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR sigma)
 {
 	LIS_INT i,j,k,bi,bj,bjj,nr;
-	LIS_INT bnr,bnc;
-	LIS_INT n;
+	LIS_INT bnr;
 
 	LIS_DEBUG_FUNC_IN;
 
 
-	n   = A->n;
 	nr  = A->nr;
 
 	if( A->is_splited )
@@ -974,27 +966,23 @@ LIS_INT lis_matrix_shift_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR sigma)
 	else
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(bi,bj,bjj,bnr,bnc,i,j,k)
+		#pragma omp parallel for private(bi,bj,bjj,bnr,i,j,k)
 		#endif
 		for(bi=0;bi<nr;bi++)
 		{
-			k = 0;
 			i = A->row[bi];
 			bnr = A->row[bi+1] - A->row[bi];
 			for(bj=A->bptr[bi];bj<A->bptr[bi+1];bj++)
 			{
 				bjj = A->bindex[bj];
-				bnc = A->col[bjj+1] - A->col[bjj];
-				if( i>=bjj*bnc && i<(bjj+1)*bnc )
+				k   = A->col[bjj];
+				for(j=k;j<A->col[bjj+1];j++)
 				{
-					for(j=i%bnc;j<bnc&&k<bnr&&i<n;j++)
+					if( j>=i && j<i+bnr )
 					{
-						A->value[A->ptr[bj] + j*bnr + k] -= sigma;
-						i++;
-						k++;
+						A->value[A->ptr[bj] + (j-k)*bnr + j-i] -= sigma;
 					}
 				}
-				if( k==bnr ) break;
 			}
 		}
 	}
@@ -1025,7 +1013,7 @@ LIS_INT lis_matrix_scale_vbr(LIS_MATRIX A, LIS_SCALAR d[])
 			k = A->L->ptr[A->L->bptr[bi]];
 			for(bj=A->L->bptr[bi];bj<A->L->bptr[bi+1];bj++)
 			{
-				for(j=A->L->col[A->bindex[bj]];j<A->L->col[A->bindex[bj]+1];j++)
+				for(j=A->L->col[A->L->bindex[bj]];j<A->L->col[A->L->bindex[bj]+1];j++)
 				{
 					for(i=A->L->row[bi];i<A->L->row[bi+1];i++)
 					{
