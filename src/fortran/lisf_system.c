@@ -56,7 +56,7 @@
 #ifdef USE_FORTRAN
 
 char **f_argv_tmp;
-LIS_INT	f_argc_tmp;
+int	f_argc_tmp;
 LIS_Comm_f lis_comm_world_f = 0;
 
 #undef __FUNC__
