@@ -430,6 +430,68 @@ done:
     return failed;
 }
 
+/*
+ * Copies between vectors must check the rows of both vectors, and leave
+ * the target unchanged on error.
+ */
+static int test_vector_set_values_from_vector(void)
+{
+    LIS_VECTOR v=NULL;
+    LIS_VECTOR src=NULL;
+    const double ins[7]={0,2,0,6,0,10,0};
+    const double add[7]={0,2,0,10,0,18,0};
+    const double unset[7]={4,0,0,6,0,0,8};
+    LIS_INT err,i;
+    int failed=1;
+
+    err=lis_vector_create(LIS_COMM_WORLD,&v);
+    if(err) goto done;
+    err=lis_vector_set_size(v,0,7);
+    if(err || v->n!=7) goto done;
+    err=lis_vector_create(LIS_COMM_WORLD,&src);
+    if(err) goto done;
+    err=lis_vector_set_size(src,0,5);
+    if(err) goto done;
+    for(i=0;i<5;i++) src->value[i]=(LIS_SCALAR)(1.0*(i+1));
+
+    err=lis_vector_set_values_from_vector(LIS_INS_VALUE,1,2,3,src,v,(LIS_SCALAR)2.0,0,2);
+    if(err) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)ins[i]) goto done;
+    err=lis_vector_set_values_from_vector(LIS_ADD_VALUE,5,-2,2,src,v,(LIS_SCALAR)2.0,3,-2);
+    if(err) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)add[i]) goto done;
+
+    /* Rows out of range in v, then in src. */
+    err=lis_vector_set_values_from_vector(LIS_INS_VALUE,2,3,3,src,v,(LIS_SCALAR)2.0,0,1);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    err=lis_vector_set_values_from_vector(LIS_INS_VALUE,0,1,3,src,v,(LIS_SCALAR)2.0,1,2);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    err=lis_vector_set_values_from_vector(LIS_SUB_VALUE,1,2,3,src,v,(LIS_SCALAR)2.0,0,2);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)add[i]) goto done;
+
+    /* One-based target, zero-based source, after unset of the target. */
+    v->origin=1;
+    err=lis_vector_unset(v);
+    if(err) goto done;
+    err=lis_vector_set_values_from_vector(LIS_ADD_VALUE,1,3,3,src,v,(LIS_SCALAR)2.0,1,1);
+    if(err) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)unset[i]) goto done;
+
+    /* A source without storage must be rejected, not read. */
+    err=lis_vector_unset(src);
+    if(err) goto done;
+    err=lis_vector_set_values_from_vector(LIS_INS_VALUE,1,1,1,src,v,(LIS_SCALAR)2.0,0,1);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    for(i=0;i<7;i++) if(v->value[i]!=(LIS_SCALAR)unset[i]) goto done;
+
+    failed=0;
+done:
+    if(v) lis_vector_destroy(v);
+    if(src) lis_vector_destroy(src);
+    return failed;
+}
+
 int main(int argc,char **argv)
 {
     LIS_VECTOR v=NULL;
@@ -478,6 +540,11 @@ int main(int argc,char **argv)
     }
     if(test_vector_set_value_strided()) {
         fprintf(stderr,"VECTOR_SET_VALUE_STRIDED=FAIL\n");
+        lis_finalize();
+        return 1;
+    }
+    if(test_vector_set_values_from_vector()) {
+        fprintf(stderr,"VECTOR_SET_VALUES_FROM_VECTOR=FAIL\n");
         lis_finalize();
         return 1;
     }
