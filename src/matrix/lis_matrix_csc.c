@@ -563,11 +563,11 @@ LIS_INT lis_matrix_split_csc(LIS_MATRIX A)
 		{
 			for(j=A->ptr[i];j<A->ptr[i+1];j++)
 			{
-				if( A->index[j]<i )
+				if( A->index[j]>i )
 				{
 					nnzl++;
 				}
-				else if( A->index[j]>i )
+				else if( A->index[j]<i )
 				{
 					nnzu++;
 				}
@@ -713,9 +713,12 @@ LIS_INT lis_matrix_merge_csc(LIS_MATRIX A)
 			value[nnz]   = A->L->value[j];
 			nnz++;
 		}
-		index[nnz]   = i;
-		value[nnz]   = A->D->value[i];
-		nnz++;
+		if( i<n )
+		{
+			index[nnz]   = i;
+			value[nnz]   = A->D->value[i];
+			nnz++;
+		}
 		for(j=A->U->ptr[i];j<A->U->ptr[i+1];j++)
 		{
 			index[nnz]   = A->U->index[j];
