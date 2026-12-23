@@ -646,14 +646,14 @@ void lis_matrix_copy_f(LIS_MATRIX_F *Ain, LIS_MATRIX_F *Aout, LIS_INT *ierr)
 
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_axpy_f"
-void lis_matrix_axpy_f(LIS_SCALAR_F *alpha, LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_INT *ierr)
+void lis_matrix_axpy_f(LIS_SCALAR *alpha, LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_INT *ierr)
 {
 	LIS_MATRIX AA,BB;
 	LIS_SCALAR ss;
 
 	LIS_DEBUG_FUNC_IN;
 
-	ss      = (LIS_SCALAR)LIS_V2P(alpha);
+	ss      = *alpha;
 	AA      = (LIS_MATRIX)LIS_V2P(A);
 	BB      = (LIS_MATRIX)LIS_V2P(B);
 	*ierr   = lis_matrix_axpy(ss,AA,BB);
@@ -665,14 +665,14 @@ void lis_matrix_axpy_f(LIS_SCALAR_F *alpha, LIS_MATRIX_F *A, LIS_MATRIX_F *B, LI
 
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_xpay_f"
-void lis_matrix_xpay_f(LIS_SCALAR_F *alpha, LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_INT *ierr)
+void lis_matrix_xpay_f(LIS_SCALAR *alpha, LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_INT *ierr)
 {
 	LIS_MATRIX AA,BB;
 	LIS_SCALAR ss;
 
 	LIS_DEBUG_FUNC_IN;
 
-	ss      = (LIS_SCALAR)LIS_V2P(alpha);
+	ss      = *alpha;
 	AA      = (LIS_MATRIX)LIS_V2P(A);
 	BB      = (LIS_MATRIX)LIS_V2P(B);
 	*ierr   = lis_matrix_xpay(ss,AA,BB);
@@ -684,14 +684,14 @@ void lis_matrix_xpay_f(LIS_SCALAR_F *alpha, LIS_MATRIX_F *A, LIS_MATRIX_F *B, LI
 
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_axpyz_f"
-void lis_matrix_axpyz_f(LIS_SCALAR_F *alpha, LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_MATRIX_F *C, LIS_INT *ierr)
+void lis_matrix_axpyz_f(LIS_SCALAR *alpha, LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_MATRIX_F *C, LIS_INT *ierr)
 {
 	LIS_MATRIX AA,BB,CC;
 	LIS_SCALAR ss;
 
 	LIS_DEBUG_FUNC_IN;
 
-	ss      = (LIS_SCALAR)LIS_V2P(alpha);
+	ss      = *alpha;
 	AA      = (LIS_MATRIX)LIS_V2P(A);
 	BB      = (LIS_MATRIX)LIS_V2P(B);
 	CC      = (LIS_MATRIX)LIS_V2P(C);	
@@ -759,7 +759,7 @@ void lis_matrix_get_diagonal_f(LIS_MATRIX_F *A, LIS_VECTOR_F *d, LIS_INT *ierr)
 
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_shift_diagonal_f"
-void lis_matrix_shift_diagonal_f(LIS_MATRIX_F *A, LIS_SCALAR_F *sigma, LIS_INT *ierr)
+void lis_matrix_shift_diagonal_f(LIS_MATRIX_F *A, LIS_SCALAR *sigma, LIS_INT *ierr)
 {
 	LIS_MATRIX AA;
 	LIS_SCALAR ss;
@@ -767,7 +767,7 @@ void lis_matrix_shift_diagonal_f(LIS_MATRIX_F *A, LIS_SCALAR_F *sigma, LIS_INT *
 	LIS_DEBUG_FUNC_IN;
 
 	AA    = (LIS_MATRIX)LIS_V2P(A);
-	ss    = (LIS_SCALAR)LIS_V2P(sigma);
+	ss    = *sigma;
 	*ierr = lis_matrix_shift_diagonal(AA,ss);
 	if( *ierr )	return;	
 
@@ -777,7 +777,7 @@ void lis_matrix_shift_diagonal_f(LIS_MATRIX_F *A, LIS_SCALAR_F *sigma, LIS_INT *
 
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_shift_matrix_f"
-void lis_matrix_shift_matrix_f(LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_SCALAR_F *sigma, LIS_INT *ierr)
+void lis_matrix_shift_matrix_f(LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_SCALAR *sigma, LIS_INT *ierr)
 {
 	LIS_MATRIX AA;
 	LIS_MATRIX BB;	
@@ -787,7 +787,7 @@ void lis_matrix_shift_matrix_f(LIS_MATRIX_F *A, LIS_MATRIX_F *B, LIS_SCALAR_F *s
 
 	AA    = (LIS_MATRIX)LIS_V2P(A);
 	BB    = (LIS_MATRIX)LIS_V2P(B);	
-	ss    = (LIS_SCALAR)LIS_V2P(sigma);
+	ss    = *sigma;
 	*ierr = lis_matrix_shift_matrix(AA,BB,ss);
 	if( *ierr )	return;	
 
