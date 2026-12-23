@@ -1831,8 +1831,8 @@ LIS_INT lis_matrix_solveh_bsr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 				{
 					jj  = A->U->bindex[j];
 					if( jj>=nr ) continue;
-					x[jj*2+0] -= conj(A->U->value[j*4+0]) * t0 + A->U->value[j*4+1] * t1;
-					x[jj*2+1] -= conj(A->U->value[j*4+2]) * t0 + A->U->value[j*4+3] * t1;
+					x[jj*2+0] -= conj(A->U->value[j*4+0]) * t0 + conj(A->U->value[j*4+1]) * t1;
+					x[jj*2+1] -= conj(A->U->value[j*4+2]) * t0 + conj(A->U->value[j*4+3]) * t1;
 				}
 			}
 			break;
@@ -1849,9 +1849,9 @@ LIS_INT lis_matrix_solveh_bsr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 				{
 					jj  = A->U->bindex[j];
 					if( jj>=nr ) continue;
-					x[jj*3+0] -= conj(A->U->value[j*9+0]) * t0 + A->U->value[j*9+1] * t1 + A->U->value[j*9+2] * t2;
-					x[jj*3+1] -= conj(A->U->value[j*9+3]) * t0 + A->U->value[j*9+4] * t1 + A->U->value[j*9+5] * t2;
-					x[jj*3+2] -= conj(A->U->value[j*9+6]) * t0 + A->U->value[j*9+7] * t1 + A->U->value[j*9+8] * t2;
+					x[jj*3+0] -= conj(A->U->value[j*9+0]) * t0 + conj(A->U->value[j*9+1]) * t1 + conj(A->U->value[j*9+2]) * t2;
+					x[jj*3+1] -= conj(A->U->value[j*9+3]) * t0 + conj(A->U->value[j*9+4]) * t1 + conj(A->U->value[j*9+5]) * t2;
+					x[jj*3+2] -= conj(A->U->value[j*9+6]) * t0 + conj(A->U->value[j*9+7]) * t1 + conj(A->U->value[j*9+8]) * t2;
 				}
 			}
 			break;
@@ -1894,7 +1894,7 @@ LIS_INT lis_matrix_solveh_bsr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		case 1:
 			for(i=nr-1;i>=0;i--)
 			{
-				x[i] = x[i] * A->WD->value[i];
+				x[i] = x[i] * conj(A->WD->value[i]);
 				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
 				{
 					jj     = A->L->bindex[j];
@@ -1912,8 +1912,8 @@ LIS_INT lis_matrix_solveh_bsr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
 				{
 					jj  = A->L->bindex[j];
-					x[jj*2+0] -= conj(A->L->value[j*4+0]) * t0 + A->L->value[j*4+1] * t1;
-					x[jj*2+1] -= conj(A->L->value[j*4+2]) * t0 + A->L->value[j*4+3] * t1;
+					x[jj*2+0] -= conj(A->L->value[j*4+0]) * t0 + conj(A->L->value[j*4+1]) * t1;
+					x[jj*2+1] -= conj(A->L->value[j*4+2]) * t0 + conj(A->L->value[j*4+3]) * t1;
 				}
 			}
 			break;
