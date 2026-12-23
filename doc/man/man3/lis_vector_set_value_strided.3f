@@ -1,0 +1,48 @@
+.TH lis_vector_set_value_strided 3f "23 Dec 2026" "Man Page" "Lis Library Functions"
+
+.SH NAME
+
+lis_vector_set_value_strided \- set a scalar to equally spaced rows of the vector
+
+.SH SYNOPSIS
+
+\fBsubroutine lis_vector_set_value_strided\fR(\fBLIS_INTEGER flag\fR, \fBLIS_INTEGER start\fR, \fBLIS_INTEGER stride\fR, \fBLIS_INTEGER count\fR, \fBLIS_SCALAR alpha\fR, \fBLIS_VECTOR v\fR, \fBLIS_INTEGER ierr\fR);
+
+.SH DESCRIPTION
+
+Insert or add scalar \fIalpha\fR to the \fIstart\fR+\fIi\fR*\fIstride\fR-th row of the vector \fIv\fR, where \fIi\fR=0,1,...,\fIcount\fR-1.
+
+.SH INPUT
+
+.IP "\fBflag\fR"
+LIS_INS_VALUE: insert, LIS_ADD_VALUE: add
+
+.IP "\fBstart\fR"
+The first row to set
+
+.IP "\fBstride\fR"
+The distance between two rows
+
+.IP "\fBcount\fR"
+The number of the rows to set
+
+.IP "\fBalpha\fR"
+The scalar value
+
+.SH OUTPUT
+
+.IP "\fBv\fR"
+The target vector
+
+.IP "\fBierr\fR"
+The return code
+
+.SH NOTE
+
+For the multiprocessing environment, the row numbers of the global vector must be specified, and the rows must be owned by the calling process. If an error occurs, the values of \fIv\fR are not modified.
+
+.SH SEE ALSO
+
+.BR lis (3)
+.PP
+http://www.ssisc.org/lis/

@@ -58,6 +58,7 @@
  * lis_vector_set_values2
  * lis_vector_set_values_strided
  * lis_vector_set_values_indexed
+ * lis_vector_set_value_strided
  * lis_vector_get_value
  * lis_vector_get_values
  * lis_vector_get_values_indexed
@@ -1006,6 +1007,40 @@ LIS_INT lis_vector_set_values_indexed(LIS_INT flag, LIS_INT count, LIS_INT index
 		for(i=0;i<count;i++)
 		{
 			v->value[index[i]-offset-is] += scale * value[i];
+		}
+	}
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_set_value_strided"
+LIS_INT lis_vector_set_value_strided(LIS_INT flag, LIS_INT start, LIS_INT stride, LIS_INT count, LIS_SCALAR alpha, LIS_VECTOR v)
+{
+	LIS_INT err,i,first;
+
+	LIS_DEBUG_FUNC_IN;
+
+	err = lis_vector_check(v,LIS_VECTOR_CHECK_NULL);
+	if( err ) return err;
+	err = lis_vector_check_stride(v,start,stride,count,&first);
+	if( err ) return err;
+	err = lis_vector_prepare_set(flag,v);
+	if( err ) return err;
+
+	if( flag==LIS_INS_VALUE )
+	{
+		for(i=0;i<count;i++)
+		{
+			v->value[first + i*stride] = alpha;
+		}
+	}
+	else
+	{
+		for(i=0;i<count;i++)
+		{
+			v->value[first + i*stride] += alpha;
 		}
 	}
 
