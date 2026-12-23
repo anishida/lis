@@ -780,21 +780,20 @@ LIS_INT lis_matrix_sort_csc(LIS_MATRIX A)
 #define __FUNC__ "lis_matrix_solve_csc"
 LIS_INT lis_matrix_solve_csc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
-	LIS_INT i,j,n,np;
+	LIS_INT i,j,n;
 	LIS_SCALAR t;
 	LIS_SCALAR *x;
 
 	LIS_DEBUG_FUNC_IN;
 
 	n  = A->n;
-	np = A->np;
 	x  = X->value;
 
 	lis_vector_copy(B,X);
 	switch(flag)
 	{
 	case LIS_MATRIX_LOWER:
-		for(i=0;i<np;i++)
+		for(i=0;i<n;i++)
 		{
 			x[i]   = x[i] * A->WD->value[i];
 			for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
@@ -814,7 +813,7 @@ LIS_INT lis_matrix_solve_csc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 		}
 		break;
 	case LIS_MATRIX_SSOR:
-		for(i=0;i<np;i++)
+		for(i=0;i<n;i++)
 		{
 			t   = x[i] * A->WD->value[i];
 			for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
@@ -822,7 +821,7 @@ LIS_INT lis_matrix_solve_csc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 				x[A->L->index[j]] -= A->L->value[j] * t;
 			}
 		}
-		for(i=np-1;i>=0;i--)
+		for(i=n-1;i>=0;i--)
 		{
 			t    = x[i] * A->WD->value[i];
 			x[i] = t;
@@ -842,20 +841,20 @@ LIS_INT lis_matrix_solve_csc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 #define __FUNC__ "lis_matrix_solveh_csc"
 LIS_INT lis_matrix_solveh_csc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
-	LIS_INT i,j,np;
+	LIS_INT i,j,n;
 	LIS_SCALAR t;
 	LIS_SCALAR *b,*x;
 
 	LIS_DEBUG_FUNC_IN;
 
-	np = A->np;
+	n  = A->n;
 	b  = B->value;
 	x  = X->value;
 
 	switch(flag)
 	{
 	case LIS_MATRIX_LOWER:
-		for(i=0;i<np;i++)
+		for(i=0;i<n;i++)
 		{
 			t = b[i];
 			for(j=A->U->ptr[i];j<A->U->ptr[i+1];j++)
@@ -866,7 +865,7 @@ LIS_INT lis_matrix_solveh_csc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		}
 		break;
 	case LIS_MATRIX_UPPER:
-		for(i=np-1;i>=0;i--)
+		for(i=n-1;i>=0;i--)
 		{
 			t = b[i];
 			for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
@@ -877,7 +876,7 @@ LIS_INT lis_matrix_solveh_csc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		}
 		break;
 	case LIS_MATRIX_SSOR:
-		for(i=0;i<np;i++)
+		for(i=0;i<n;i++)
 		{
 			t = b[i];
 			for(j=A->U->ptr[i];j<A->U->ptr[i+1];j++)
@@ -886,7 +885,7 @@ LIS_INT lis_matrix_solveh_csc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 			}
 			x[i]   = t * conj(A->WD->value[i]);
 		}
-		for(i=np-1;i>=0;i--)
+		for(i=n-1;i>=0;i--)
 		{
 			t = 0.0;
 			for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
