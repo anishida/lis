@@ -58,6 +58,7 @@
  * lis_vector_set_values2
  * lis_vector_get_value
  * lis_vector_get_values
+ * lis_vector_get_values_indexed
  * lis_vector_get_range
  * lis_vector_get_size
  * lis_vector_scatter
@@ -931,6 +932,48 @@ LIS_INT lis_vector_get_values(LIS_VECTOR v, LIS_INT start, LIS_INT count, LIS_SC
 	for(i=0;i<count;i++)
 	{
 		value[i] = v->value[start-is + i];
+	}
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_get_values_indexed"
+LIS_INT lis_vector_get_values_indexed(LIS_VECTOR v, LIS_INT count, LIS_INT index[], LIS_SCALAR value[])
+{
+	LIS_INT err,i,is,ie,offset;
+
+	LIS_DEBUG_FUNC_IN;
+
+	err = lis_vector_check(v,LIS_VECTOR_CHECK_NULL);
+	if( err ) return err;
+
+	is     = v->is;
+	ie     = v->ie;
+	offset = v->origin ? 1 : 0;
+	if( count<0 )
+	{
+		LIS_SETERR1(LIS_ERR_ILL_ARG, "count(=%D) is less than 0\n",count);
+		return LIS_ERR_ILL_ARG;
+	}
+	if( count>0 && v->value==NULL )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG, "vector v has no values\n");
+		return LIS_ERR_ILL_ARG;
+	}
+	/* Check every index first: value[] is unchanged on error. */
+	for(i=0;i<count;i++)
+	{
+		if( index[i]<is+offset || index[i]>=ie+offset )
+		{
+			LIS_SETERR4(LIS_ERR_ILL_ARG, "index[%D](=%D) is less than %D or not less than %D\n",i+offset,index[i],is+offset,ie+offset);
+			return LIS_ERR_ILL_ARG;
+		}
+	}
+	for(i=0;i<count;i++)
+	{
+		value[i] = v->value[index[i]-offset-is];
 	}
 
 	LIS_DEBUG_FUNC_OUT;

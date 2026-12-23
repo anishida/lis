@@ -257,6 +257,19 @@ void lis_vector_get_values_f(LIS_VECTOR_F *v, LIS_INT *start, LIS_INT *count, LI
 }
 
 #undef __FUNC__
+#define __FUNC__ "lis_vector_get_values_indexed_f"
+void lis_vector_get_values_indexed_f(LIS_VECTOR_F *v, LIS_INT *count, LIS_INT *index, LIS_SCALAR *values, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_get_values_indexed((LIS_VECTOR)LIS_V2P(v),*count,index,values);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
 #define __FUNC__ "lis_vector_scatter_f"
 void lis_vector_scatter_f(LIS_SCALAR *values, LIS_VECTOR_F *v, LIS_INT *ierr)
 {

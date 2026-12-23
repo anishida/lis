@@ -167,6 +167,57 @@ done:
     return failed;
 }
 
+/*
+ * Indexed reads must honor the origin and must not modify the output
+ * when any index is out of range.
+ */
+static int test_vector_get_values_indexed(void)
+{
+    LIS_VECTOR v=NULL;
+    LIS_SCALAR out[3];
+    LIS_INT index0[3]={4,0,2},index1[3]={5,1,3};
+    LIS_INT high[2]={1,5},low[2]={1,0};
+    LIS_INT err,i;
+    int failed=1;
+
+    err=lis_vector_create(LIS_COMM_WORLD,&v);
+    if(err) goto done;
+    err=lis_vector_set_size(v,0,5);
+    if(err || v->n!=5) goto done;
+    for(i=0;i<5;i++) v->value[i]=(LIS_SCALAR)(10.0*(i+1));
+
+    err=lis_vector_get_values_indexed(v,3,index0,out);
+    if(err || out[0]!=(LIS_SCALAR)50.0 || out[1]!=(LIS_SCALAR)10.0 ||
+       out[2]!=(LIS_SCALAR)30.0) goto done;
+
+    /* A late invalid index must leave the output unchanged. */
+    out[0]=(LIS_SCALAR)7.0;
+    err=lis_vector_get_values_indexed(v,2,high,out);
+    if(err!=LIS_ERR_ILL_ARG || out[0]!=(LIS_SCALAR)7.0) goto done;
+    err=lis_vector_get_values_indexed(v,-1,index0,out);
+    if(err!=LIS_ERR_ILL_ARG) goto done;
+    err=lis_vector_get_values_indexed(v,0,NULL,NULL);
+    if(err) goto done;
+
+    v->origin=1;
+    err=lis_vector_get_values_indexed(v,3,index1,out);
+    if(err || out[0]!=(LIS_SCALAR)50.0 || out[1]!=(LIS_SCALAR)10.0 ||
+       out[2]!=(LIS_SCALAR)30.0) goto done;
+    err=lis_vector_get_values_indexed(v,2,low,out);
+    if(err!=LIS_ERR_ILL_ARG || out[0]!=(LIS_SCALAR)50.0) goto done;
+
+    /* A vector without storage must be rejected, not read. */
+    err=lis_vector_unset(v);
+    if(err) goto done;
+    err=lis_vector_get_values_indexed(v,3,index1,out);
+    if(err!=LIS_ERR_ILL_ARG || out[0]!=(LIS_SCALAR)50.0) goto done;
+
+    failed=0;
+done:
+    if(v) lis_vector_destroy(v);
+    return failed;
+}
+
 int main(int argc,char **argv)
 {
     LIS_VECTOR v=NULL;
@@ -190,6 +241,11 @@ int main(int argc,char **argv)
     }
     if(test_vector_set_values_indices()) {
         fprintf(stderr,"VECTOR_SET_VALUES_INDICES=FAIL\n");
+        lis_finalize();
+        return 1;
+    }
+    if(test_vector_get_values_indexed()) {
+        fprintf(stderr,"VECTOR_GET_VALUES_INDEXED=FAIL\n");
         lis_finalize();
         return 1;
     }
