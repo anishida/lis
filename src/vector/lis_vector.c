@@ -39,6 +39,7 @@
 #endif
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 #ifdef _OPENMP
 	#include <omp.h>
 #endif
@@ -1327,7 +1328,8 @@ LIS_INT lis_vector_print(LIS_VECTOR x)
 LIS_INT lis_vector_scatter(LIS_SCALAR value[], LIS_VECTOR v)
 {
 #ifdef USE_MPI
-	LIS_INT err,i,is,n,nprocs,my_rank,*sendcounts;
+	LIS_INT err,i,is,n,nprocs,my_rank;
+	int *sendcounts,*displs;
 
 	err = lis_vector_check(v,LIS_VECTOR_CHECK_NULL);
 	if( err ) return err;
@@ -1337,21 +1339,35 @@ LIS_INT lis_vector_scatter(LIS_SCALAR value[], LIS_VECTOR v)
 	n       = v->n;
 	is      = v->is;
 
-	sendcounts = (LIS_INT *)lis_malloc( (nprocs+1)*sizeof(LIS_INT),"lis_vector_scatter::sendcounts" );
+	if( v->gn>INT_MAX )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,"global size of vector exceeds the limit of MPI counts\n");
+		return LIS_ERR_ILL_ARG;
+	}
+
+	sendcounts = (int *)lis_malloc( 2*nprocs*sizeof(int),"lis_vector_scatter::sendcounts" );
+	if( sendcounts==NULL )
+	{
+		LIS_SETERR_MEM(2*nprocs*sizeof(int));
+		return LIS_OUT_OF_MEMORY;
+	}
+	displs = sendcounts + nprocs;
 
 	for(i=0; i<nprocs; i++)
 	{
-	  sendcounts[i] = v->ranges[i+1] - v->ranges[i];
+	  sendcounts[i] = (int)(v->ranges[i+1] - v->ranges[i]);
+	  displs[i] = (int)v->ranges[i];
 	}
 
 	if(my_rank == 0) 
 	{
-	  MPI_Scatterv(&value[0],sendcounts,v->ranges,LIS_MPI_SCALAR,MPI_IN_PLACE,n,LIS_MPI_SCALAR,0,v->comm);
+	  MPI_Scatterv(&value[0],sendcounts,displs,LIS_MPI_SCALAR,MPI_IN_PLACE,n,LIS_MPI_SCALAR,0,v->comm);
 	}
 	else
 	{
-	  MPI_Scatterv(&value[0],sendcounts,v->ranges,LIS_MPI_SCALAR,&value[is],n,LIS_MPI_SCALAR,0,v->comm);
+	  MPI_Scatterv(&value[0],sendcounts,displs,LIS_MPI_SCALAR,&value[is],n,LIS_MPI_SCALAR,0,v->comm);
 	}
+	lis_free(sendcounts);
 
 	#ifdef USE_VEC_COMP
 	#pragma cdir nodep
@@ -1395,7 +1411,8 @@ LIS_INT lis_vector_scatter(LIS_SCALAR value[], LIS_VECTOR v)
 LIS_INT lis_vector_gather(LIS_VECTOR v, LIS_SCALAR value[])
 {
 #ifdef USE_MPI
-	LIS_INT err,i,is,n,nprocs,*recvcounts;
+	LIS_INT err,i,is,n,nprocs;
+	int *recvcounts,*displs;
 
 	err = lis_vector_check(v,LIS_VECTOR_CHECK_NULL);
 	if( err ) return err;
@@ -1403,6 +1420,12 @@ LIS_INT lis_vector_gather(LIS_VECTOR v, LIS_SCALAR value[])
 	nprocs  = v->nprocs;
 	n       = v->n;
 	is      = v->is;
+
+	if( v->gn>INT_MAX )
+	{
+		LIS_SETERR(LIS_ERR_ILL_ARG,"global size of vector exceeds the limit of MPI counts\n");
+		return LIS_ERR_ILL_ARG;
+	}
 
 	#ifdef USE_VEC_COMP
 	#pragma cdir nodep
@@ -1415,12 +1438,20 @@ LIS_INT lis_vector_gather(LIS_VECTOR v, LIS_SCALAR value[])
 	{
 	  value[i+is] = v->value[i];
 	}
-	recvcounts = (LIS_INT *)lis_malloc( (nprocs+1)*sizeof(LIS_INT),"lis_vector_gather::recvcounts" );
+	recvcounts = (int *)lis_malloc( 2*nprocs*sizeof(int),"lis_vector_gather::recvcounts" );
+	if( recvcounts==NULL )
+	{
+		LIS_SETERR_MEM(2*nprocs*sizeof(int));
+		return LIS_OUT_OF_MEMORY;
+	}
+	displs = recvcounts + nprocs;
 	for(i=0; i<nprocs; i++)
 	{
-	  recvcounts[i] = v->ranges[i+1] - v->ranges[i];
+	  recvcounts[i] = (int)(v->ranges[i+1] - v->ranges[i]);
+	  displs[i] = (int)v->ranges[i];
 	}
-	MPI_Allgatherv(MPI_IN_PLACE,n,LIS_MPI_SCALAR,&value[0],recvcounts,v->ranges,LIS_MPI_SCALAR,v->comm);
+	MPI_Allgatherv(MPI_IN_PLACE,n,LIS_MPI_SCALAR,&value[0],recvcounts,displs,LIS_MPI_SCALAR,v->comm);
+	lis_free(recvcounts);
 
 	return LIS_SUCCESS;
 #else
