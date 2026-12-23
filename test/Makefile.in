@@ -186,7 +186,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	$(am__EXEEXT_6) $(am__EXEEXT_7) $(am__EXEEXT_8)
 @ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_2 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
 @ENABLE_FORTRAN_TRUE@am__append_3 = etest1f etest4f test1f test4f test7f testfortranargs
-@ENABLE_F90_TRUE@am__append_4 = test2f test6f 
+@ENABLE_F90_TRUE@am__append_4 = test2f test6f test9f
 @ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__append_5 = test8f
 bin_PROGRAMS = esolve$(EXEEXT) esolver$(EXEEXT) gesolve$(EXEEXT) \
 	gesolver$(EXEEXT) hpcg_kernel$(EXEEXT) hpcg_spmvtest$(EXEEXT) \
@@ -256,7 +256,8 @@ am__installdirs = "$(DESTDIR)$(bindir)" "$(DESTDIR)$(testdir)" \
 @ENABLE_FORTRAN_TRUE@am__EXEEXT_3 = etest1f$(EXEEXT) etest4f$(EXEEXT) \
 @ENABLE_FORTRAN_TRUE@	test1f$(EXEEXT) test4f$(EXEEXT) \
 @ENABLE_FORTRAN_TRUE@	test7f$(EXEEXT) testfortranargs$(EXEEXT)
-@ENABLE_F90_TRUE@am__EXEEXT_4 = test2f$(EXEEXT) test6f$(EXEEXT)
+@ENABLE_F90_TRUE@am__EXEEXT_4 = test2f$(EXEEXT) test6f$(EXEEXT) \
+@ENABLE_F90_TRUE@	test9f$(EXEEXT)
 @ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__EXEEXT_5 = test8f$(EXEEXT)
 @ENABLE_OPENCL_TRUE@am__EXEEXT_6 = test_opencl_csr$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT) \
@@ -473,6 +474,11 @@ am__test6f_SOURCES_DIST = test6f.F90
 test6f_OBJECTS = $(am_test6f_OBJECTS)
 test6f_LDADD = $(LDADD)
 test6f_DEPENDENCIES =
+am__test9f_SOURCES_DIST = test9f.F90
+@ENABLE_F90_TRUE@am_test9f_OBJECTS = test9f.$(OBJEXT)
+test9f_OBJECTS = $(am_test9f_OBJECTS)
+test9f_LDADD = $(LDADD)
+test9f_DEPENDENCIES =
 am_test7_OBJECTS = test7.$(OBJEXT)
 test7_OBJECTS = $(am_test7_OBJECTS)
 test7_LDADD = $(LDADD)
@@ -1418,7 +1424,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(test3_SOURCES) $(test3b_SOURCES) $(test3c_SOURCES) \
 	$(test4_SOURCES) $(test4f_SOURCES) $(testfortranargs_SOURCES) $(test5_SOURCES) \
 	$(test6_SOURCES) $(test6f_SOURCES) $(test7_SOURCES) \
-	$(test7f_SOURCES) $(test8f_SOURCES) \
+	$(test7f_SOURCES) $(test8f_SOURCES) $(test9f_SOURCES) \
 	$(test_krylov_adaptive_ex_SOURCES) \
 	$(test_krylov_api_contract_SOURCES) \
 	$(test_krylov_be_lock_order_SOURCES) \
@@ -1536,7 +1542,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(test3c_SOURCES) $(test4_SOURCES) $(am__test4f_SOURCES_DIST) $(am__testfortranargs_SOURCES_DIST) \
 	$(test5_SOURCES) $(test6_SOURCES) $(am__test6f_SOURCES_DIST) \
 	$(test7_SOURCES) $(am__test7f_SOURCES_DIST) \
-	$(am__test8f_SOURCES_DIST) $(test_krylov_adaptive_ex_SOURCES) \
+	$(am__test8f_SOURCES_DIST) $(am__test9f_SOURCES_DIST) $(test_krylov_adaptive_ex_SOURCES) \
 	$(test_krylov_api_contract_SOURCES) \
 	$(test_krylov_be_lock_order_SOURCES) \
 	$(test_krylov_both_ends_SOURCES) \
@@ -2005,6 +2011,8 @@ top_srcdir = @top_srcdir@
 LDADD = -L$(top_builddir)/src -llis@LIBSUFFIX@
 AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_FFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
+# lis.mod
+AM_FCFLAGS = -I$(top_builddir)/src/fortran
 AM_LDFLAGS = $(AMDEFS)
 EXTRA_DIST = test_ilutp_low_memory_experimental.c \
 	../doc/ilutp-low-memory-experimental.md \
@@ -2154,6 +2162,7 @@ testkrylovrobust_SOURCES = testkrylovrobust.c
 @ENABLE_FORTRAN_TRUE@test7f_SOURCES = test7f.F
 @ENABLE_F90_TRUE@test2f_SOURCES = test2f.F90
 @ENABLE_F90_TRUE@test6f_SOURCES = test6f.F90
+@ENABLE_F90_TRUE@test9f_SOURCES = test9f.F90
 @ENABLE_F90_TRUE@test8f_SOURCES = test8f.F90
 lsolve_SOURCES = test1.c
 esolve_SOURCES = etest5.c
@@ -2188,7 +2197,7 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) $(DEFAULT
 @ENABLE_SAAMG_TRUE@F77LINK = $(LIBTOOL) --mode=link $(FC) \
 @ENABLE_SAAMG_TRUE@	$(AM_LDFLAGS) $(LDFLAGS) -o $@ $(LIBS) $(CLIBS)
 
-CLEANFILES = *.il test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
+CLEANFILES = *.il *.mod test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
 	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
 	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT) \
 	test_ilutp_low_memory_experimental$(EXEEXT) \
@@ -2718,6 +2727,10 @@ test6$(EXEEXT): $(test6_OBJECTS) $(test6_DEPENDENCIES) $(EXTRA_test6_DEPENDENCIE
 test6f$(EXEEXT): $(test6f_OBJECTS) $(test6f_DEPENDENCIES) $(EXTRA_test6f_DEPENDENCIES) 
 	@rm -f test6f$(EXEEXT)
 	$(AM_V_FCLD)$(FCLINK) $(test6f_OBJECTS) $(test6f_LDADD) $(LIBS)
+
+test9f$(EXEEXT): $(test9f_OBJECTS) $(test9f_DEPENDENCIES) $(EXTRA_test9f_DEPENDENCIES) 
+	@rm -f test9f$(EXEEXT)
+	$(AM_V_FCLD)$(FCLINK) $(test9f_OBJECTS) $(test9f_LDADD) $(LIBS)
 
 test7$(EXEEXT): $(test7_OBJECTS) $(test7_DEPENDENCIES) $(EXTRA_test7_DEPENDENCIES) 
 	@rm -f test7$(EXEEXT)

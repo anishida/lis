@@ -423,5 +423,65 @@ void lis_esolver_output_rhistory_f(LIS_ESOLVER_F *esolver, char *filename, LIS_I
 	return;
 }
 
+/************************************************
+ * Helpers of the Fortran module (lis_module.F90).
+ * They have C linkage names and are called through
+ * BIND(C) interfaces.
+ ************************************************/
+
+static LIS_Comm lis_fc_comm(LIS_Comm_f comm)
+{
+#ifdef USE_MPI
+	return MPI_Comm_f2c(comm);
+#else
+	return comm;
+#endif
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_fc_vector_create"
+LIS_INT lis_fc_vector_create(LIS_Comm_f comm, LIS_VECTOR *vec)
+{
+	LIS_INT err;
+
+	LIS_DEBUG_FUNC_IN;
+
+	err = lis_vector_create(lis_fc_comm(comm),vec);
+	if( err ) return err;
+	(*vec)->origin = LIS_ORIGIN_1;
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_fc_matrix_create"
+LIS_INT lis_fc_matrix_create(LIS_Comm_f comm, LIS_MATRIX *A)
+{
+	LIS_INT err;
+
+	LIS_DEBUG_FUNC_IN;
+
+	err = lis_matrix_create(lis_fc_comm(comm),A);
+	if( err ) return err;
+	(*A)->origin = LIS_ORIGIN_1;
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
+/* The arrays of A belong to the Fortran program: never free them. */
+#undef __FUNC__
+#define __FUNC__ "lis_fc_matrix_set_borrowed"
+LIS_INT lis_fc_matrix_set_borrowed(LIS_MATRIX A)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	A->is_fallocated = 1;
+
+	LIS_DEBUG_FUNC_OUT;
+	return LIS_SUCCESS;
+}
+
 #endif
 
