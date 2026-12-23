@@ -3094,35 +3094,21 @@ LIS_INT lis_psolveh_iluk_bsr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 
 		for(i=is;i<ie;i++)
 		{
-			for(j=0;j<L->nnz[i];j++)
+			lis_array_matvech(bnr,&D->value[bs*i],&x[bnr*i],w,LIS_INS_VALUE);
+			memcpy(&x[bnr*i],w,bnr*sizeof(LIS_SCALAR));
+			for(j=0;j<U->nnz[i];j++)
 			{
-				jj     = L->index[i][j];
-				lis_array_matvec(bnr,&L->value[i][bs*j],&x[bnr*jj],&x[bnr*i],LIS_SUB_VALUE);
-/*				x[bnr*i+0] -= L->value[i][bs*j+0]*x[bnr*jj+0] + L->value[i][bs*j+3]*x[bnr*jj+1] + L->value[i][bs*j+6]*x[bnr*jj+2];
-				x[bnr*i+1] -= L->value[i][bs*j+1]*x[bnr*jj+0] + L->value[i][bs*j+4]*x[bnr*jj+1] + L->value[i][bs*j+7]*x[bnr*jj+2];
-				x[bnr*i+2] -= L->value[i][bs*j+2]*x[bnr*jj+0] + L->value[i][bs*j+5]*x[bnr*jj+1] + L->value[i][bs*j+8]*x[bnr*jj+2];*/
+				jj = U->index[i][j];
+				lis_array_matvech(bnr,&U->value[i][bs*j],&x[bnr*i],&x[bnr*jj],LIS_SUB_VALUE);
 			}
 		}
 		for(i=ie-1;i>=is;i--)
 		{
-			for(j=0;j<U->nnz[i];j++)
+			for(j=0;j<L->nnz[i];j++)
 			{
-				jj = U->index[i][j];
-				lis_array_matvec(bnr,&U->value[i][bs*j],&x[bnr*jj],&x[bnr*i],LIS_SUB_VALUE);
-/*				x[bnr*i+0] -= U->value[i][bs*j+0]*x[bnr*jj+0] + U->value[i][bs*j+3]*x[bnr*jj+1] + U->value[i][bs*j+6]*x[bnr*jj+2];
-				x[bnr*i+1] -= U->value[i][bs*j+1]*x[bnr*jj+0] + U->value[i][bs*j+4]*x[bnr*jj+1] + U->value[i][bs*j+7]*x[bnr*jj+2];
-				x[bnr*i+2] -= U->value[i][bs*j+2]*x[bnr*jj+0] + U->value[i][bs*j+5]*x[bnr*jj+1] + U->value[i][bs*j+8]*x[bnr*jj+2];*/
+				jj     = L->index[i][j];
+				lis_array_matvech(bnr,&L->value[i][bs*j],&x[bnr*i],&x[bnr*jj],LIS_SUB_VALUE);
 			}
-/*			luinv(bnr,&D->value[bs*i],&x[bnr*i],w);
-			memcpy(&x[bnr*i],w,bnr*sizeof(LIS_SCALAR));
-			w[0] = D->value[bs*i+0]*x[bnr*i+0] + D->value[bs*i+3]*x[bnr*i+1] + D->value[bs*i+6]*x[bnr*i+2];
-			w[1] = D->value[bs*i+1]*x[bnr*i+0] + D->value[bs*i+4]*x[bnr*i+1] + D->value[bs*i+7]*x[bnr*i+2];
-			w[2] = D->value[bs*i+2]*x[bnr*i+0] + D->value[bs*i+5]*x[bnr*i+1] + D->value[bs*i+8]*x[bnr*i+2];
-			x[bnr*i+0] = w[0];
-			x[bnr*i+1] = w[1];
-			x[bnr*i+2] = w[2];*/
-			lis_array_matvec(bnr,&D->value[bs*i],&x[bnr*i],w,LIS_INS_VALUE);
-			memcpy(&x[bnr*i],w,bnr*sizeof(LIS_SCALAR));
 		}
 	}
 	lis_free(ws);
