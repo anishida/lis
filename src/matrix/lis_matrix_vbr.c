@@ -1492,14 +1492,21 @@ LIS_INT lis_matrix_merge_vbr(LIS_MATRIX A)
 LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
 	LIS_INT i,j,jj,nr,bnr,dim,sz;
-	LIS_SCALAR *x,w[1024];
+	LIS_SCALAR *x,*w;
 
 	LIS_DEBUG_FUNC_IN;
 
 	nr  = A->nr;
 	x   = X->value;
 
-	
+	/* work space for the largest block */
+	w = (LIS_SCALAR *)lis_malloc(A->WD->bn*sizeof(LIS_SCALAR),"lis_matrix_solve_vbr::w");
+	if( w==NULL )
+	{
+		LIS_SETERR_MEM(A->WD->bn*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
+	}
+
 	switch(flag)
 	{
 	case LIS_MATRIX_LOWER:
@@ -1566,6 +1573,7 @@ LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 		}
 		break;
 	}
+	lis_free(w);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -1593,12 +1601,20 @@ static void lis_matrix_vbr_subh(LIS_INT m, LIS_INT n, LIS_SCALAR *a, LIS_SCALAR 
 LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
 	LIS_INT i,j,jj,nr,bnr,dim,sz;
-	LIS_SCALAR *x,w[1024];
+	LIS_SCALAR *x,*w;
 
 	LIS_DEBUG_FUNC_IN;
 
 	nr  = A->nr;
 	x   = X->value;
+
+	/* work space for the largest block */
+	w = (LIS_SCALAR *)lis_malloc(A->WD->bn*sizeof(LIS_SCALAR),"lis_matrix_solveh_vbr::w");
+	if( w==NULL )
+	{
+		LIS_SETERR_MEM(A->WD->bn*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
+	}
 
 	switch(flag)
 	{
@@ -1665,6 +1681,7 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		}
 		break;
 	}
+	lis_free(w);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
