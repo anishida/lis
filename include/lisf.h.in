@@ -362,6 +362,9 @@
 #define lis_vector_set_values_indexed lis_vector_set_values_indexed_f
 #define LIS_VECTOR_SET_VALUES_INDEXED lis_vector_set_values_indexed_f
 
+#define lis_vector_set_value_strided lis_vector_set_value_strided_f
+#define LIS_VECTOR_SET_VALUE_STRIDED lis_vector_set_value_strided_f
+
 #define lis_vector_get_value lis_vector_get_value_f
 #define LIS_VECTOR_GET_VALUE lis_vector_get_value_f
 

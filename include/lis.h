@@ -1516,6 +1516,7 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_vector_set_values2(LIS_INT flag, LIS_INT start, LIS_INT count, LIS_SCALAR value[], LIS_VECTOR v);
 	extern LIS_INT lis_vector_set_values_strided(LIS_INT flag, LIS_INT start, LIS_INT stride, LIS_INT count, LIS_SCALAR value[], LIS_VECTOR v, LIS_SCALAR scale, LIS_INT value_start, LIS_INT value_stride);
 	extern LIS_INT lis_vector_set_values_indexed(LIS_INT flag, LIS_INT count, LIS_INT index[], LIS_SCALAR value[], LIS_VECTOR v, LIS_SCALAR scale);
+	extern LIS_INT lis_vector_set_value_strided(LIS_INT flag, LIS_INT start, LIS_INT stride, LIS_INT count, LIS_SCALAR alpha, LIS_VECTOR v);
 	extern LIS_INT lis_vector_unset(LIS_VECTOR v);
 	extern LIS_INT lis_vector_print(LIS_VECTOR x);
 	extern LIS_INT lis_vector_scatter(LIS_SCALAR value[], LIS_VECTOR v);
