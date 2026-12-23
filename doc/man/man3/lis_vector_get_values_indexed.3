@@ -1,0 +1,49 @@
+.TH lis_vector_get_values_indexed 3 "23 Dec 2026" "Man Page" "Lis Library Functions"
+
+.SH NAME
+
+lis_vector_get_values_indexed \- get the values at a list of rows of the vector
+
+.SH SYNOPSIS
+
+#include "lis.h"
+
+\fBLIS_INT lis_vector_get_values_indexed\fR(\fBLIS_VECTOR v\fR, \fBLIS_INT count\fR, \fBLIS_INT index[]\fR, \fBLIS_SCALAR value[]\fR);
+
+.SH DESCRIPTION
+
+Get scalar \fIvalue\fR[\fIi\fR] of the \fIindex\fR[\fIi\fR]-th row of the vector \fIv\fR, where \fIi\fR=0,1,...,\fIcount\fR-1.
+
+.SH INPUT
+
+.IP "\fBv\fR"
+The source vector
+
+.IP "\fBcount\fR"
+The number of the values to get
+
+.IP "\fBindex\fR"
+The array to store the row numbers
+
+.SH OUTPUT
+
+.IP "\fBvalue\fR"
+The array to store the scalar values
+
+.SH EXIT STATUS
+
+The following exit values are returned:
+.IP "0"
+The process is normally terminated
+.IP "unspecified"
+An error occurred
+
+.SH NOTE
+
+For the multiprocessing environment, the row numbers of the global vector must be specified, and the rows must be owned by the calling process. If an error occurs, \fIvalue\fR is not modified.
+
+.SH SEE ALSO
+
+.BR lis (3)
+.PP
+http://www.ssisc.org/lis/
