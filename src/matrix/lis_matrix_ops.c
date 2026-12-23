@@ -1462,7 +1462,9 @@ LIS_INT lis_matrix_shift_diagonal(LIS_MATRIX A, LIS_SCALAR sigma)
 LIS_INT lis_matrix_shift_matrix(LIS_MATRIX A, LIS_MATRIX B, LIS_SCALAR sigma)
 {
 	LIS_INT err;
-	LIS_MATRIX Atmp,Btmp;
+	LIS_INT bnr,bnc;
+	LIS_UNSIGNED_INT structure_generation,value_generation;
+	LIS_MATRIX Atmp,Btmp,Ctmp;
   
 	LIS_DEBUG_FUNC_IN;
 
@@ -1476,9 +1478,52 @@ LIS_INT lis_matrix_shift_matrix(LIS_MATRIX A, LIS_MATRIX B, LIS_SCALAR sigma)
 	err = lis_matrix_convert(B,Btmp);
 	if( err ) return err;
 	lis_matrix_axpy_dns(-sigma,Btmp,Atmp);
-	lis_matrix_convert(Atmp,A);
-	lis_matrix_destroy(Atmp);	
 	lis_matrix_destroy(Btmp);
+	if( A->matrix_type==LIS_MATRIX_CSR )
+	{
+		err = lis_matrix_convert(Atmp,A);
+		lis_matrix_destroy(Atmp);
+		if( err ) return err;
+	}
+	else
+	{
+		/* A is already assembled and ignores new arrays, so convert to
+		 * a new matrix and move its contents to A. */
+		err = lis_matrix_duplicate(A,&Ctmp);
+		if( err )
+		{
+			lis_matrix_destroy(Atmp);
+			return err;
+		}
+		bnr = A->conv_bnr;
+		bnc = A->conv_bnc;
+		if( A->matrix_type==LIS_MATRIX_BSR || A->matrix_type==LIS_MATRIX_BSC )
+		{
+			bnr = A->bnr;
+			bnc = A->bnc;
+		}
+		err = lis_matrix_set_blocksize(Ctmp,bnr,bnc,A->conv_row,A->conv_col);
+		if( !err ) err = lis_matrix_set_type(Ctmp,A->matrix_type);
+		if( !err ) err = lis_matrix_convert(Atmp,Ctmp);
+		lis_matrix_destroy(Atmp);
+		if( err )
+		{
+			lis_matrix_destroy(Ctmp);
+			return err;
+		}
+		structure_generation = A->structure_generation;
+		value_generation     = A->value_generation;
+		lis_matrix_storage_destroy(A);
+		lis_matrix_DLU_destroy(A);
+		lis_matrix_diag_destroy(A->WD);
+		if( A->l2g_map ) lis_free( A->l2g_map );
+		if( A->commtable ) lis_commtable_destroy( A->commtable );
+		if( A->ranges ) lis_free( A->ranges );
+		lis_matrix_copy_struct(Ctmp,A);
+		lis_free(Ctmp);
+		A->structure_generation = structure_generation;
+		A->value_generation     = value_generation;
+	}
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
