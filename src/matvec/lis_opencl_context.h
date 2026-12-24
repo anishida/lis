@@ -592,7 +592,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_vec_xpay",4},
         {"lis_vec_pair",6},
         {"lis_bicg_direction",6},
-        {"lis_vec_reduce",6},
+        {"lis_vec_reduce",7},
         {"lis_dot_pair",8},
         {"lis_jacobi",4},
         {"lis_ilu_level",10},

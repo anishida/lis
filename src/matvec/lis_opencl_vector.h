@@ -366,16 +366,24 @@ static inline int lis_opencl_optional_prepare(lis_opencl_state *s,cl_kernel *ker
     return lis_opencl_reduction_reserve(s,groups*components*batches);
 }
 
-/* Entries per work-item in each pass. REDUCE must match LIS_REDUCE_PER_ITEM
- * in lis_opencl_kernels.h; the subgroup dot kernel takes two. */
-#define LIS_OPENCL_REDUCE_PER_ITEM 32
+/* Entries per work-item in each pass; the subgroup dot kernel takes two. */
 #define LIS_OPENCL_SUBGROUP_PER_ITEM 2
+
+/* Portable reduction: 8 entries for short vectors, up to 32 once at least
+ * 16 work-groups remain busy. Measured on a Quadro K1100M, where 32 entries
+ * made 10k-element reductions slower than the previous two-entry tree. */
+static inline size_t lis_opencl_reduce_per_item(size_t n,size_t local)
+{
+    size_t per=8;
+    while(per<32 && n/(2*per*local)>=8) per*=2;
+    return per;
+}
 
 /* Every reduction pass is queued on GPU; only one scalar is read to host. */
 static inline int lis_opencl_vec_reduce_impl(lis_opencl_state *s,int n,int norm,
     cl_mem x,cl_mem y,double *result,cl_kernel kernel,size_t local,size_t per_item)
 {
-    cl_int count, mode;
+    cl_int count, mode, per;
     cl_double scalar;
     cl_mem inx = x, iny = y, out;
     size_t groups, global, block;
@@ -389,6 +397,7 @@ static inline int lis_opencl_vec_reduce_impl(lis_opencl_state *s,int n,int norm,
     if (!lis_opencl_reduction_reserve(s, groups)) return 0;
     count = (cl_int)n;
     mode = (cl_int)norm;
+    per = (cl_int)per_item;
     for (;;) {
         out = s->reduction[slot];
         global = groups * local;
@@ -398,6 +407,9 @@ static inline int lis_opencl_vec_reduce_impl(lis_opencl_state *s,int n,int norm,
             s->cl.clSetKernelArg(kernel, 3, sizeof(iny), &iny) != CL_SUCCESS ||
             s->cl.clSetKernelArg(kernel, 4, sizeof(out), &out) != CL_SUCCESS ||
             s->cl.clSetKernelArg(kernel, 5, local * sizeof(cl_double), NULL) != CL_SUCCESS ||
+            /* Only the portable kernel takes the chain length. */
+            (kernel == s->vec_reduce &&
+             s->cl.clSetKernelArg(kernel, 6, sizeof(per), &per) != CL_SUCCESS) ||
             s->cl.clEnqueueNDRangeKernel(s->queue, kernel, 1, NULL,
                                         &global, &local, 0, NULL, NULL) != CL_SUCCESS)
             return 0;
@@ -431,7 +443,7 @@ static inline int lis_opencl_vec_reduce(lis_opencl_state *s,int n,int norm,
     }
     return lis_opencl_reduction_init(s) &&
         lis_opencl_vec_reduce_impl(s,n,norm,x,y,result,s->vec_reduce,s->reduction_local,
-                                   LIS_OPENCL_REDUCE_PER_ITEM);
+                                   lis_opencl_reduce_per_item((size_t)n,s->reduction_local));
 }
 
 static inline int lis_opencl_vec_dot(lis_opencl_state *s, int n, cl_mem x,
@@ -483,7 +495,8 @@ static inline int lis_opencl_vec_axpy_norm(lis_opencl_state *s,int n,double alph
         *norm=scalar;
     } else if(!lis_opencl_vec_reduce_impl(s,(int)groups,1,out,out,norm,
                                           s->vec_reduce,s->reduction_local,
-                                          LIS_OPENCL_REDUCE_PER_ITEM)) return 0;
+                                          lis_opencl_reduce_per_item((size_t)n,
+                                              s->reduction_local))) return 0;
     ++s->axpy_norm_calls;
     return 1;
 }

@@ -197,13 +197,14 @@ done:
     return ok;
 }
 
-/* The portable FP64 DOT/NRM2 reduction takes LIS_OPENCL_REDUCE_PER_ITEM
- * entries per work-item. Cover block tails, several passes, several
+/* The portable FP64 DOT/NRM2 reduction takes 8 to 32 entries
+ * per work-item. Cover block tails, several passes, several
  * work-group widths and values that naive squaring cannot handle. */
 static int test_wide_reduction(lis_opencl_state *s)
 {
     enum { N=131073, KINDS=11 };
-    const int lengths[]={1,31,32,33,4095,4096,4097,8193,N};
+    /* The chain length changes at 16384 and 32768 for local width 128. */
+    const int lengths[]={1,31,33,4097,16383,16385,32767,32769,N};
     const int nl=(int)(sizeof(lengths)/sizeof(lengths[0]));
     double *x=NULL,*y=NULL,dot,norm;
     cl_mem dx=NULL,dy=NULL;
