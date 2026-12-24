@@ -340,6 +340,7 @@ LIS_INT lis_matrix_copy_bsr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 		}
 	}
 
+	Aout->pad_comm = Ain->pad_comm;
 	err = lis_matrix_assemble(Aout);
 	if( err )
 	{

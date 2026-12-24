@@ -871,9 +871,13 @@ static void lis_matvech_bsr_nonsplit_serial(
     LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 {
 	LIS_INT i,j,k,bi,bj,bc;
-	LIS_INT nr=A->nr,bnr=A->bnr,bnc=A->bnc,bs=bnr*bnc,np=A->np;
-	/* A^T x can scatter into external columns; initialize all np entries. */
-	for(i=0;i<np;i++) y[i]=0.0;
+	LIS_INT nr=A->nr,bnr=A->bnr,bnc=A->bnc,bs=bnr*bnc,ny=A->np;
+	/* A^T x can scatter into external columns, which start after the
+	 * padding; initialize all of them. */
+	#ifdef USE_MPI
+		ny += A->pad_comm;
+	#endif
+	for(i=0;i<ny;i++) y[i]=0.0;
 	for(bi=0;bi<nr;bi++)
 	{
 		for(bc=A->bptr[bi];bc<A->bptr[bi+1];bc++)
@@ -897,22 +901,25 @@ void lis_matvech_bsr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	LIS_INT i,j,k;
 	LIS_INT bi,bj,bc,bs;
 	LIS_INT nr,bnr,bnc;
-	LIS_INT n,np;
+	LIS_INT ny;
 	#ifdef _OPENMP
-		LIS_INT nprocs,my_rank;
+		LIS_INT nw,nprocs,my_rank;
 		LIS_SCALAR t;
 		LIS_SCALAR *w;
 	#endif
 
-	n   = A->n;
-	np  = A->np;
+	/* The external columns start after the padding. */
+	ny  = A->np;
+	#ifdef USE_MPI
+		ny += A->pad_comm;
+	#endif
 	nr  = A->nr;
 	bnr = A->bnr;
 	bnc = A->bnc;
 	bs  = bnr*bnc;
 	if( A->is_splited )
 	{
-		for(i=0;i<n;i++)
+		for(i=0;i<ny;i++)
 		{
 			y[i] = 0.0;
 		}
@@ -961,18 +968,19 @@ void lis_matvech_bsr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	{
 		#ifdef _OPENMP
 			nprocs = omp_get_max_threads();
+			nw     = A->nc*bnc;
 			w = NULL;
 			/* Check size_t allocation bounds and the signed LIS_INT
 			 * offsets used to index the thread-local reduction buffer.
 			 * When LIS_INT is wider than size_t, the cast of the type
 			 * limit to size_t is at least SIZE_MAX and remains safe.
 			 */
-			if(nprocs>0 && np>0 &&
-			   (size_t)nprocs<=SIZE_MAX/(size_t)np &&
-			   (size_t)nprocs*(size_t)np<=SIZE_MAX/sizeof(LIS_SCALAR) &&
-			   (size_t)nprocs<=(size_t)LIS_BSR_MAX_INDEX/(size_t)np)
+			if(nprocs>0 && nw>0 &&
+			   (size_t)nprocs<=SIZE_MAX/(size_t)nw &&
+			   (size_t)nprocs*(size_t)nw<=SIZE_MAX/sizeof(LIS_SCALAR) &&
+			   (size_t)nprocs<=(size_t)LIS_BSR_MAX_INDEX/(size_t)nw)
 				w = (LIS_SCALAR *)lis_malloc(
-					(size_t)nprocs*(size_t)np*sizeof(LIS_SCALAR),
+					(size_t)nprocs*(size_t)nw*sizeof(LIS_SCALAR),
 					"lis_matvech_bsr::w");
 			if(w!=NULL)
 			{
@@ -983,14 +991,14 @@ void lis_matvech_bsr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 					#pragma omp for
 					for(j=0;j<nprocs;j++)
 					{
-						memset( &w[j*np], 0, np*sizeof(LIS_SCALAR) );
+						memset( &w[j*nw], 0, nw*sizeof(LIS_SCALAR) );
 					}
 					#pragma omp for 
 					for(bi=0;bi<nr;bi++)
 					{
 						for(bc=A->bptr[bi];bc<A->bptr[bi+1];bc++)
 						{
-							bj   = my_rank*np + A->bindex[bc] * bnc;
+							bj   = my_rank*nw + A->bindex[bc] * bnc;
 							k    = bc*bs;
 							for(j=0;j<bnc;j++)
 							{
@@ -1004,12 +1012,12 @@ void lis_matvech_bsr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 					}
 					#pragma omp barrier
 					#pragma omp for 
-					for(i=0;i<np;i++)
+					for(i=0;i<ny;i++)
 					{
 						t = 0.0;
 						for(j=0;j<nprocs;j++)
 						{
-							t += w[j*np+i];
+							t += w[j*nw+i];
 						}
 						y[i] = t;
 					}

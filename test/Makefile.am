@@ -264,6 +264,11 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) testuserprecon$(EXEEX
         testfgcrodr$(EXEEXT) testfgcrodrmaxiter$(EXEEXT) testfgcrodrintra$(EXEEXT) testmfamg$(EXEEXT) testmfamggalerkin$(EXEEXT) testexactnullspace$(EXEEXT) \
         testhalfconfig$(EXEEXT) testhalfconvert$(EXEEXT) testnullspacecandidates$(EXEEXT) testesolverselection$(EXEEXT)
 
+# Every storage format against the matrix entries.
+test_PROGRAMS += testmatrixformats
+testmatrixformats_SOURCES = testmatrixformats.c
+TESTS += testmatrixformats$(EXEEXT)
+
 TESTS += testilutp$(EXEEXT) testilutequil$(EXEEXT)
 
 # Explicitly run all new regression binaries under make check.

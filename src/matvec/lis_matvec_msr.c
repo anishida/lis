@@ -119,6 +119,10 @@ void lis_matvech_msr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 		{
 			y[i] = conj(A->D->value[i]) * x[i];
 		}
+		for(i=n; i<np; i++)
+		{
+			y[i] = 0.0;
+		}
 		for(i=0; i<n; i++)
 		{
 			t = x[i];
@@ -180,6 +184,10 @@ void lis_matvech_msr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 			for(i=0; i<n; i++)
 			{
 				y[i] = conj(A->value[i]) * x[i];
+			}
+			for(i=n; i<np; i++)
+			{
+				y[i] = 0.0;
 			}
 			for(i=0; i<n; i++)
 			{

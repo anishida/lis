@@ -1387,7 +1387,8 @@ LIS_INT lis_matrix_convert_dia2csr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 	}
 
 	/* convert csr */
-	ptr[0] = 0;
+	/* Each thread reads only its own rows of iw, which it modifies below. */
+	ptr[n] = nnz;
 	#ifdef _OPENMP
 	#pragma omp parallel private(i,j,k,l,is,ie,js,je,jj,my_rank)
 	#endif
@@ -1404,7 +1405,7 @@ LIS_INT lis_matrix_convert_dia2csr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 
 		for(i=is;i<ie;i++)
 		{
-			ptr[i+1] = iw[i+1];
+			ptr[i] = iw[i];
 		}
 		for(j=0;j<nnd;j++)
 		{

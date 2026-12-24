@@ -54,71 +54,117 @@ LIS_MATVEC_XXX lis_matvec_bsc_xxx[4][4] = {
 	{lis_matvec_bsc_4x1, lis_matvec_bsc_4x2, lis_matvec_bsc_4x3, lis_matvec_bsc_4x4}
 };
 
-void lis_matvec_bsc(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
+/* y += M*x, where M has the block columns of A stored in bptr,bindex,value.
+ * Block columns share rows, so each thread adds to its own work vector. */
+static void lis_matvec_bsc_add(LIS_MATRIX A, LIS_INT bptr[], LIS_INT bindex[], LIS_SCALAR value[], LIS_SCALAR x[], LIS_SCALAR y[])
 {
 	LIS_INT i,j,k;
 	LIS_INT bi,bj,bc,bs;
-	LIS_INT nr,nc,bnr,bnc;
+	LIS_INT nc,bnr,bnc;
+	#ifdef _OPENMP
+		LIS_INT n,nw,nprocs,my_rank;
+		LIS_SCALAR t;
+		LIS_SCALAR *w;
+	#endif
+
+	nc  = A->nc;
+	bnr = A->bnr;
+	bnc = A->bnc;
+	bs  = bnr*bnc;
+	#ifdef _OPENMP
+		n      = A->n;
+		nw     = A->nr*bnr;
+		nprocs = omp_get_max_threads();
+		w = (LIS_SCALAR *)lis_malloc( nprocs*nw*sizeof(LIS_SCALAR),"lis_matvec_bsc_add::w" );
+		#pragma omp parallel private(i,j,k,bi,bj,bc,t,my_rank)
+		{
+			my_rank = omp_get_thread_num();
+			#pragma omp for
+			for(j=0;j<nprocs;j++)
+			{
+				memset( &w[j*nw], 0, nw*sizeof(LIS_SCALAR) );
+			}
+			#pragma omp for
+			for(bi=0;bi<nc;bi++)
+			{
+				for(bc=bptr[bi];bc<bptr[bi+1];bc++)
+				{
+					bj   = my_rank*nw + bindex[bc]*bnr;
+					k    = bc*bs;
+					for(j=0;j<bnc;j++)
+					{
+						for(i=0;i<bnr;i++)
+						{
+							w[bj+i] += value[k] * x[bi*bnc+j];
+							k++;
+						}
+					}
+				}
+			}
+			#pragma omp for
+			for(i=0;i<n;i++)
+			{
+				t = 0.0;
+				for(j=0;j<nprocs;j++)
+				{
+					t += w[j*nw+i];
+				}
+				y[i] += t;
+			}
+		}
+		lis_free(w);
+	#else
+		for(bi=0;bi<nc;bi++)
+		{
+			for(bc=bptr[bi];bc<bptr[bi+1];bc++)
+			{
+				bj   = bindex[bc] * bnr;
+				k    = bc*bs;
+				for(j=0;j<bnc;j++)
+				{
+					for(i=0;i<bnr;i++)
+					{
+						y[bj+i] += value[k] * x[bi*bnc+j];
+						k++;
+					}
+				}
+			}
+		}
+	#endif
+}
+
+void lis_matvec_bsc(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
+{
+	LIS_INT i,j;
+	LIS_INT bi,bs;
+	LIS_INT nr,bnr,bnc;
 	LIS_INT n;
 	LIS_SCALAR t;
 
 	n   = A->n;
 	nr  = A->nr;
-	nc  = A->nc;
 	bnr = A->bnr;
 	bnc = A->bnc;
 	bs  = bnr*bnc;
 	if( A->is_splited )
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(bi,i,j,t,k)
+		#pragma omp parallel for private(bi,i,j,t)
 		#endif
 		for(bi=0;bi<nr;bi++)
 		{
-			k = 0;
 			for(i=0;i<bnr;i++)
 			{
 				t = 0.0;
 				for(j=0;j<bnc;j++)
 				{
 					t += A->D->value[bi*bs+ j*bnr + i] * x[bi*bnr+j];
-					k++;
 				}
 				y[bi*bnr+i] = t;
 			}
 		}
-		#ifdef _OPENMP
-		#pragma omp parallel for private(i,j,k,bi,bj,bc)
-		#endif
-		for(bi=0;bi<nc;bi++)
-		{
-			for(bc=A->L->bptr[bi];bc<A->L->bptr[bi+1];bc++)
-			{
-				bj   = A->L->bindex[bc] * bnr;
-				k    = bc*bs;
-				for(j=0;j<bnc;j++)
-				{
-					for(i=0;i<bnr;i++)
-					{
-						y[bj+i] += A->L->value[k] * x[bi*bnc+j];
-						k++;
-					}
-				}
-			}
-			for(bc=A->U->bptr[bi];bc<A->U->bptr[bi+1];bc++)
-			{
-				bj   = A->U->bindex[bc] * bnr;
-				k    = bc*bs;
-				for(j=0;j<bnc;j++)
-				{
-					for(i=0;i<bnr;i++)
-					{
-						y[bj+i] += A->U->value[k] * x[bi*bnc+j];
-						k++;
-					}
-				}
-			}
-		}
+		lis_matvec_bsc_add(A,A->L->bptr,A->L->bindex,A->L->value,x,y);
+		lis_matvec_bsc_add(A,A->U->bptr,A->U->bindex,A->U->value,x,y);
 	}
 	else
 	{
@@ -129,25 +175,7 @@ void lis_matvec_bsc(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 		{
 			y[i] = 0.0;
 		}
-		#ifdef _OPENMP
-		#pragma omp parallel for private(i,j,k,bi,bj,bc)
-		#endif
-		for(bi=0;bi<nc;bi++)
-		{
-			for(bc=A->bptr[bi];bc<A->bptr[bi+1];bc++)
-			{
-				bj   = A->bindex[bc] * bnr;
-				k    = bc*bs;
-				for(j=0;j<bnc;j++)
-				{
-					for(i=0;i<bnr;i++)
-					{
-						y[bj+i] += A->value[k] * x[bi*bnc+j];
-						k++;
-					}
-				}
-			}
-		}
+		lis_matvec_bsc_add(A,A->bptr,A->bindex,A->value,x,y);
 	}
 }
 
@@ -723,13 +751,9 @@ void lis_matvech_bsc(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 {
 	LIS_INT i,j,k;
 	LIS_INT bi,bj,bc,bs;
-	LIS_INT nr,nc,bnr,bnc;
-	LIS_INT n,np;
-	#ifdef _OPENMP
-		LIS_INT nprocs;
-		LIS_SCALAR t;
-		LIS_SCALAR *w;
-	#endif
+	LIS_INT nr,nc,ncl,bnr,bnc;
+	LIS_INT n,np,ie;
+	LIS_SCALAR t;
 
 	n   = A->n;
 	np  = A->np;
@@ -738,117 +762,60 @@ void lis_matvech_bsc(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	bnr = A->bnr;
 	bnc = A->bnc;
 	bs  = bnr*bnc;
-	if( A->is_splited )
-	{
-		for(i=0;i<n;i++)
-		{
-			y[i] = 0.0;
-		}
-		for(bi=0;bi<nr;bi++)
-		{
-			k    = bi*bs;
-			for(j=0;j<bnc;j++)
-			{
-				for(i=0;i<bnr;i++)
-				{
-					y[bi*bnr+j] += conj(A->D->value[k++]) * x[bi*bnr+i];
-				}
-			}
-		}
-		for(bi=0;bi<nc;bi++)
-		{
-			for(bc=A->L->bptr[bi];bc<A->L->bptr[bi+1];bc++)
-			{
-				bj   = A->L->bindex[bc] * bnr;
-				k    = bc*bs;
-				for(j=0;j<bnc;j++)
-				{
-					for(i=0;i<bnr;i++)
-					{
-						y[bj+j] += conj(A->L->value[k]) * x[bi*bnr+i];
-						k++;
-					}
-				}
-			}
-			for(bc=A->U->bptr[bi];bc<A->U->bptr[bi+1];bc++)
-			{
-				bj   = A->U->bindex[bc] * bnr;
-				k    = bc*bs;
-				for(j=0;j<bnc;j++)
-				{
-					for(i=0;i<bnr;i++)
-					{
-						y[bj+j] += conj(A->U->value[k]) * x[bi*bnr+i];
-						k++;
-					}
-				}
-			}
-		}
-	}
-	else
-	{
-		#ifdef _OPENMP
-			nprocs = omp_get_max_threads();
-			w = (LIS_SCALAR *)lis_malloc( nprocs*np*sizeof(LIS_SCALAR),"lis_matvech_bsc::w" );
+	ncl = 1 + (n - 1)/bnc;
 
-			#pragma omp parallel private(bi,bc,bj,i,j,k)
+	/* Each block column gives its own entries of y. Those from ncl on belong
+	 * to the ghost columns, which start at position ncl*bnc. */
+	#ifdef _OPENMP
+	#pragma omp parallel for private(bi,bc,bj,i,j,k,ie,t)
+	#endif
+	for(bi=0;bi<nc;bi++)
+	{
+		ie = (bi<ncl)?n:np+ncl*bnc-n;
+		for(j=0;j<bnc&&bi*bnc+j<ie;j++)
+		{
+			t = 0.0;
+			if( A->is_splited )
 			{
-				#pragma omp for
-				for(j=0;j<nprocs;j++)
+				if( bi<nr )
 				{
-					memset( &w[j*np], 0, np*sizeof(LIS_SCALAR) );
-				}
-				#pragma omp for 
-				for(bi=0;bi<nc;bi++)
-				{
-					for(bc=A->bptr[bi];bc<A->bptr[bi+1];bc++)
+					for(i=0;i<bnr;i++)
 					{
-						bj   = A->bindex[bc] * bnr;
-						k    = bc*bs;
-						for(j=0;j<bnc;j++)
-						{
-							for(i=0;i<bnr;i++)
-							{
-								w[bi*bnc+j] += conj(A->value[k]) * x[bj+i];
-								k++;
-							}
-						}
+						t += conj(A->D->value[bi*bs+j*bnr+i]) * x[bi*bnr+i];
 					}
 				}
-				#pragma omp barrier
-				#pragma omp for 
-				for(i=0;i<np;i++)
+				for(bc=A->L->bptr[bi];bc<A->L->bptr[bi+1];bc++)
 				{
-					t = 0.0;
-					for(j=0;j<nprocs;j++)
+					bj = A->L->bindex[bc] * bnr;
+					k  = bc*bs + j*bnr;
+					for(i=0;i<bnr;i++)
 					{
-						t += w[j*np+i];
+						t += conj(A->L->value[k+i]) * x[bj+i];
 					}
-					y[i] = t;
+				}
+				for(bc=A->U->bptr[bi];bc<A->U->bptr[bi+1];bc++)
+				{
+					bj = A->U->bindex[bc] * bnr;
+					k  = bc*bs + j*bnr;
+					for(i=0;i<bnr;i++)
+					{
+						t += conj(A->U->value[k+i]) * x[bj+i];
+					}
 				}
 			}
-			lis_free(w);
-		#else
-			for(i=0; i<n; i++)
-			{
-				y[i] = 0.0;
-			}
-			for(bi=0;bi<nc;bi++)
+			else
 			{
 				for(bc=A->bptr[bi];bc<A->bptr[bi+1];bc++)
 				{
-					bj   = A->bindex[bc] * bnr;
-					k    = bc*bs;
-					for(j=0;j<bnc;j++)
+					bj = A->bindex[bc] * bnr;
+					k  = bc*bs + j*bnr;
+					for(i=0;i<bnr;i++)
 					{
-						for(i=0;i<bnr;i++)
-						{
-							y[bi*bnc+j] += conj(A->value[k]) * x[bj+i];
-							k++;
-						}
+						t += conj(A->value[k+i]) * x[bj+i];
 					}
 				}
 			}
-		#endif
+			y[bi*bnc+j] = t;
+		}
 	}
 }
