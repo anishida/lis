@@ -91,6 +91,9 @@ POST_UNINSTALL = :
 build_triplet = @build@
 host_triplet = @host@
 target_triplet = @target@
+
+# Module "lis" (lis_module.F90 is generated, see gen_lis_module.py)
+@ENABLE_F90_TRUE@am__append_1 = lis_module.F90
 subdir = src/fortran
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/m4/libtool.m4 \
@@ -106,6 +109,9 @@ CONFIG_CLEAN_FILES =
 CONFIG_CLEAN_VPATH_FILES =
 LTLIBRARIES = $(noinst_LTLIBRARIES)
 libfortran_la_LIBADD =
+am__libfortran_la_SOURCES_DIST = lisf_array.c lisf_esolver.c \
+	lisf_init.F lisf_matrix.c lisf_matvec.c lisf_precon.c \
+	lisf_solver.c lisf_system.c lisf_vector.c lis_module.F90
 @ENABLE_F90_TRUE@am__objects_1 = lis_module.lo
 am_libfortran_la_OBJECTS = lisf_array.lo lisf_esolver.lo lisf_init.lo \
 	lisf_matrix.lo lisf_matvec.lo lisf_precon.lo lisf_solver.lo \
@@ -136,10 +142,6 @@ am__depfiles_remade = ./$(DEPDIR)/lisf_array.Plo \
 	./$(DEPDIR)/lisf_solver.Plo ./$(DEPDIR)/lisf_system.Plo \
 	./$(DEPDIR)/lisf_vector.Plo
 am__mv = mv -f
-AM_V_PPFC = $(am__v_PPFC_@AM_V@)
-am__v_PPFC_ = $(am__v_PPFC_@AM_DEFAULT_V@)
-am__v_PPFC_0 = @echo "  PPFC    " $@;
-am__v_PPFC_1 = 
 AM_V_PPF77 = $(am__v_PPF77_@AM_V@)
 am__v_PPF77_ = $(am__v_PPF77_@AM_DEFAULT_V@)
 am__v_PPF77_0 = @echo "  PPF77   " $@;
@@ -152,6 +154,18 @@ AM_V_F77LD = $(am__v_F77LD_@AM_V@)
 am__v_F77LD_ = $(am__v_F77LD_@AM_DEFAULT_V@)
 am__v_F77LD_0 = @echo "  F77LD   " $@;
 am__v_F77LD_1 = 
+AM_V_PPFC = $(am__v_PPFC_@AM_V@)
+am__v_PPFC_ = $(am__v_PPFC_@AM_DEFAULT_V@)
+am__v_PPFC_0 = @echo "  PPFC    " $@;
+am__v_PPFC_1 = 
+FCLD = $(FC)
+FCLINK = $(LIBTOOL) $(AM_V_lt) --tag=FC $(AM_LIBTOOLFLAGS) \
+	$(LIBTOOLFLAGS) --mode=link $(FCLD) $(AM_FCFLAGS) $(FCFLAGS) \
+	$(AM_LDFLAGS) $(LDFLAGS) -o $@
+AM_V_FCLD = $(am__v_FCLD_@AM_V@)
+am__v_FCLD_ = $(am__v_FCLD_@AM_DEFAULT_V@)
+am__v_FCLD_0 = @echo "  FCLD    " $@;
+am__v_FCLD_1 = 
 AM_V_CC = $(am__v_CC_@AM_V@)
 am__v_CC_ = $(am__v_CC_@AM_DEFAULT_V@)
 am__v_CC_0 = @echo "  CC      " $@;
@@ -165,7 +179,7 @@ am__v_CCLD_ = $(am__v_CCLD_@AM_DEFAULT_V@)
 am__v_CCLD_0 = @echo "  CCLD    " $@;
 am__v_CCLD_1 = 
 SOURCES = $(libfortran_la_SOURCES)
-DIST_SOURCES = $(filter-out lis_module.F90,$(libfortran_la_SOURCES)) lis_module.F90
+DIST_SOURCES = $(am__libfortran_la_SOURCES_DIST)
 am__can_run_installinfo = \
   case $$AM_UPDATE_INFO_DIR in \
     n|no|NO) false;; \
@@ -347,20 +361,10 @@ top_build_prefix = @top_build_prefix@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 noinst_LTLIBRARIES = libfortran.la
-# Module "lis" (lis_module.F90 is generated, see gen_lis_module.py)
-@ENABLE_F90_TRUE@am__append_1 = lis_module.F90
-libfortran_la_SOURCES = lisf_array.c \
-lisf_esolver.c \
-lisf_init.F \
-lisf_matrix.c \
-lisf_matvec.c \
-lisf_precon.c \
-lisf_solver.c \
-lisf_system.c \
-lisf_vector.c $(am__append_1)
-
+libfortran_la_SOURCES = lisf_array.c lisf_esolver.c lisf_init.F \
+	lisf_matrix.c lisf_matvec.c lisf_precon.c lisf_solver.c \
+	lisf_system.c lisf_vector.c $(am__append_1)
 EXTRA_DIST = lis_module.F90.in gen_lis_module.py
-
 AM_CPPFLAGS = -I$(top_srcdir)/include
 CLEANFILES = *.il *.mod
 PPF77COMPILE = $(F77) $(AMDEFS) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) \
@@ -451,15 +455,6 @@ $(am__depfiles_remade):
 
 am--depfiles: $(am__depfiles_remade)
 
-.F90.o:
-	$(AM_V_PPFC)$(PPFCCOMPILE) -c -o $@ $<
-
-.F90.obj:
-	$(AM_V_PPFC)$(PPFCCOMPILE) -c -o $@ `$(CYGPATH_W) '$<'`
-
-.F90.lo:
-	$(AM_V_PPFC)$(LTPPFCCOMPILE) -c -o $@ $<
-
 .F.o:
 	$(AM_V_PPF77)$(PPF77COMPILE) -c -o $@ $<
 
@@ -470,6 +465,15 @@ am--depfiles: $(am__depfiles_remade)
 	$(AM_V_PPF77)$(LTPPF77COMPILE) -c -o $@ $<
 .F.f:
 	$(F77COMPILE) -F $<
+
+.F90.o:
+	$(AM_V_PPFC)$(PPFCCOMPILE) -c -o $@ $<
+
+.F90.obj:
+	$(AM_V_PPFC)$(PPFCCOMPILE) -c -o $@ `$(CYGPATH_W) '$<'`
+
+.F90.lo:
+	$(AM_V_PPFC)$(LTPPFCCOMPILE) -c -o $@ $<
 
 .c.o:
 @am__fastdepCC_TRUE@	$(AM_V_CC)$(COMPILE) -MT $@ -MD -MP -MF $(DEPDIR)/$*.Tpo -c -o $@ $<
@@ -618,6 +622,8 @@ distclean-generic:
 maintainer-clean-generic:
 	@echo "This command is intended for maintainers to use"
 	@echo "it deletes files that may require special tools to rebuild."
+@ENABLE_F90_FALSE@install-data-local:
+@ENABLE_F90_FALSE@uninstall-local:
 clean: clean-am
 
 clean-am: clean-generic clean-libtool clean-noinstLTLIBRARIES \
@@ -648,8 +654,6 @@ info: info-am
 
 info-am:
 
-@ENABLE_F90_FALSE@install-data-local:
-@ENABLE_F90_FALSE@uninstall-local:
 install-data-am: install-data-local
 
 install-dvi: install-dvi-am
@@ -712,14 +716,15 @@ uninstall-am: uninstall-local
 	cscopelist-am ctags ctags-am distclean distclean-compile \
 	distclean-generic distclean-libtool distclean-tags distdir dvi \
 	dvi-am html html-am info info-am install install-am \
-	install-data install-data-am install-data-local install-dvi install-dvi-am \
-	install-exec install-exec-am install-html install-html-am \
-	install-info install-info-am install-man install-pdf \
-	install-pdf-am install-ps install-ps-am install-strip \
-	installcheck installcheck-am installdirs maintainer-clean \
-	maintainer-clean-generic mostlyclean mostlyclean-compile \
-	mostlyclean-generic mostlyclean-libtool pdf pdf-am ps ps-am \
-	tags tags-am uninstall uninstall-am uninstall-local
+	install-data install-data-am install-data-local install-dvi \
+	install-dvi-am install-exec install-exec-am install-html \
+	install-html-am install-info install-info-am install-man \
+	install-pdf install-pdf-am install-ps install-ps-am \
+	install-strip installcheck installcheck-am installdirs \
+	maintainer-clean maintainer-clean-generic mostlyclean \
+	mostlyclean-compile mostlyclean-generic mostlyclean-libtool \
+	pdf pdf-am ps ps-am tags tags-am uninstall uninstall-am \
+	uninstall-local
 
 .PRECIOUS: Makefile
 

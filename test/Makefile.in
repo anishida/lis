@@ -470,11 +470,6 @@ am__test6f_SOURCES_DIST = test6f.F90
 test6f_OBJECTS = $(am_test6f_OBJECTS)
 test6f_LDADD = $(LDADD)
 test6f_DEPENDENCIES =
-am__test9f_SOURCES_DIST = test9f.F90
-@ENABLE_F90_TRUE@am_test9f_OBJECTS = test9f.$(OBJEXT)
-test9f_OBJECTS = $(am_test9f_OBJECTS)
-test9f_LDADD = $(LDADD)
-test9f_DEPENDENCIES =
 am_test7_OBJECTS = test7.$(OBJEXT)
 test7_OBJECTS = $(am_test7_OBJECTS)
 test7_LDADD = $(LDADD)
@@ -489,6 +484,11 @@ am__test8f_SOURCES_DIST = test8f.F90
 test8f_OBJECTS = $(am_test8f_OBJECTS)
 test8f_LDADD = $(LDADD)
 test8f_DEPENDENCIES =
+am__test9f_SOURCES_DIST = test9f.F90
+@ENABLE_F90_TRUE@am_test9f_OBJECTS = test9f.$(OBJEXT)
+test9f_OBJECTS = $(am_test9f_OBJECTS)
+test9f_LDADD = $(LDADD)
+test9f_DEPENDENCIES =
 am_test_krylov_adaptive_ex_OBJECTS =  \
 	test_krylov_adaptive_ex.$(OBJEXT)
 test_krylov_adaptive_ex_OBJECTS =  \
@@ -1545,7 +1545,8 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(test3c_SOURCES) $(test4_SOURCES) $(am__test4f_SOURCES_DIST) \
 	$(test5_SOURCES) $(test6_SOURCES) $(am__test6f_SOURCES_DIST) \
 	$(test7_SOURCES) $(am__test7f_SOURCES_DIST) \
-	$(am__test8f_SOURCES_DIST) $(am__test9f_SOURCES_DIST) $(test_krylov_adaptive_ex_SOURCES) \
+	$(am__test8f_SOURCES_DIST) $(am__test9f_SOURCES_DIST) \
+	$(test_krylov_adaptive_ex_SOURCES) \
 	$(test_krylov_api_contract_SOURCES) \
 	$(test_krylov_be_lock_order_SOURCES) \
 	$(test_krylov_both_ends_SOURCES) \
@@ -2200,9 +2201,10 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) $(DEFAULT
 @ENABLE_SAAMG_TRUE@F77LINK = $(LIBTOOL) --mode=link $(FC) \
 @ENABLE_SAAMG_TRUE@	$(AM_LDFLAGS) $(LDFLAGS) -o $@ $(LIBS) $(CLIBS)
 
-CLEANFILES = *.il *.mod test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
-	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
-	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT) \
+CLEANFILES = *.il *.mod test_block_pcg$(EXEEXT) \
+	test_kkt_dense$(EXEEXT) test_block_pcg.$(OBJEXT) \
+	test_kkt_dense.$(OBJEXT) test_ilutp_tri_levels$(EXEEXT) \
+	test_ilutp_tri_levels.$(OBJEXT) \
 	test_ilutp_low_memory_experimental$(EXEEXT) \
 	test_ilutp_low_memory_experimental.$(OBJEXT) \
 	testompblocks$(EXEEXT) testompblocks.$(OBJEXT)
@@ -2730,10 +2732,6 @@ test6f$(EXEEXT): $(test6f_OBJECTS) $(test6f_DEPENDENCIES) $(EXTRA_test6f_DEPENDE
 	@rm -f test6f$(EXEEXT)
 	$(AM_V_FCLD)$(FCLINK) $(test6f_OBJECTS) $(test6f_LDADD) $(LIBS)
 
-test9f$(EXEEXT): $(test9f_OBJECTS) $(test9f_DEPENDENCIES) $(EXTRA_test9f_DEPENDENCIES) 
-	@rm -f test9f$(EXEEXT)
-	$(AM_V_FCLD)$(FCLINK) $(test9f_OBJECTS) $(test9f_LDADD) $(LIBS)
-
 test7$(EXEEXT): $(test7_OBJECTS) $(test7_DEPENDENCIES) $(EXTRA_test7_DEPENDENCIES) 
 	@rm -f test7$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(test7_OBJECTS) $(test7_LDADD) $(LIBS)
@@ -2745,6 +2743,10 @@ test7f$(EXEEXT): $(test7f_OBJECTS) $(test7f_DEPENDENCIES) $(EXTRA_test7f_DEPENDE
 test8f$(EXEEXT): $(test8f_OBJECTS) $(test8f_DEPENDENCIES) $(EXTRA_test8f_DEPENDENCIES) 
 	@rm -f test8f$(EXEEXT)
 	$(AM_V_FCLD)$(FCLINK) $(test8f_OBJECTS) $(test8f_LDADD) $(LIBS)
+
+test9f$(EXEEXT): $(test9f_OBJECTS) $(test9f_DEPENDENCIES) $(EXTRA_test9f_DEPENDENCIES) 
+	@rm -f test9f$(EXEEXT)
+	$(AM_V_FCLD)$(FCLINK) $(test9f_OBJECTS) $(test9f_LDADD) $(LIBS)
 
 test_krylov_adaptive_ex$(EXEEXT): $(test_krylov_adaptive_ex_OBJECTS) $(test_krylov_adaptive_ex_DEPENDENCIES) $(EXTRA_test_krylov_adaptive_ex_DEPENDENCIES) 
 	@rm -f test_krylov_adaptive_ex$(EXEEXT)
