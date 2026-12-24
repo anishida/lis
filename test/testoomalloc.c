@@ -123,7 +123,7 @@ static int check_bsr_transpose_oom(size_t base)
     LIS_SCALAR x[2]={(LIS_SCALAR)5.0,(LIS_SCALAR)7.0};
     LIS_SCALAR y[2]={0,0};
     memset(&a,0,sizeof(a));
-    a.n=2; a.np=2; a.nr=2;
+    a.n=2; a.np=2; a.nr=2; a.nc=2;
     a.bnr=1; a.bnc=1;
     a.is_splited=LIS_FALSE;
     a.bptr=ptr; a.bindex=cols; a.value=values;
@@ -149,7 +149,7 @@ static int check_bsr_transpose_oom(size_t base)
     {
         LIS_SCALAR y_halo[3]={(LIS_SCALAR)-99.0,(LIS_SCALAR)-99.0,
                               (LIS_SCALAR)-99.0};
-        a.np=3;
+        a.np=3; a.nc=3;
         cols[1]=2; /* Row 0: 2*x[0] into y[0], 3*x[0] into y[2]. */
         lis_test_oom_begin(0);
         lis_matvech_bsr(&a,x,y_halo);

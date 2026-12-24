@@ -461,7 +461,7 @@ void lis_matvec_bsr_3x3(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	if( A->is_splited )
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(i,j,jj,js,je,t0,t1)
+		#pragma omp parallel for private(i,j,jj,js,je,t0,t1,t2)
 		#endif
 		for(i=0; i<nr; i++)
 		{
