@@ -16377,6 +16377,10 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
     if(s->sa) {
         memset(v,0,sizeof(*v));
         v->nlevels=s->sa->nlevels;v->sa=s->sa;
+        /* A reused hierarchy may belong to earlier matrix values. */
+        if(solver->A && solver->A->matrix_type==LIS_MATRIX_CSR && !solver->A->is_splited)
+            v->sa_is_operator=lis_sa_matches_csr(&s->sa->level[0].A,solver->A->n,
+                solver->A->ptr,solver->A->index,solver->A->value);
         return 1;
     }
     /* Grouped MFAMG uses packed factors and arbitrary row maps; the

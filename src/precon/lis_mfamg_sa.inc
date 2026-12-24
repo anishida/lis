@@ -202,6 +202,35 @@ static int lis_sa_from_csr(int n,const int *ptr,const int *index,const double *v
     return ok;
 }
 
+/* 1 when m holds exactly the CSR matrix, entry by entry. */
+static int lis_sa_matches_csr(const lis_sa_bsr *m,int n,const int *ptr,const int *index,
+    const double *value)
+{
+    int i,bs=m->br,bad=0;
+    if(m->bc!=bs || n!=m->nr*bs || m->nc!=m->nr) return 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(+:bad)
+#endif
+    for(i=0;i<m->nr;++i) {
+        int j,k,p,q,balance=0;
+        for(p=0;p<bs && !bad;++p) {
+            k=m->ptr[i];
+            for(j=ptr[i*bs+p];j<ptr[i*bs+p+1];++j) {
+                int c=index[j]/bs;
+                if(k==m->ptr[i+1] || m->idx[k]>c) k=m->ptr[i];
+                while(k<m->ptr[i+1] && m->idx[k]<c) ++k;
+                if(k==m->ptr[i+1] || m->idx[k]!=c ||
+                   m->val[((size_t)k*bs+p)*bs+index[j]%bs]!=value[j]) { ++bad;break; }
+                balance+=value[j]!=0;
+            }
+        }
+        for(k=m->ptr[i];k<m->ptr[i+1] && !bad;++k)
+            for(q=0;q<bs*bs;++q) balance-=m->val[(size_t)k*bs*bs+q]!=0;
+        if(balance) ++bad;
+    }
+    return !bad;
+}
+
 /* Gauss-Jordan with partial pivoting; a is destroyed. */
 static int lis_sa_invert(double *a,double *inv,int n)
 {

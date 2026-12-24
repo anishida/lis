@@ -73,11 +73,11 @@ typedef struct {
     cl_kernel smooth,restrict_kernel,prolong,block,coarse_kernel;
     cl_kernel restrict_fused,smooth_fused,sell_fp32;
     size_t sell_fp32_local,sell_calls;
-    int sa_levels,sa_degree;
+    int sa_levels,sa_degree,sa_outer; /* sa_outer: level 0 serves the resident SpMV */
     lis_opencl_sa_level sa_level[LIS_MFAMG_SA_MAX_LEVELS];
     cl_kernel sa_spmv,sa_spmv_fp32,sa_smooth,sa_smooth_fp32,sa_dense;
     cl_mem sa_inv;
-    size_t sa_calls;
+    size_t sa_calls,sa_outer_calls;
     size_t smooth_fused_calls;
     size_t restrict_direct_calls,restrict_fused_calls;
     cl_mem coarse_lu,coarse_pivots,coarse_failed;

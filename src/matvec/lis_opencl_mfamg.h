@@ -419,6 +419,7 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     if(v && v->sa) {
         if(p->ready || !lis_opencl_state_init(s)) return 0;
         if(!lis_opencl_sa_setup(s,v->sa)) { lis_opencl_amg_destroy(s);return 0; }
+        p->sa_outer=v->sa_is_operator && p->sa_levels>1 && !p->sa_level[0].A.fp32;
         p->ready=1;
         return 1;
     }

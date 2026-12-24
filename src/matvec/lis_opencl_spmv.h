@@ -153,9 +153,13 @@ miss:
     lis_opencl_sell_cache_release(&s->cl,c);return 0;
 }
 
+static inline int lis_opencl_sa_product(lis_opencl_state *s,const lis_opencl_sa_op *op,
+    double cu,cl_mem u,double sign,cl_mem x,cl_mem y);
+
 /* Bound on the SELL packing and mirror estimate: LIS_OPENCL_SELL_MAX_MB, else
- * a quarter of the device memory but never below the former 128 MiB. A buffer
- * that still cannot be created leaves the CSR path in place. */
+ * half of the device memory but never below the former 128 MiB. The estimate
+ * counts the host copy as well, so the device mirror itself stays near a
+ * quarter of the memory. A buffer that still cannot be created leaves the CSR path in place. */
 static inline uint64_t lis_opencl_sell_limit_bytes(const char *text,uint64_t memory)
 {
     uint64_t bytes=LIS_SELL_DEFAULT_BYTES;
@@ -166,7 +170,7 @@ static inline uint64_t lis_opencl_sell_limit_bytes(const char *text,uint64_t mem
             return (uint64_t)mib*1024*1024;
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: invalid SELL_MAX_MB; using the default\n");
     }
-    if(memory/4>bytes) bytes=memory/4;
+    if(memory/2>bytes) bytes=memory/2;
     return bytes;
 }
 static inline uint64_t lis_opencl_sell_limit(const lis_opencl_state *s)
@@ -290,6 +294,13 @@ static inline int lis_opencl_spmv_device_raw(lis_opencl_state *s, int n,
         return 0;
     for (i = 0; i < 3; ++i)
         if (!s->buffers[i] || !s->valid[i]) return 0;
+    /* The finest smoothed-aggregation level is the same matrix in block SELL
+     * form; a second SELL mirror would only cost memory and setup time. */
+    if(s->spmv_policy==4 && !completion && s->amg.sa_outer && s->amg.sa_level[0].n==n &&
+       lis_opencl_sa_product(s,&s->amg.sa_level[0].A,0.,NULL,1.,x,y)) {
+        ++s->amg.sa_outer_calls;
+        return 1;
+    }
     if(s->spmv_policy==4){
         int result=lis_opencl_sell_device(s,n,x,y,completion);
         if(result)return result>0;

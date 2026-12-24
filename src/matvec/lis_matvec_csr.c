@@ -162,6 +162,9 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
         fprintf(stderr,"LIS OpenCL: SELL launches=%zu builds=%zu refreshes=%zu fallback=%zu C=%d sigma=%d slots=%d cache_hits=%zu\n",
             state->sell_calls,state->sell_builds,state->sell_refreshes,state->sell_fallbacks,
             state->sell_c,state->sell_sigma,state->sell_slots,state->sell_cache_hits);
+    if(lis_opencl_verbose() && state->amg.sa_outer_calls)
+        fprintf(stderr,"LIS OpenCL: resident SpMV from the finest MFAMG level launches=%zu\n",
+            state->amg.sa_outer_calls);
     if(lis_opencl_verbose() && (state->amg.coarse_gpu_calls || state->amg.coarse_cpu_calls))
         fprintf(stderr,"LIS OpenCL: MFAMG coarse launches gpu=%zu cpu=%zu\n",
             state->amg.coarse_gpu_calls,state->amg.coarse_cpu_calls);

@@ -1229,6 +1229,18 @@ static int test_amg_smoothed(lis_opencl_state *s)
             CHECK(h && h->nlevels>1);
             lis_mfamg_sa_apply(h,b,ref);
             v.sa=h;
+            CHECK(lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));
+            val[nnz/2]+=1;CHECK(!lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));val[nnz/2]-=1;
+            CHECK(!lis_sa_matches_csr(&h->level[0].A,n-1,ptr,idx,val));
+            { /* a dropped entry must be noticed too */
+                int extra=0;
+                while(extra<n && h->level[0].A.val[extra]!=0) ++extra;
+                if(bs>1 && extra<n) {
+                    h->level[0].A.val[extra]=1;
+                    CHECK(!lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));
+                    h->level[0].A.val[extra]=0;
+                }
+            }
             for(fp32=0;fp32<2;++fp32) {
                 double worst=0,top=0;
                 CHECK(!setenv("LIS_OPENCL_MFAMG_STORAGE",fp32?"fp32":"fp64",1));
@@ -3559,11 +3571,13 @@ static int test_sell_host_refresh(void)
         const uint64_t mib=1024*1024,gib=1024*mib;
         if(lis_opencl_sell_limit_bytes(NULL,0)!=128*mib ||
            lis_opencl_sell_limit_bytes(NULL,256*mib)!=128*mib ||
-           lis_opencl_sell_limit_bytes("",8*gib)!=2*gib ||
+           /* 21.9M slots, 283k rows on a 2000 MiB device: host plus device */
+           lis_opencl_sell_limit_bytes(NULL,2000*mib)<UINT64_C(21861504)*24+UINT64_C(21718350)*4+UINT64_C(282576)*16 ||
+           lis_opencl_sell_limit_bytes("",8*gib)!=4*gib ||
            lis_opencl_sell_limit_bytes("3",8*gib)!=3*mib ||
-           lis_opencl_sell_limit_bytes("3x",8*gib)!=2*gib ||
-           lis_opencl_sell_limit_bytes("0",8*gib)!=2*gib ||
-           lis_opencl_sell_limit_bytes("-5",8*gib)!=2*gib) goto done;
+           lis_opencl_sell_limit_bytes("3x",8*gib)!=4*gib ||
+           lis_opencl_sell_limit_bytes("0",8*gib)!=4*gib ||
+           lis_opencl_sell_limit_bytes("-5",8*gib)!=4*gib) goto done;
     }
     ok=1;
 done:

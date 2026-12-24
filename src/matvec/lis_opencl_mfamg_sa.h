@@ -38,6 +38,9 @@ static inline int lis_opencl_sa_matrix(lis_opencl_state *s,const lis_sa_bsr *a,i
     long long slots=0;
     if(!rows || !offset) goto done;
     for(i=0;i<a->nr;++i) rows[i]=(lis_sell_row){i,a->ptr[i+1]-a->ptr[i]};
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for(b=0;b<a->nr;b+=LIS_SA_SIGMA)
         qsort(rows+b,(size_t)(a->nr-b<LIS_SA_SIGMA?a->nr-b:LIS_SA_SIGMA),sizeof(*rows),lis_sell_compare);
     for(i=0;i<slices;++i) {
@@ -48,6 +51,9 @@ static inline int lis_opencl_sa_matrix(lis_opencl_state *s,const lis_sa_bsr *a,i
     offset[slices]=(int)slots;
     idx=calloc((size_t)slots+1,sizeof(int));val=calloc((size_t)slots*size+1,sizeof(double));
     if(!idx || !val) goto done;
+#ifdef _OPENMP
+#pragma omp parallel for private(j,p,q) schedule(static)
+#endif
     for(i=0;i<a->nr;++i) for(j=0;j<rows[i].len;++j) {
         int from=a->ptr[rows[i].row]+j;
         size_t slot=(size_t)offset[i/c]+(size_t)j*c,to;
