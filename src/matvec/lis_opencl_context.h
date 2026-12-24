@@ -457,7 +457,7 @@ static inline void lis_opencl_sell_cache_publish(lis_opencl_state *s,int finishe
     if(rows>INT_MAX || nnz>INT_MAX || s->sizes[2]!=nnz*sizeof(double))return;
     nslices=(rows+s->sell_c-1)/s->sell_c;
     bytes=(uint64_t)s->sizes[0]+s->sizes[1]+nnz*sizeof(int)+
-        (nslices+1+rows+(uint64_t)s->sell_slots)*sizeof(int)+
+        (nslices+1+2*rows+(uint64_t)s->sell_slots)*sizeof(int)+
         2*(uint64_t)s->sell_slots*sizeof(double);
     if(bytes>UINT64_C(64)*1024*1024)return;
     for(i=0;i<2;++i){
@@ -693,6 +693,22 @@ static int lis_opencl_csr_upload_policy(const char *mode)
     return LIS_CL_CSR_UPLOAD_WRITE;
 }
 
+/* SELL is the default SpMV of a single device. MPI and multi-device runs, and
+ * an explicit request for a fused CSR SpMV, keep scalar CSR. A matrix that
+ * exceeds the SELL size or padding limit falls back to scalar CSR later. */
+static const char *lis_opencl_spmv_default(void)
+{
+#if defined(USE_MPI)
+    return "scalar";
+#else
+    const char *cg=getenv("LIS_OPENCL_CG_FUSED_SPMV");
+    const char *bicg=getenv("LIS_OPENCL_BICGSTAB_FUSED_SPMV");
+    if(getenv("LIS_OPENCL_DEVICES") || (cg && !strcmp(cg,"1")) || (bicg && !strcmp(bicg,"1")))
+        return "scalar";
+    return "sell";
+#endif
+}
+
 /* Keep failed discovery local to this state. A new solve or device slot
  * can still retry, so no process-wide negative cache is needed. The two
  * discovery callbacks also allow tests without an installed runtime. */
@@ -716,7 +732,7 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
         else if(reduce && strcmp(reduce,"portable")) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid reduction policy; using portable\n");
         }
-        /* Scalar remains the default until real hardware tuning is available. */
+        if(!policy || !*policy) policy=lis_opencl_spmv_default();
         s->spmv_policy=0;
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
         else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
