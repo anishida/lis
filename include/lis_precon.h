@@ -179,6 +179,7 @@ extern void lis_precon_operator_row_source_destroy(
 	extern LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern LIS_INT lis_psolveh_iluk_bsr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
+	extern LIS_INT lis_psolveh_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 
 /*******************/
 /* SSOR            */
