@@ -227,7 +227,8 @@ static int lis_opencl_precon_execution_key(unsigned char *dst,size_t *used,size_
         "LIS_OPENCL_FSAI_REFRESH_MAX_AGE","LIS_OPENCL_FSAI_BUILD_THREADS",
         "LIS_OPENCL_ISAI_LS","LIS_OPENCL_ISAI_LS_BUDGET_PCT",
         "LIS_OPENCL_ISAI_RESIDUAL_CORRECTION","LIS_OPENCL_TRIAL_MAXITER",
-        "LIS_OPENCL_PRECON_AUTO","LIS_OPENCL_PROFILE","LIS_OPENCL_VERBOSE"
+        "LIS_OPENCL_PRECON_AUTO","LIS_OPENCL_PROFILE","LIS_OPENCL_VERBOSE",
+        "LIS_OPENCL_LOCAL_SIZE"
     };
     size_t i,n;
     for(i=0;i<sizeof(names)/sizeof(names[0]);++i){
