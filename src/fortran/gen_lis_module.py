@@ -42,7 +42,8 @@ SKIP = re.compile(r"""^(lis_printf|lis_free2|lis_debug_trace_func|lis_date
 
 # Bound privately as c_<name>; the public wrapper is in the template
 WRAPPED = """lis_vector_duplicate lis_vector_destroy lis_vector_get_range
-lis_vector_set_external lis_matrix_destroy lis_matrix_get_range
+lis_vector_is_null lis_vector_set_external
+lis_matrix_destroy lis_matrix_get_range
 lis_matrix_set_blocksize lis_matrix_malloc_csr lis_matrix_set_csr
 lis_matrix_set_csr_external lis_matrix_set_csr_values_external
 lis_solver_destroy lis_esolver_destroy lis_solver_get_solvername

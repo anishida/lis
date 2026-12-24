@@ -163,9 +163,12 @@ SUBROUTINE test_vector()
   LIS_SCALAR_TYPE, ALLOCATABLE, TARGET :: mine(:)
   REAL(LIS_REAL) :: r
 
+  CALL check(lis_vector_is_null(x) == LIS_TRUE, "new handle is null")
   ierr = lis_vector_create(LIS_COMM_WORLD, x)
+  CALL check(lis_vector_is_null(x) == LIS_TRUE, "vector without size is null")
   ierr = lis_vector_set_size(x, 0_LIS_INT, n)
   CALL check(ierr == LIS_SUCCESS, "vector_set_size")
+  CALL check(lis_vector_is_null(x) == LIS_FALSE, "vector is not null")
   ierr = lis_vector_get_size(x, ln, gn)
   ierr = lis_vector_get_range(x, is, ie)
   CALL check(gn == n .AND. ie - is == ln, "vector size and range")
@@ -199,9 +202,7 @@ SUBROUTINE test_vector()
   CALL check(mine(1) == s(21_LIS_INT), "external storage is shared")
 
   ierr = lis_vector_destroy(y)
-  ! The component of a handle is private
-  CALL check(.NOT. C_ASSOCIATED(TRANSFER(y, C_NULL_PTR)), &
-             "destroy resets the handle")
+  CALL check(lis_vector_is_null(y) == LIS_TRUE, "destroy resets the handle")
   ierr = lis_vector_destroy(y)
   CALL check(ierr == LIS_SUCCESS, "second destroy")
   DEALLOCATE (mine)
@@ -355,14 +356,18 @@ SUBROUTINE test_solve()
   CHARACTER(20) :: name
   CHARACTER(2) :: short
 
+  CALL check(lis_matrix_is_null(A) == LIS_TRUE, "new matrix is null")
   CALL laplace_matrix(A)
+  CALL check(lis_matrix_is_null(A) == LIS_FALSE, "matrix is not null")
   ierr = lis_vector_duplicate(A, u)
   ierr = lis_vector_duplicate(A, b)
   ierr = lis_vector_duplicate(A, x)
   CALL ramp(u)
   ierr = lis_matvec(A, u, b)
 
+  CALL check(lis_solver_is_null(solver) == LIS_TRUE, "new solver is null")
   ierr = lis_solver_create(solver)
+  CALL check(lis_solver_is_null(solver) == LIS_FALSE, "solver is not null")
   ierr = lis_solver_set_option("-i cg -p jacobi -tol 1.0e-12   ", solver)
   CALL check(ierr == LIS_SUCCESS, "set_option")
   counter = 0
@@ -395,10 +400,12 @@ SUBROUTINE test_solve()
              diag%attempts >= 1, "sequence diagnostics")
 
   ierr = lis_solver_destroy(solver)
+  CALL check(lis_solver_is_null(solver) == LIS_TRUE, "solver is destroyed")
   ierr = lis_vector_destroy(u)
   ierr = lis_vector_destroy(b)
   ierr = lis_vector_destroy(x)
   ierr = lis_matrix_destroy(A)
+  CALL check(lis_matrix_is_null(A) == LIS_TRUE, "matrix is destroyed")
 END SUBROUTINE test_solve
 
 ! Local rows of the Laplace matrix in CSR

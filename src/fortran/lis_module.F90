@@ -965,6 +965,7 @@ END INTERFACE
 PUBLIC :: lis_initialize
 PUBLIC :: lis_vector_create, lis_vector_duplicate, lis_vector_destroy
 PUBLIC :: lis_vector_get_range, lis_vector_set_external
+PUBLIC :: lis_vector_is_null, lis_matrix_is_null, lis_solver_is_null
 PUBLIC :: lis_matrix_create, lis_matrix_destroy, lis_matrix_get_range
 PUBLIC :: lis_matrix_set_blocksize, lis_matrix_import_csr
 PUBLIC :: lis_matrix_set_csr, lis_matrix_set_csr_values_external
@@ -1014,7 +1015,6 @@ PUBLIC :: lis_vector_unset
 PUBLIC :: lis_vector_print
 PUBLIC :: lis_vector_scatter
 PUBLIC :: lis_vector_gather
-PUBLIC :: lis_vector_is_null
 PUBLIC :: lis_vector_swap
 PUBLIC :: lis_vector_copy
 PUBLIC :: lis_vector_axpy
@@ -1641,12 +1641,12 @@ INTERFACE
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_vector_gather
 
-  FUNCTION lis_vector_is_null(v) &
+  FUNCTION c_lis_vector_is_null(v) &
     RESULT(ans) BIND(C, NAME="lis_vector_is_null")
     IMPORT
     TYPE(LIS_VECTOR), VALUE :: v
     INTEGER(LIS_INT) :: ans
-  END FUNCTION lis_vector_is_null
+  END FUNCTION c_lis_vector_is_null
 
   FUNCTION lis_vector_swap(vsrc, vdst) &
     RESULT(ans) BIND(C, NAME="lis_vector_swap")
@@ -5548,6 +5548,15 @@ FUNCTION lis_vector_destroy(vec) RESULT(ierr)
   vec%ptr = C_NULL_PTR
 END FUNCTION lis_vector_destroy
 
+!> LIS_TRUE if v is not created, is destroyed, or has no size yet
+FUNCTION lis_vector_is_null(v) RESULT(ans)
+  TYPE(LIS_VECTOR), INTENT(IN) :: v
+  INTEGER(LIS_INT) :: ans
+
+  ans = LIS_TRUE
+  IF (C_ASSOCIATED(v%ptr)) ans = c_lis_vector_is_null(v)
+END FUNCTION lis_vector_is_null
+
 !> 1-based; the local rows are is, ..., ie-1
 FUNCTION lis_vector_get_range(v, is, ie) RESULT(ierr)
   TYPE(LIS_VECTOR), INTENT(IN) :: v
@@ -5588,6 +5597,15 @@ FUNCTION lis_matrix_destroy(A) RESULT(ierr)
   IF (C_ASSOCIATED(A%ptr)) ierr = c_lis_matrix_destroy(A)
   A%ptr = C_NULL_PTR
 END FUNCTION lis_matrix_destroy
+
+!> LIS_TRUE if A is not created or is destroyed. Not in the C API.
+FUNCTION lis_matrix_is_null(A) RESULT(ans)
+  TYPE(LIS_MATRIX), INTENT(IN) :: A
+  INTEGER(LIS_INT) :: ans
+
+  ans = LIS_TRUE
+  IF (C_ASSOCIATED(A%ptr)) ans = LIS_FALSE
+END FUNCTION lis_matrix_is_null
 
 !> 1-based; the local rows are is, ..., ie-1
 FUNCTION lis_matrix_get_range(A, is, ie) RESULT(ierr)
@@ -5803,6 +5821,15 @@ FUNCTION lis_solver_destroy(solver) RESULT(ierr)
   IF (C_ASSOCIATED(solver%ptr)) ierr = c_lis_solver_destroy(solver)
   solver%ptr = C_NULL_PTR
 END FUNCTION lis_solver_destroy
+
+!> LIS_TRUE if solver is not created or is destroyed. Not in the C API.
+FUNCTION lis_solver_is_null(solver) RESULT(ans)
+  TYPE(LIS_SOLVER), INTENT(IN) :: solver
+  INTEGER(LIS_INT) :: ans
+
+  ans = LIS_TRUE
+  IF (C_ASSOCIATED(solver%ptr)) ans = LIS_FALSE
+END FUNCTION lis_solver_is_null
 
 FUNCTION lis_esolver_destroy(esolver) RESULT(ierr)
   TYPE(LIS_ESOLVER), INTENT(INOUT) :: esolver
