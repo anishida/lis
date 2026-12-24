@@ -14,6 +14,8 @@ Lis provides facilities for:
 
 * NUMA aware hybrid implementation with MPI and OpenMP
 
+* GPU/accelerator support via OpenCL
+
 * Exchangeable dense and sparse matrix storage formats
 
 * Basic linear algebra operations for dense and sparse matrices
@@ -32,12 +34,13 @@ Lis provides facilities for:
 Installing Lis requires a C compiler. If you wish to use the Fortran
 interface, a Fortran compiler is needed, and the algebraic multigrid
 preconditioner requires a Fortran 90 compiler. For parallel computing
-environments, an OpenMP or an MPI library is necessary. Lis supports
-both the Harwell-Boeing and Matrix Market formats for importing and
-exporting user data.
+environments, an OpenMP or an MPI library is necessary. In addition,
+GPU/accelerator support via OpenCL is available when built with an
+OpenCL library. Lis supports both the Harwell-Boeing and Matrix Market
+formats for importing and exporting user data.
 
 
-See PDF files in directory doc for full description.
+See PDF and Markdown files in directory doc for full description.
 
 
 Fortran module
