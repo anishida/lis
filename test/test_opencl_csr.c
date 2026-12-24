@@ -197,19 +197,18 @@ done:
     return ok;
 }
 
-/* The portable FP64 DOT/NRM2 reduction takes 8 to 32 entries
- * per work-item. Cover block tails, several passes, several
+/* FP64 DOT/NRM2 uses a two-entry tree below 32768 entries and a 32-entry
+ * kernel from there. Cover block tails, several passes, several
  * work-group widths and values that naive squaring cannot handle. */
 static int test_wide_reduction(lis_opencl_state *s)
 {
     enum { N=131073, KINDS=11 };
-    /* The chain length changes at 16384 and 32768 for local width 128. */
-    const int lengths[]={1,31,33,4097,16383,16385,32767,32769,N};
+    const int lengths[]={1,31,33,4097,8193,32767,32768,32769,N};
     const int nl=(int)(sizeof(lengths)/sizeof(lengths[0]));
     double *x=NULL,*y=NULL,dot,norm;
     cl_mem dx=NULL,dy=NULL;
     cl_int err;
-    size_t widths[3],saved=0;
+    size_t widths[3],saved=0,saved_wide=0;
     int i,j,k,w,n,ok=0;
     x=malloc(N*sizeof(*x)); y=malloc(N*sizeof(*y));
     if(!x || !y) goto done;
@@ -219,7 +218,8 @@ static int test_wide_reduction(lis_opencl_state *s)
     if(err!=CL_SUCCESS || !dy) goto done;
     CHECK(lis_opencl_vec_nrm2(s,1,dx,&norm)); /* initialize the reduction */
     saved=s->reduction_local;
-    CHECK(saved>0);
+    saved_wide=s->reduction_wide_local;
+    CHECK(saved>0 && saved_wide>0);
     widths[0]=saved; widths[1]=saved<2?saved:2; widths[2]=saved<16?saved:16;
     for(k=0;k<KINDS;++k) {
         for(j=0;j<nl;++j) {
@@ -250,6 +250,7 @@ static int test_wide_reduction(lis_opencl_state *s)
             CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,n*sizeof(*y),y,0,NULL,NULL)==CL_SUCCESS);
             for(w=0;w<3;++w) {
                 s->reduction_local=widths[w];
+                s->reduction_wide_local=widths[w]<saved_wide?widths[w]:saved_wide;
                 CHECK(lis_opencl_vec_nrm2(s,n,dx,&norm));
                 /* Inf with NaN may give either; it must not look finite. */
                 if(k==10) CHECK(!isfinite(norm));
@@ -263,12 +264,14 @@ static int test_wide_reduction(lis_opencl_state *s)
                 }
             }
             s->reduction_local=saved;
+            s->reduction_wide_local=saved_wide;
         }
     }
     ok=1;
     puts("PASS: wide FP64 DOT/NRM2 reductions, tails, passes, widths and extreme values");
 done:
     if(saved) s->reduction_local=saved;
+    if(saved_wide) s->reduction_wide_local=saved_wide;
     if(s->queue) s->cl.clFinish(s->queue);
     if(dy) s->cl.clReleaseMemObject(dy);
     if(dx) s->cl.clReleaseMemObject(dx);

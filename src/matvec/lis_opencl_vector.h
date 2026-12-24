@@ -176,7 +176,7 @@ static inline int lis_opencl_bicg_direction_jacobi(lis_opencl_state *s,int n,
 
 /* Probe the optional compiler in an isolated program once per solve.
  * Restrict this first implementation to selected OpenCL C 3.x.
- * Portable DOT and stable scaled NRM2 never depend on this program. */
+ * Portable DOT and stable hypot NRM2 never depend on this program. */
 static inline void lis_opencl_subgroup_disable(lis_opencl_state *s)
 {
     if(s->subgroup_dot) s->cl.clReleaseKernel(s->subgroup_dot);
@@ -223,6 +223,12 @@ static inline int lis_opencl_reduction_init(lis_opencl_state *s)
         s->vec_reduce=s->cl.clCreateKernel(s->program,"lis_vec_reduce",&err);
         if(err!=CL_SUCCESS || !s->vec_reduce) return 0;
     }
+    if(!s->vec_reduce_wide) {
+        s->vec_reduce_wide=s->cl.clCreateKernel(s->program,"lis_vec_reduce_wide",&err);
+        if(err!=CL_SUCCESS || !s->vec_reduce_wide) return 0;
+    }
+    s->reduction_wide_local=lis_opencl_local_width(s,s->vec_reduce_wide,128,sizeof(cl_double));
+    if(!s->reduction_wide_local) return 0;
     s->reduction_local=lis_opencl_local_width(s,s->vec_reduce,128,sizeof(cl_double));
     return s->reduction_local!=0;
 }
@@ -366,24 +372,18 @@ static inline int lis_opencl_optional_prepare(lis_opencl_state *s,cl_kernel *ker
     return lis_opencl_reduction_reserve(s,groups*components*batches);
 }
 
-/* Entries per work-item in each pass; the subgroup dot kernel takes two. */
-#define LIS_OPENCL_SUBGROUP_PER_ITEM 2
-
-/* Portable reduction: 8 entries for short vectors, up to 32 once at least
- * 16 work-groups remain busy. Measured on a Quadro K1100M, where 32 entries
- * made 10k-element reductions slower than the previous two-entry tree. */
-static inline size_t lis_opencl_reduce_per_item(size_t n,size_t local)
-{
-    size_t per=8;
-    while(per<32 && n/(2*per*local)>=8) per*=2;
-    return per;
-}
+/* Entries per work-item in each pass. WIDE must match LIS_REDUCE_PER_ITEM in
+ * lis_opencl_kernels.h. Short vectors keep the two-entry tree: on a Quadro
+ * K1100M the wide kernel was slower at 10k entries and faster from 90k. */
+#define LIS_OPENCL_REDUCE_PER_ITEM 2
+#define LIS_OPENCL_REDUCE_WIDE_PER_ITEM 32
+#define LIS_OPENCL_REDUCE_WIDE_MIN 32768
 
 /* Every reduction pass is queued on GPU; only one scalar is read to host. */
 static inline int lis_opencl_vec_reduce_impl(lis_opencl_state *s,int n,int norm,
     cl_mem x,cl_mem y,double *result,cl_kernel kernel,size_t local,size_t per_item)
 {
-    cl_int count, mode, per;
+    cl_int count, mode;
     cl_double scalar;
     cl_mem inx = x, iny = y, out;
     size_t groups, global, block;
@@ -397,7 +397,6 @@ static inline int lis_opencl_vec_reduce_impl(lis_opencl_state *s,int n,int norm,
     if (!lis_opencl_reduction_reserve(s, groups)) return 0;
     count = (cl_int)n;
     mode = (cl_int)norm;
-    per = (cl_int)per_item;
     for (;;) {
         out = s->reduction[slot];
         global = groups * local;
@@ -407,9 +406,6 @@ static inline int lis_opencl_vec_reduce_impl(lis_opencl_state *s,int n,int norm,
             s->cl.clSetKernelArg(kernel, 3, sizeof(iny), &iny) != CL_SUCCESS ||
             s->cl.clSetKernelArg(kernel, 4, sizeof(out), &out) != CL_SUCCESS ||
             s->cl.clSetKernelArg(kernel, 5, local * sizeof(cl_double), NULL) != CL_SUCCESS ||
-            /* Only the portable kernel takes the chain length. */
-            (kernel == s->vec_reduce &&
-             s->cl.clSetKernelArg(kernel, 6, sizeof(per), &per) != CL_SUCCESS) ||
             s->cl.clEnqueueNDRangeKernel(s->queue, kernel, 1, NULL,
                                         &global, &local, 0, NULL, NULL) != CL_SUCCESS)
             return 0;
@@ -432,18 +428,21 @@ static inline int lis_opencl_vec_reduce(lis_opencl_state *s,int n,int norm,
     if(!s || s->disabled || n<0 || !result || (norm!=0 && norm!=1)) return 0;
     if(!n) { *result=0; return 1; }
     if(!x || !y || !lis_opencl_state_init(s)) return 0;
-    /* NRM2 stays on the overflow-safe scaled reduction. */
+    /* NRM2 stays on the overflow-safe hypot tree. */
     if(!norm && lis_opencl_subgroup_init(s)) {
         if(lis_opencl_vec_reduce_impl(s,n,norm,x,y,result,s->subgroup_dot,s->subgroup_dot_local,
-                                      LIS_OPENCL_SUBGROUP_PER_ITEM)) {
+                                      LIS_OPENCL_REDUCE_PER_ITEM)) {
             ++s->subgroup_dot_calls;return 1;
         }
         /* Only scratch has been written; restart with original input. */
         lis_opencl_subgroup_disable(s);
     }
-    return lis_opencl_reduction_init(s) &&
-        lis_opencl_vec_reduce_impl(s,n,norm,x,y,result,s->vec_reduce,s->reduction_local,
-                                   lis_opencl_reduce_per_item((size_t)n,s->reduction_local));
+    if(!lis_opencl_reduction_init(s)) return 0;
+    if(n>=LIS_OPENCL_REDUCE_WIDE_MIN)
+        return lis_opencl_vec_reduce_impl(s,n,norm,x,y,result,s->vec_reduce_wide,
+                   s->reduction_wide_local,LIS_OPENCL_REDUCE_WIDE_PER_ITEM);
+    return lis_opencl_vec_reduce_impl(s,n,norm,x,y,result,s->vec_reduce,
+               s->reduction_local,LIS_OPENCL_REDUCE_PER_ITEM);
 }
 
 static inline int lis_opencl_vec_dot(lis_opencl_state *s, int n, cl_mem x,
@@ -495,8 +494,7 @@ static inline int lis_opencl_vec_axpy_norm(lis_opencl_state *s,int n,double alph
         *norm=scalar;
     } else if(!lis_opencl_vec_reduce_impl(s,(int)groups,1,out,out,norm,
                                           s->vec_reduce,s->reduction_local,
-                                          lis_opencl_reduce_per_item((size_t)n,
-                                              s->reduction_local))) return 0;
+                                          LIS_OPENCL_REDUCE_PER_ITEM)) return 0;
     ++s->axpy_norm_calls;
     return 1;
 }
