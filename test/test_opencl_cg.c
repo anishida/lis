@@ -654,8 +654,8 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block,int near)
     snprintf(options,sizeof(options),"-i %s -p mfamg -restart 8 %s "
         "-maxiter 150 -maxiter_noimp 0 -tol 1e-12 -scale none -print none "
         "-mfamg_block_size %d -mfamg_vcycle_smooth_steps 2",
-        flexible==2?"fgmres":flexible?"fgcrodr":"gcrodr",
-        flexible==2?"":flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",block);
+        flexible==3?"cg":flexible==2?"fgmres":flexible?"fgcrodr":"gcrodr",
+        flexible>=2?"":flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",block);
     if(lis_solver_create(&solver) || lis_solver_set_option(options,solver) ||
        lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
     for(i=0;i<N;++i) {
@@ -697,7 +697,7 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block,int near)
             rn=hypot(rn,b->value[i]-ax);bn=hypot(bn,b->value[i]);
         }
         if(!isfinite(rn) || !(bn>0) || rn/bn>1e-10) goto done;
-        if(flexible==2)continue; /* Ordinary FGMRES has no recycle invariants. */
+        if(flexible>=2)continue; /* Ordinary FGMRES and CG have no recycle invariants. */
         if(flexible) {
             if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
                lis_fgcrodr_get_policy_stats(solver,&cross,NULL,NULL,NULL) ||
@@ -724,7 +724,7 @@ done:
     if(b) lis_vector_destroy(b);
     if(A) lis_matrix_destroy(A);
     fprintf(rc?stderr:stdout,"%s: %s MFAMG block=%d%s\n",rc?"FAIL":"PASS",
-        flexible==2?"ordinary FGMRES":flexible?"FGCRO-DR recycle":"GCRO-DR recycle",block,
+        flexible==3?"ordinary CG":flexible==2?"ordinary FGMRES":flexible?"FGCRO-DR recycle":"GCRO-DR recycle",block,
         near?" near-nullspace":"");
     return rc;
 }
@@ -1028,12 +1028,14 @@ int main(int argc,char **argv)
         {
             /* Ordinary FGMRES is resident only with its own opt-in, and a
              * near-nullspace only with the MFAMG one. */
-            const char *gmres=getenv("LIS_OPENCL_GMRES");
+            const char *gmres=getenv("LIS_OPENCL_GMRES"),*cg=getenv("LIS_OPENCL_CG");
             const char *near=getenv("LIS_OPENCL_MFAMG_NEAR_NULLSPACE");
             int on=near && !strcmp(near,"1");
             for(method=0;method<2;++method)
                 rc|=recycle_mfamg_sequence(strict && on,method,1,1);
             rc|=recycle_mfamg_sequence(strict && on && gmres && !strcmp(gmres,"1"),2,1,1);
+            for(pc=0;pc<2;++pc) /* scalar and block smoothing, both bases */
+                rc|=recycle_mfamg_sequence(strict && (on || !pc) && cg && !strcmp(cg,"1"),3,pc?4:1,pc);
         }
         lis_finalize();return rc;
     }

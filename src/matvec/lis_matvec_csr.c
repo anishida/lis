@@ -536,7 +536,10 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             why="preconditioner has no device implementation";
         else if(precon!=LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) why="additive Schwarz (-adds)";
         else if(ilu && method==0) why="ILU with CG";
-        else if(amg && method!=3) why="MFAMG needs -i fgmres";
+        /* The V-cycle is symmetric (equal pre- and post-smoothing), so CG may
+         * use it; the ILUTP composite and the binary32 solvers may not. */
+        else if(amg && method!=3 && (method!=0 || composite || lis_opencl_current_scope->precision))
+            why="MFAMG needs -i fgmres, or -i cg with FP64";
         if(why) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: not offloaded: %s\n",why);
             return 0;

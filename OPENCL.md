@@ -453,11 +453,12 @@ Use ordinary LIS options:
 -i bicgstab -p jacobi -scale none -print none -maxiter_noimp 0
 -i gmres    -p ilut   -scale none -print none -maxiter_noimp 0
 -i fgmres   -p mfamg  -scale none -print none -maxiter_noimp 0
+-i cg       -p mfamg  -scale none -print none -maxiter_noimp 0
 ```
 
 | Path | Implemented experimental subset |
 | --- | --- |
-| CG/PCG | Identity/Jacobi, SPD assumed, positive reciprocal diagonal |
+| CG/PCG | Identity/Jacobi/supported MFAMG V-cycle (FP64 only), SPD assumed, positive reciprocal diagonal |
 | BiCGSTAB | Identity/Jacobi/eligible ILU/ILUT(P), deterministic shadow residual |
 | GMRES | Restarted Arnoldi basis, fixed native precon, restart <= 128 |
 | FGMRES | Stored preconditioned basis, fixed native precon or supported MFAMG V-cycle; no application stop hook |
