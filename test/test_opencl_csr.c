@@ -2,6 +2,7 @@
 #include "../src/matvec/lis_matvec_opencl.h"
 #include "../src/matvec/lis_opencl_multigpu.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 
 static int matches(const double *y, const double *expected, int n)
@@ -193,6 +194,89 @@ done:
     if(s->queue) s->cl.clFinish(s->queue);
     if(dy) s->cl.clReleaseMemObject(dy);
     if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* FP64 DOT/NRM2 uses a two-entry tree below 32768 entries and a 32-entry
+ * kernel from there. Cover block tails, several passes, several
+ * work-group widths and values that naive squaring cannot handle. */
+static int test_wide_reduction(lis_opencl_state *s)
+{
+    enum { N=131073, KINDS=11 };
+    const int lengths[]={1,31,33,4097,8193,32767,32768,32769,N};
+    const int nl=(int)(sizeof(lengths)/sizeof(lengths[0]));
+    double *x=NULL,*y=NULL,dot,norm;
+    cl_mem dx=NULL,dy=NULL;
+    cl_int err;
+    size_t widths[3],saved=0,saved_wide=0;
+    int i,j,k,w,n,ok=0;
+    x=malloc(N*sizeof(*x)); y=malloc(N*sizeof(*y));
+    if(!x || !y) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,N*sizeof(*x),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    dy=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,N*sizeof(*y),NULL,&err);
+    if(err!=CL_SUCCESS || !dy) goto done;
+    CHECK(lis_opencl_vec_nrm2(s,1,dx,&norm)); /* initialize the reduction */
+    saved=s->reduction_local;
+    saved_wide=s->reduction_wide_local;
+    CHECK(saved>0 && saved_wide>0);
+    widths[0]=saved; widths[1]=saved<2?saved:2; widths[2]=saved<16?saved:16;
+    for(k=0;k<KINDS;++k) {
+        for(j=0;j<nl;++j) {
+            long double ref=0.0L,ref_dot=0.0L,ref_abs=0.0L;
+            n=lengths[j];
+            for(i=0;i<N;++i) {
+                double v=(double)(i%23-11)+0.25;
+                y[i]=(double)(i%7-3);
+                switch(k) {
+                case 0: x[i]=v; break;
+                case 1: x[i]=v*1e300; break;
+                case 2: x[i]=v*1e-300; break;
+                case 3: x[i]=v*1e-310; break;                /* subnormal */
+                case 4: x[i]=v*(i%3==0?1e200:i%3==1?1e-200:1.0); break;
+                case 5: x[i]=i==n-1?1e307:v; break;         /* large tail */
+                case 6: x[i]=0.0; break;
+                case 7: x[i]=DBL_MAX; break;
+                case 8: x[i]=i==n-1?NAN:v; break;
+                case 9: x[i]=i==n/2?INFINITY:v; break;
+                default: x[i]=i==0?NAN:i==n-1?INFINITY:v; break;
+                }
+            }
+            for(i=0;i<n;++i) {
+                ref=hypotl(ref,(long double)x[i]);
+                if(k==0) { ref_dot+=(long double)x[i]*y[i]; ref_abs+=fabsl((long double)x[i]*y[i]); }
+            }
+            CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,n*sizeof(*x),x,0,NULL,NULL)==CL_SUCCESS);
+            CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,n*sizeof(*y),y,0,NULL,NULL)==CL_SUCCESS);
+            for(w=0;w<3;++w) {
+                s->reduction_local=widths[w];
+                s->reduction_wide_local=widths[w]<saved_wide?widths[w]:saved_wide;
+                CHECK(lis_opencl_vec_nrm2(s,n,dx,&norm));
+                /* Inf with NaN may give either; it must not look finite. */
+                if(k==10) CHECK(!isfinite(norm));
+                else if(isnan(ref)) CHECK(isnan(norm));
+                else if(isinf(ref) || ref>(long double)DBL_MAX) CHECK(isinf(norm) && norm>0);
+                else if(ref==0) CHECK(norm==0);
+                else CHECK(isfinite(norm) && fabsl((long double)norm/ref-1.0L)<=1e-11L);
+                if(k==0) {
+                    CHECK(lis_opencl_vec_dot(s,n,dx,dy,&dot));
+                    CHECK(isfinite(dot) && fabsl((long double)dot-ref_dot)<=1e-12L*(1.0L+ref_abs));
+                }
+            }
+            s->reduction_local=saved;
+            s->reduction_wide_local=saved_wide;
+        }
+    }
+    ok=1;
+    puts("PASS: wide FP64 DOT/NRM2 reductions, tails, passes, widths and extreme values");
+done:
+    if(saved) s->reduction_local=saved;
+    if(saved_wide) s->reduction_wide_local=saved_wide;
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(dy) s->cl.clReleaseMemObject(dy);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    free(y); free(x);
+    if(!ok) fprintf(stderr,"FAIL: wide FP64 reductions\n");
     return ok;
 }
 
@@ -5002,6 +5086,7 @@ int main(int argc, char **argv)
     CHECK(s.matrix_uploads == 9);
     CHECK(test_device_blas(&s));
     CHECK(test_scaled_dot_norm(&s));
+    CHECK(test_wide_reduction(&s));
     CHECK(test_axpy_norm(&s));
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));

@@ -92,7 +92,9 @@ back to CPU. These settings are per process, not per thread.
 
 - FP64 CSR SpMV, COPY, SCALE, AXPY, DOT, stable NRM2 and Jacobi.
 - Multi-pass reductions keep intermediate partials on GPU; only final
-  scalars reach CPU. NRM2 uses hypot instead of naive squaring.
+  scalars reach CPU. NRM2 uses hypot instead of naive squaring. From 32768
+  entries a second kernel accumulates 32 interleaved entries per work-item and
+  scales NRM2 by a power of two.
 - A solve-scoped thread-local context owns queues, compiled kernels,
   buffers, reductions and optional preconditioner plans. Nested solves
   restore the parent scope; mutable resources are released on return.

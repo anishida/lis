@@ -310,6 +310,8 @@ typedef struct {
     int spmv_policy, spmv_group_checked;
     size_t spmv_scalar_calls, spmv_group_calls;
     cl_kernel vec_update, vec_reduce, jacobi, vec_xpay, vec_pair, bicg_direction;
+    cl_kernel vec_reduce_wide;
+    size_t reduction_wide_local;
     cl_kernel cg_pair_jacobi, bicg_direction_jacobi;
     size_t bicg_jacobi_calls;
     cl_kernel cg_spmv_dot;
