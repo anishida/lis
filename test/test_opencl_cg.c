@@ -634,7 +634,7 @@ done:
 /* Qualified scalar/block MFAMG V-cycles with a physical recycle basis.
  * Explicit constant AMG basis is not a nullspace constraint.  With near set
  * the same vector arrives as a near-nullspace, which MFAMG consumes itself
- * and which therefore must not keep the solve on the CPU. */
+ * and which leaves the CPU only with LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1. */
 static int recycle_mfamg_sequence(int strict,int flexible,int block,int near)
 {
     enum { N=96 };
@@ -1025,12 +1025,15 @@ int main(int argc,char **argv)
     if(amg) {
         for(method=0;method<2;++method) for(pc=1;pc<=2;++pc)
             rc|=recycle_mfamg_sequence(strict,method,pc==1?1:4,0);
-        for(method=0;method<2;++method)
-            rc|=recycle_mfamg_sequence(strict,method,1,1);
         {
-            /* Ordinary FGMRES is resident only with its own opt-in. */
+            /* Ordinary FGMRES is resident only with its own opt-in, and a
+             * near-nullspace only with the MFAMG one. */
             const char *gmres=getenv("LIS_OPENCL_GMRES");
-            rc|=recycle_mfamg_sequence(strict && gmres && !strcmp(gmres,"1"),2,1,1);
+            const char *near=getenv("LIS_OPENCL_MFAMG_NEAR_NULLSPACE");
+            int on=near && !strcmp(near,"1");
+            for(method=0;method<2;++method)
+                rc|=recycle_mfamg_sequence(strict && on,method,1,1);
+            rc|=recycle_mfamg_sequence(strict && on && gmres && !strcmp(gmres,"1"),2,1,1);
         }
         lis_finalize();return rc;
     }

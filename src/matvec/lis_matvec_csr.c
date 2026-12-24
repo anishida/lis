@@ -413,12 +413,21 @@ static const char *lis_opencl_block_spd_rejection(LIS_MATRIX A,const double *d)
 /* Called only after the native initial-residual helper succeeded. */
 /* MFAMG consumes the near-nullspace as its interpolation basis and no outer
  * two-level correction is built for it, so the exported hierarchy is the whole
- * preconditioner.  Any other owner of a near-nullspace stays on the CPU. */
+ * preconditioner.  The device V-cycle is opt-in because on a small GPU it is
+ * several times slower than the CPU one.  Any other owner of a near-nullspace
+ * stays on the CPU. */
+static int lis_opencl_near_nullspace_requested(void)
+{
+    const char *e=getenv("LIS_OPENCL_MFAMG_NEAR_NULLSPACE");
+    return e && !strcmp(e,"1");
+}
+
 static int lis_opencl_near_nullspace_blocks(LIS_SOLVER solver)
 {
     return solver->near_nullspace_dim &&
         (solver->near_nullspace_balanced ||
-         solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG);
+         solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+         !lis_opencl_near_nullspace_requested());
 }
 
 /* Why a requested resident Krylov trial cannot take this solve, or NULL. */
@@ -434,7 +443,8 @@ static const char *lis_opencl_krylov_blocker(LIS_SOLVER solver,LIS_VECTOR r,int 
     if(method==1 && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID]==LIS_RANDOM) return "random shadow residual";
     if(solver->monitor || solver->convergence) return "monitor or convergence callback";
     if(solver->nullspace_dim || solver->left_nullspace_dim) return "nullspace projection";
-    if(lis_opencl_near_nullspace_blocks(solver)) return "near-nullspace is offloaded only with -p mfamg";
+    if(lis_opencl_near_nullspace_blocks(solver))
+        return "near-nullspace (offload needs -p mfamg and LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1)";
     if(solver->precision!=LIS_PRECISION_DOUBLE) return "extended precision (-f)";
     if(A->matrix_type!=LIS_MATRIX_CSR) return "non-CSR matrix";
     if(A->is_splited || A->np!=A->n) return "split or distributed matrix";

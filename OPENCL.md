@@ -467,11 +467,14 @@ Use ordinary LIS options:
 | MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense LU, sparse terminal smoother and eligible Star/Schur on GPU; singular dense fallback on CPU |
 | MPI | Local CSR GPU SpMV and opt-in distributed resident Krylov, host-staged packed halos, global scalar reductions and per-rank device selection |
 
-A near-nullspace set with `lis_solver_set_near_nullspace` is the MFAMG
-interpolation basis and does not keep an MFAMG solve on the CPU; with any
-other preconditioner, or with the balanced projected solve, it still does.
-With `LIS_OPENCL_VERBOSE=1` a requested but unsupported solve prints
-`not offloaded:` followed by the reason.
+A near-nullspace set with `lis_solver_set_near_nullspace` keeps a solve on the
+CPU. For MFAMG it is only the interpolation basis of the hierarchy, so the
+device V-cycle can be requested with `LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1`
+(any other preconditioner and the balanced projected solve stay on the CPU).
+The option is off by default: on a Quadro K1100M this V-cycle was 2-3 times
+slower than the CPU on a 3-dof model problem with six rigid body modes. Time
+both on your device. With `LIS_OPENCL_VERBOSE=1` a requested but unsupported
+solve prints `not offloaded:` followed by the reason.
 
 The resident paths require unsplit square CSR, real FP64, 32-bit indices,
 one rank for the serial path, NRM2 convergence, no scaling, no output/history or stagnation
