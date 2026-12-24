@@ -88,6 +88,17 @@ MPI_LOCALRANKID, or SLURM_LOCALID. It does not modulo-wrap when ranks
 outnumber compatible devices; an invalid or unavailable ordinal falls
 back to CPU. These settings are per process, not per thread.
 
+### Work-group size
+
+Most kernels are launched without a work-group size. The driver then derives one
+from the global size alone and can only use its divisors: on NVIDIA a prime
+number of rows runs in groups of one work-item, each occupying a whole warp. On
+a Quadro K1100M a block smoother over 146347 blocks took 60 ms per launch,
+against 3 ms for 175616 blocks of the level above. Launches of at least 256
+items are therefore split into a multiple of 64 with that group size, followed
+by the remainder. `LIS_OPENCL_LOCAL_SIZE=0` restores the driver's choice (for
+comparison), another value up to 256 replaces 64.
+
 ## Native GPU primitives and resource ownership
 
 - FP64 CSR SpMV, COPY, SCALE, AXPY, DOT, stable NRM2 and Jacobi.

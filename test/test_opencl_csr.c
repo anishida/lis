@@ -2313,6 +2313,60 @@ static int test_upload_modes(void)
     return 1;
 }
 
+static int nd_count;
+static size_t nd_limit;
+static struct { size_t offset,global,local; int event; } nd_log[4];
+static cl_int CL_API_CALL test_ndrange_driver(cl_command_queue q,cl_kernel k,
+    cl_uint dim,const size_t *offset,const size_t *global,const size_t *local,
+    cl_uint count,const cl_event *wait,cl_event *event)
+{
+    (void)q;(void)k;(void)count;(void)wait;
+    if(nd_count>=4 || dim!=1 || !global) return CL_INVALID_VALUE;
+    if(local && nd_limit && *local>nd_limit) return CL_INVALID_WORK_GROUP_SIZE;
+    nd_log[nd_count].offset=offset?*offset:0;
+    nd_log[nd_count].global=*global;
+    nd_log[nd_count].local=local?*local:0;
+    nd_log[nd_count].event=event!=NULL;
+    ++nd_count;
+    return CL_SUCCESS;
+}
+
+#define ND_IS(i,o,g,l,e) (nd_log[i].offset==(o) && nd_log[i].global==(g) && \
+                          nd_log[i].local==(l) && nd_log[i].event==(e))
+static int test_ndrange_grouping(void)
+{
+    size_t prime=146347,exact=256,small=255,given=17;
+    cl_event event;
+    if(lis_cl_parse_local_size(NULL)!=64 || lis_cl_parse_local_size("")!=64 ||
+       lis_cl_parse_local_size("0")!=0 || lis_cl_parse_local_size("128")!=128 ||
+       lis_cl_parse_local_size("x")!=64 || lis_cl_parse_local_size("1000")!=64)
+        return 0;
+    /* The next lis_cl_load() installs the real driver entry again. */
+    lis_cl_ndrange_driver=test_ndrange_driver;
+    lis_cl_local_size=64;
+    nd_count=0;nd_limit=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&prime,NULL,0,NULL,&event) || nd_count!=2 ||
+       !ND_IS(0,0,146304,64,0) || !ND_IS(1,146304,43,43,1)) return 0;
+    nd_count=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&exact,NULL,0,NULL,&event) || nd_count!=1 ||
+       !ND_IS(0,0,256,64,1)) return 0;
+    nd_count=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&small,NULL,0,NULL,NULL) || nd_count!=1 ||
+       !ND_IS(0,0,255,0,0)) return 0;
+    nd_count=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&prime,&given,0,NULL,NULL) || nd_count!=1 ||
+       !ND_IS(0,0,146347,17,0)) return 0;
+    nd_count=0;nd_limit=32;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&prime,NULL,0,NULL,NULL) || nd_count!=1 ||
+       !ND_IS(0,0,146347,0,0)) return 0;
+    nd_count=0;nd_limit=0;lis_cl_local_size=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&prime,NULL,0,NULL,NULL) || nd_count!=1 ||
+       !ND_IS(0,0,146347,0,0)) return 0;
+    puts("PASS: kernel launches without a work-group size");
+    return 1;
+}
+#undef ND_IS
+
 static int test_ilu_arg_calls;
 static cl_int CL_API_CALL test_ilu_set_arg(cl_kernel k,cl_uint index,size_t bytes,const void *arg)
 {
@@ -4767,6 +4821,7 @@ int main(int argc, char **argv)
     cl_mem buffers[5];
     int rc = 1;
 
+    CHECK(test_ndrange_grouping());
     CHECK(test_upload_modes());
     if(argc==2 && !strcmp(argv[1],"--upload-test"))return 0;
     CHECK(!lis_opencl_csr_spmv_cached(&s, 0, 0, ptr, idx, val, x, y));
