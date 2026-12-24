@@ -406,6 +406,10 @@ int main(int argc, char *argv[])
 	int     fill;
 	char    options[64];
 
+#ifdef _OPENMP
+	/* Lis takes its thread capacity from the setting at initialization. */
+	omp_set_num_threads(3);
+#endif
 	if (lis_initialize(&argc, &argv)) return 1;
 #ifdef USE_MPI
 	MPI_Comm_rank(MPI_COMM_WORLD, &rank);
