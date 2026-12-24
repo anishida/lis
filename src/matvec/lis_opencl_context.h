@@ -321,12 +321,14 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
         lis_opencl_amg_level *l=&p->level[i];
         cl_mem mem[]={l->ptr,l->idx,l->val,l->diag,l->prolong_ptr,l->prolong_cols,
             l->prolong,l->restrict_ptr,l->restrict_rows,l->restrict_val,l->rhs,l->x,l->ax,
-            l->block_lu,l->block_pivots,l->block_valid};
+            l->block_lu,l->block_pivots,l->block_valid,
+            l->sell[0],l->sell[1],l->sell[2],l->sell[3]};
         for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
     }
     if(p->smooth) s->cl.clReleaseKernel(p->smooth);
     if(p->smooth_fused) s->cl.clReleaseKernel(p->smooth_fused);
+    if(p->sell_fp32) s->cl.clReleaseKernel(p->sell_fp32);
     if(p->block) s->cl.clReleaseKernel(p->block);
     if(p->restrict_kernel) s->cl.clReleaseKernel(p->restrict_kernel);
     if(p->restrict_fused) s->cl.clReleaseKernel(p->restrict_fused);

@@ -1171,6 +1171,80 @@ done:
     return ok;
 }
 
+/* One V-cycle with SELL levels against the scalar CSR levels. Rows have
+ * different lengths; padding is present and one matrix is out of binary32. */
+static int test_amg_sell_levels(lis_opencl_state *s)
+{
+    enum { N=1500, NC=60 };
+    static int ptr[N+1],idx[N*9],agg[N];
+    static double val[N*9],d[N],p[N],b[N],ref[N],got[N],lu[NC*NC];
+    static int pivots[NC];
+    static const char *const spmv[]={"scalar","sell","sell","sell"};
+    static const char *const storage[]={"fp64","fp64","fp32","fp32"};
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    char *old_spmv=getenv("LIS_OPENCL_MFAMG_SPMV"),*old_storage=getenv("LIS_OPENCL_MFAMG_STORAGE");
+    const char *fr=getenv("LIS_OPENCL_MFAMG_FUSED_RESTRICT"),*fs=getenv("LIS_OPENCL_MFAMG_FUSED_SMOOTH");
+    int i,e,mode,nnz=0,ok=0,fused=(fr && !strcmp(fr,"1")) || (fs && !strcmp(fs,"1"));
+    if(old_spmv) old_spmv=strdup(old_spmv);
+    if(old_storage) old_storage=strdup(old_storage);
+    for(i=0;i<N;++i) {
+        int len=6+(i*7)%4;
+        ptr[i]=nnz;
+        for(e=0;e<len;++e,++nnz) {
+            idx[nnz]=e?(i+e*e*13)%N:i;
+            val[nnz]=e?-(1.0+(double)((i+e)%5))/3.0:20.0+i%3;
+        }
+        d[i]=20.0+i%3;agg[i]=i*NC/N;p[i]=0.2;b[i]=(double)(i%19-9)/7.0;
+    }
+    ptr[N]=nnz;
+    for(i=0;i<NC;++i) { lu[i*NC+i]=3.0+i%2;pivots[i]=i; }
+    v.nlevels=2;v.smooth_steps=2;v.coarse_lu=lu;v.coarse_pivots=pivots;v.context=lu;v.coarse=test_amg_coarse;
+    v.level[0].n=N;v.level[0].nc=NC;v.level[0].nnz=nnz;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].diagonal=d;v.level[0].aggregate=agg;v.level[0].prolong=p;v.level[0].omega=0.6;
+    v.level[1].n=NC;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(mode=0;mode<4;++mode) {
+        double worst=0.,top=0.;
+        CHECK(!setenv("LIS_OPENCL_MFAMG_SPMV",spmv[mode],1));
+        CHECK(!setenv("LIS_OPENCL_MFAMG_STORAGE",storage[mode],1));
+        if(mode==3) { /* exceeds binary32: FP64 values must be kept */
+            for(i=0;i<nnz;++i) val[i]*=1e200;
+            for(i=0;i<N;++i) { d[i]*=1e200;p[i]*=1e-100; }
+        }
+        CHECK(lis_opencl_amg_setup(s,&v));
+        CHECK(!s->amg.level[0].sell_c==!mode);
+        CHECK(s->amg.level[0].sell_fp32==(mode==2));
+        CHECK(!mode || fused || !s->amg.level[0].ptr);
+        CHECK(lis_opencl_amg_apply(s,N,db,dx) && lis_opencl_amg_coarse_ok(s));
+        CHECK(fused || !mode || s->amg.sell_calls>0);
+        CHECK(s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+        lis_opencl_amg_destroy(s);
+        if(!mode) { memcpy(ref,got,sizeof(ref));continue; }
+        for(i=0;i<N;++i) {
+            CHECK(isfinite(got[i]));
+            if(fabs(ref[i])>top) top=fabs(ref[i]);
+            if(fabs(got[i]-ref[i])>worst) worst=fabs(got[i]-ref[i]);
+        }
+        if(mode<3) CHECK(worst<=(mode==2?1e-6:1e-13)*top);
+    }
+    puts("PASS: MFAMG SELL levels, binary32 coefficients and range fallback");
+    ok=1;
+done:
+    lis_opencl_amg_destroy(s);
+    if(old_spmv) setenv("LIS_OPENCL_MFAMG_SPMV",old_spmv,1); else unsetenv("LIS_OPENCL_MFAMG_SPMV");
+    if(old_storage) setenv("LIS_OPENCL_MFAMG_STORAGE",old_storage,1); else unsetenv("LIS_OPENCL_MFAMG_STORAGE");
+    free(old_spmv);free(old_storage);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
 /* CPU reference for a deliberately nonsymmetric three-level cycle. */
 static void test_smooth_cpu(const lis_opencl_mfamg_level_view *l,
                             const double *b,double *x,int steps,int initial)
@@ -5045,6 +5119,7 @@ int main(int argc, char **argv)
     { const char *opt=getenv("LIS_OPENCL_ILU_COOPERATIVE");
       if(opt && !strcmp(opt,"1")) CHECK(test_ilu_cooperative(&s)); }
     CHECK(test_amg_cycle(&s));
+    CHECK(test_amg_sell_levels(&s));
     CHECK(test_amg_fused_restrict(&s));
     CHECK(test_amg_fused_smooth(&s));
     CHECK(test_amg_multivector(&s));
