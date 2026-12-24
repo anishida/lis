@@ -58,11 +58,26 @@ typedef struct {
     int sell_c,sell_fp32;
 } lis_opencl_amg_level;
 typedef struct {
+    int rows,br,bc,c,fp32;
+    cl_mem mem[4]; /* slice offset, (block row,length), block column, value */
+} lis_opencl_sa_op;
+typedef struct {
+    int n,dinv_fp32;
+    double rho;
+    lis_opencl_sa_op A,P,R;
+    cl_mem dinv,b,x,r,z;
+} lis_opencl_sa_level;
+typedef struct {
     int ready,nlevels,smooth_steps;
     lis_opencl_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
     cl_kernel smooth,restrict_kernel,prolong,block,coarse_kernel;
     cl_kernel restrict_fused,smooth_fused,sell_fp32;
     size_t sell_fp32_local,sell_calls;
+    int sa_levels,sa_degree;
+    lis_opencl_sa_level sa_level[LIS_MFAMG_SA_MAX_LEVELS];
+    cl_kernel sa_spmv,sa_spmv_fp32,sa_smooth,sa_smooth_fp32,sa_dense;
+    cl_mem sa_inv;
+    size_t sa_calls;
     size_t smooth_fused_calls;
     size_t restrict_direct_calls,restrict_fused_calls;
     cl_mem coarse_lu,coarse_pivots,coarse_failed;

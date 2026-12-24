@@ -4,6 +4,18 @@
 #include <stdio.h>
 #include <math.h>
 
+#ifndef LIS_SA_COARSE
+/* The native smoothed-aggregation cycle, as the reference for the device. */
+#undef lis_malloc
+#undef lis_free
+#define lis_malloc(n,tag) malloc(n)
+#define lis_free(p) free(p)
+#include "../src/precon/lis_mfamg_sa.h"
+#include "../src/precon/lis_mfamg_sa.inc"
+#undef lis_malloc
+#undef lis_free
+#endif
+
 static int matches(const double *y, const double *expected, int n)
 {
     int i;
@@ -1166,6 +1178,84 @@ static int test_amg_cycle(lis_opencl_state *s)
 done:
     if(s->queue) s->cl.clFinish(s->queue);
     lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Smoothed aggregation: one device cycle against the native one, for scalar
+ * and 3x3 node blocks, every smoother degree and both storage forms. */
+static int test_amg_smoothed(lis_opencl_state *s)
+{
+    enum { M=13 };
+    const int nodes=M*M*M;
+    const double *basis[3];
+    char *old=getenv("LIS_OPENCL_MFAMG_STORAGE");
+    lis_mfamg_sa *h=NULL;
+    double *data=NULL,*b,*ref,*got,*val;
+    int *ints=NULL,*ptr,*idx,bs,degree,fp32,i,j,k,c,d,ok=0;
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    if(old) old=strdup(old);
+    data=malloc((size_t)nodes*3*(6+9)*sizeof(double));ints=malloc(((size_t)nodes*3*10+1)*sizeof(int));
+    if(!data || !ints) goto done;
+    b=data;ref=b+3*nodes;got=ref+3*nodes;val=got+4*3*nodes;ptr=ints;idx=ptr+3*nodes+1;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)nodes*3*sizeof(double),NULL,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)nodes*3*sizeof(double),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(bs=1;bs<=3;bs+=2) {
+        int n=nodes*bs,nnz=0;
+        for(k=0;k<M;++k) for(j=0;j<M;++j) for(i=0;i<M;++i) for(c=0;c<bs;++c) {
+            int node=(k*M+j)*M+i,at[7]={k?node-M*M:-1,j?node-M:-1,i?node-1:-1,node,
+                i<M-1?node+1:-1,j<M-1?node+M:-1,k<M-1?node+M*M:-1};
+            ptr[node*bs+c]=nnz;
+            for(d=0;d<7;++d) if(at[d]>=0) {
+                if(d!=3) { idx[nnz]=at[d]*bs+c;val[nnz++]=-1.-(node%3==at[d]%3)*.5; }
+                else { int q;for(q=0;q<bs;++q) { idx[nnz]=node*bs+q;val[nnz++]=q==c?9.1:.05; } }
+            }
+        }
+        ptr[n]=nnz;
+        for(c=0;c<bs;++c) {
+            double *mode=got+(size_t)(1+c)*3*nodes;
+            for(i=0;i<n;++i) mode[i]=i%bs==c;
+            basis[c]=mode;
+        }
+        for(i=0;i<n;++i) b[i]=(double)((i*29)%23-11)/7.;
+        for(degree=1;degree<=LIS_MFAMG_SA_MAX_DEGREE;++degree) {
+            const char *why=NULL;
+            lis_opencl_mfamg_view v={0};
+            h=lis_mfamg_sa_create(n,ptr,idx,val,bs,bs,basis,degree,&why);
+            CHECK(h && h->nlevels>1);
+            lis_mfamg_sa_apply(h,b,ref);
+            v.sa=h;
+            for(fp32=0;fp32<2;++fp32) {
+                double worst=0,top=0;
+                CHECK(!setenv("LIS_OPENCL_MFAMG_STORAGE",fp32?"fp32":"fp64",1));
+                CHECK(lis_opencl_amg_setup(s,&v));
+                CHECK(s->amg.sa_level[0].A.fp32==fp32);
+                CHECK(s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,(size_t)n*sizeof(double),b,0,NULL,NULL)==CL_SUCCESS);
+                CHECK(lis_opencl_amg_apply(s,n,db,dx) && lis_opencl_amg_coarse_ok(s));
+                CHECK(!lis_opencl_amg_apply(s,n-1,db,dx) && !lis_opencl_amg_apply(s,n,db,db));
+                CHECK(s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,(size_t)n*sizeof(double),got,0,NULL,NULL)==CL_SUCCESS);
+                for(i=0;i<n;++i) {
+                    if(fabs(ref[i])>top) top=fabs(ref[i]);
+                    if(!(fabs(got[i]-ref[i])<=worst)) worst=fabs(got[i]-ref[i]);
+                }
+                CHECK(top>0 && worst<=(fp32?1e-5:1e-11)*top);
+                lis_opencl_amg_destroy(s);
+            }
+            lis_mfamg_sa_free(h);h=NULL;
+        }
+    }
+    puts("PASS: MFAMG smoothed aggregation on the device against the native cycle");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    lis_mfamg_sa_free(h);
+    if(old) setenv("LIS_OPENCL_MFAMG_STORAGE",old,1); else unsetenv("LIS_OPENCL_MFAMG_STORAGE");
+    free(old);free(data);free(ints);
     if(db) s->cl.clReleaseMemObject(db);
     if(dx) s->cl.clReleaseMemObject(dx);
     return ok;
@@ -5120,6 +5210,7 @@ int main(int argc, char **argv)
       if(opt && !strcmp(opt,"1")) CHECK(test_ilu_cooperative(&s)); }
     CHECK(test_amg_cycle(&s));
     CHECK(test_amg_sell_levels(&s));
+    CHECK(test_amg_smoothed(&s));
     CHECK(test_amg_fused_restrict(&s));
     CHECK(test_amg_fused_smooth(&s));
     CHECK(test_amg_multivector(&s));

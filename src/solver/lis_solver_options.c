@@ -173,6 +173,7 @@ lis_solver_set_option_replace(
     solver->mfamg_block_size = fresh->mfamg_block_size;
     solver->mfamg_fine_agg_factor = fresh->mfamg_fine_agg_factor;
     solver->mfamg_vcycle_smooth_steps = fresh->mfamg_vcycle_smooth_steps;
+    solver->mfamg_smoothed_aggregation = fresh->mfamg_smoothed_aggregation;
     solver->mfamg_deep_sibling_merge = fresh->mfamg_deep_sibling_merge;
     solver->mfamg_contact_aware = fresh->mfamg_contact_aware;
     solver->ilut_rcm = fresh->ilut_rcm;
@@ -298,6 +299,8 @@ lis_solver_set_option_replace_if_changed(
     if(!different && solver->mfamg_fine_agg_factor!=fresh->mfamg_fine_agg_factor)
         different = LIS_TRUE;
     if(!different && solver->mfamg_vcycle_smooth_steps!=fresh->mfamg_vcycle_smooth_steps)
+        different = LIS_TRUE;
+    if(!different && solver->mfamg_smoothed_aggregation!=fresh->mfamg_smoothed_aggregation)
         different = LIS_TRUE;
     if(!different && solver->mfamg_deep_sibling_merge!=fresh->mfamg_deep_sibling_merge)
         different = LIS_TRUE;

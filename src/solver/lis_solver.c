@@ -332,6 +332,8 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_block_size = 1;
 	solver->mfamg_fine_agg_factor = 0;
 	solver->mfamg_vcycle_smooth_steps = 1;
+	solver->mfamg_smoothed_aggregation = 0;
+	solver->sequence_precon_mfamg_smoothed_aggregation = 0;
 	solver->mfamg_deep_sibling_merge = 0;
 	solver->mfamg_contact_aware = 0;
 	solver->mfamg_contact_partition = NULL;
@@ -2990,6 +2992,7 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 	   solver->sequence_precon_mfamg_block_size!=solver->mfamg_block_size ||
 	   solver->sequence_precon_mfamg_fine_agg_factor!=solver->mfamg_fine_agg_factor ||
 	   solver->sequence_precon_mfamg_vcycle_smooth_steps!=solver->mfamg_vcycle_smooth_steps ||
+	   solver->sequence_precon_mfamg_smoothed_aggregation!=solver->mfamg_smoothed_aggregation ||
 	   solver->sequence_precon_mfamg_deep_sibling_merge!=solver->mfamg_deep_sibling_merge ||
 	   solver->sequence_precon_mfamg_galerkin_cache_mib!=solver->mfamg_galerkin_cache_mib ||
 	   solver->sequence_precon_mfamg_terminal_spai!=solver->mfamg_terminal_spai)
@@ -3024,6 +3027,7 @@ static void lis_solver_sequence_precon_snapshot(
 	solver->sequence_precon_mfamg_block_size=solver->mfamg_block_size;
 	solver->sequence_precon_mfamg_fine_agg_factor=solver->mfamg_fine_agg_factor;
 	solver->sequence_precon_mfamg_vcycle_smooth_steps=solver->mfamg_vcycle_smooth_steps;
+	solver->sequence_precon_mfamg_smoothed_aggregation=solver->mfamg_smoothed_aggregation;
 	solver->sequence_precon_mfamg_deep_sibling_merge=solver->mfamg_deep_sibling_merge;
 	solver->sequence_precon_half_mode =
 		solver->precon_half_mode;
@@ -6359,6 +6363,28 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 			return LIS_ERR_ILL_ARG;
 		}
 		solver->mfamg_vcycle_smooth_steps = steps;
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+
+	if( strcmp(arg1,"-mfamg_smoothed_aggregation")==0 )
+	{
+		LIS_INT degree;
+		char extra;
+#ifdef _LONG__LONG
+		if(arg2==NULL || sscanf(arg2,"%lld %c",&degree,&extra)!=1 ||
+		   degree<0 || degree>4)
+#else
+		if(arg2==NULL || sscanf(arg2,"%d %c",&degree,&extra)!=1 ||
+		   degree<0 || degree>4)
+#endif
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG,
+				"-mfamg_smoothed_aggregation must be 0 (off) or a smoother degree 1 to 4\n");
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_ERR_ILL_ARG;
+		}
+		solver->mfamg_smoothed_aggregation = degree;
 		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}

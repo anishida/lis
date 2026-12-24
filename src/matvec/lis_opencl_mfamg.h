@@ -405,6 +405,8 @@ done:
     return ok;
 }
 
+#include "lis_opencl_mfamg_sa.h"
+
 static inline int lis_opencl_amg_setup(lis_opencl_state *s,
                                       const lis_opencl_mfamg_view *v)
 {
@@ -414,6 +416,12 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     size_t bytes;
     const char *storage=getenv("LIS_OPENCL_MFAMG_STORAGE");
     const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(v && v->sa) {
+        if(p->ready || !lis_opencl_state_init(s)) return 0;
+        if(!lis_opencl_sa_setup(s,v->sa)) { lis_opencl_amg_destroy(s);return 0; }
+        p->ready=1;
+        return 1;
+    }
     if(!v || v->nlevels<1 || v->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
        v->smooth_steps<1 || v->smooth_steps>3 || p->ready ||
        v->sparse_passes<0 || v->sparse_passes>32 ||
@@ -762,6 +770,8 @@ static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl
 {
     lis_opencl_amg *p=&s->amg;
     int event;
+    if(p->ready && p->sa_levels && input && output && input!=output)
+        return lis_opencl_sa_apply(s,n,input,output);
     if(!p->ready || p->level[0].n!=n || !input || !output || input==output) return 0;
     if(!lis_opencl_amg_cmd_prepare(s,n))
         return lis_opencl_amg_apply_direct(s,n,input,output);

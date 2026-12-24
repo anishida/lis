@@ -821,7 +821,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     if (amg) {
         lis_opencl_mfamg_view view;
-        if (!lis_opencl_mfamg_export(amg_solver,&view) || (composite && view.star_core)) {
+        if (!lis_opencl_mfamg_export(amg_solver,&view) || (composite && (view.star_core || view.sa))) {
             if(composite) {lis_opencl_state_destroy(state);state->disabled=1;}
             if(lis_opencl_verbose())
                 fprintf(stderr,"LIS OpenCL: not offloaded: MFAMG hierarchy has no device form "
@@ -1121,7 +1121,7 @@ static int lis_opencl_recycle_setup_composite(lis_opencl_state *state,LIS_SOLVER
 #endif
     if(!lis_opencl_recycle_composite_requested(solver) || solver->A->is_scaled ||
        !lis_opencl_mfamg_ilutp_children(solver,&amg,&ilu) ||
-       !lis_opencl_mfamg_export(amg,&view) || view.star_core)return 0;
+       !lis_opencl_mfamg_export(amg,&view) || view.star_core || view.sa)return 0;
     pc=ilu->precon;
     if(!pc || !pc->L || !pc->U || !pc->D || !pc->D->value ||
        pc->L->n!=n || pc->U->n!=n || pc->D->n!=n ||

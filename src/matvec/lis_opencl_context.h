@@ -326,6 +326,20 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
         for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
     }
+    for(i=0;i<LIS_MFAMG_SA_MAX_LEVELS;++i) {
+        lis_opencl_sa_level *l=&p->sa_level[i];
+        cl_mem mem[]={l->A.mem[0],l->A.mem[1],l->A.mem[2],l->A.mem[3],l->P.mem[0],l->P.mem[1],
+            l->P.mem[2],l->P.mem[3],l->R.mem[0],l->R.mem[1],l->R.mem[2],l->R.mem[3],
+            l->dinv,l->b,l->x,l->r,l->z};
+        for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
+            if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
+    }
+    if(p->sa_inv) s->cl.clReleaseMemObject(p->sa_inv);
+    {
+        cl_kernel kernels[]={p->sa_spmv,p->sa_spmv_fp32,p->sa_smooth,p->sa_smooth_fp32,p->sa_dense};
+        for(j=0;j<(int)(sizeof(kernels)/sizeof(kernels[0]));++j)
+            if(kernels[j]) s->cl.clReleaseKernel(kernels[j]);
+    }
     if(p->smooth) s->cl.clReleaseKernel(p->smooth);
     if(p->smooth_fused) s->cl.clReleaseKernel(p->smooth_fused);
     if(p->sell_fp32) s->cl.clReleaseKernel(p->sell_fp32);

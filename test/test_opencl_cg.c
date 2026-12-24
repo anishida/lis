@@ -631,6 +631,55 @@ done:
     return rc;
 }
 
+/* Smoothed-aggregation MFAMG inside CG and FGMRES on a 48x48 Laplacian. */
+static int smoothed_mfamg_case(int strict,int flexible)
+{
+    enum { M=48, N=M*M };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,one=NULL;
+    LIS_SOLVER solver=NULL;
+    double rn=0,bn=0;
+    int i,j,rc=1;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    unsigned long before=lis_opencl_certified_count();
+#else
+    (void)strict;
+#endif
+    if(lis_solver_create(&solver) ||
+       lis_solver_set_option(flexible?"-i fgmres -p mfamg -mfamg_smoothed_aggregation 2 -tol 1e-10 -maxiter 60":
+                                      "-i cg -p mfamg -mfamg_smoothed_aggregation 2 -tol 1e-10 -maxiter 60",solver) ||
+       lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;++i) {
+        int at[4]={i>=M?i-M:-1,i%M?i-1:-1,i%M<M-1?i+1:-1,i<N-M?i+M:-1};
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A)) goto done;
+        for(j=0;j<4;++j) if(at[j]>=0 && lis_matrix_set_value(LIS_INS_VALUE,i,at[j],-1.0,A)) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&one) ||
+       lis_vector_set_all(1.0,one) || lis_vector_set_all(0.0,x) ||
+       lis_solver_set_amg_coarse_basis(solver,1,&one)) goto done;
+    for(i=0;i<N;++i) if(lis_vector_set_value(LIS_INS_VALUE,i,1.0+i%7,b)) goto done;
+    if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS || solver->iter>25) goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    if(strict && lis_opencl_certified_count()-before!=1ul) goto done;
+#endif
+    for(i=0;i<N;++i) {
+        double t=b->value[i];
+        for(j=A->ptr[i];j<A->ptr[i+1];++j) t-=A->value[j]*x->value[A->index[j]];
+        rn=hypot(rn,t);bn=hypot(bn,b->value[i]);
+    }
+    if(!(rn<=1e-9*bn)) goto done;
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(one) lis_vector_destroy(one);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    fprintf(rc?stderr:stdout,"%s: %s smoothed-aggregation MFAMG\n",rc?"FAIL":"PASS",flexible?"FGMRES":"CG");
+    return rc;
+}
+
 /* Qualified scalar/block MFAMG V-cycles with a physical recycle basis.
  * Explicit constant AMG basis is not a nullspace constraint.  With near set
  * the same vector arrives as a near-nullspace, which MFAMG consumes itself
@@ -1034,6 +1083,8 @@ int main(int argc,char **argv)
             for(method=0;method<2;++method)
                 rc|=recycle_mfamg_sequence(strict && on,method,1,1);
             rc|=recycle_mfamg_sequence(strict && on && gmres && !strcmp(gmres,"1"),2,1,1);
+            rc|=smoothed_mfamg_case(strict && cg && !strcmp(cg,"1"),0);
+            rc|=smoothed_mfamg_case(strict && gmres && !strcmp(gmres,"1"),1);
             for(pc=0;pc<2;++pc) /* scalar and block smoothing, both bases */
                 rc|=recycle_mfamg_sequence(strict && (on || !pc) && cg && !strcmp(cg,"1"),3,pc?4:1,pc);
         }

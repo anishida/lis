@@ -465,6 +465,7 @@ Use ordinary LIS options:
 | Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
 | ILU(k)/ILUT | Native FP64 or row-scaled binary16 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
 | ILUTP | Ordered native FP64 or packed FP32 factors, eligible native scaled FP16 factors, row/column permutations and equilibration on GPU |
+| MFAMG, smoothed aggregation | `-mfamg_smoothed_aggregation 1..4`: hierarchy built on CPU, complete V-cycle on GPU with block SELL operators and an explicit dense inverse of the last level; `LIS_OPENCL_MFAMG_STORAGE=fp32` applies; single device, serial, FP64 solvers |
 | MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense LU, sparse terminal smoother and eligible Star/Schur on GPU; singular dense fallback on CPU |
 | MPI | Local CSR GPU SpMV and opt-in distributed resident Krylov, host-staged packed halos, global scalar reductions and per-rank device selection |
 

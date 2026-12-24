@@ -277,6 +277,7 @@ LIS_INT lis_precon_create_hybrid(LIS_SOLVER solver, LIS_PRECON precon)
 	psolver->mfamg_block_size = solver->mfamg_block_size;
 	psolver->mfamg_fine_agg_factor = solver->mfamg_fine_agg_factor;
 	psolver->mfamg_vcycle_smooth_steps = solver->mfamg_vcycle_smooth_steps;
+	psolver->mfamg_smoothed_aggregation = solver->mfamg_smoothed_aggregation;
 	psolver->mfamg_deep_sibling_merge = solver->mfamg_deep_sibling_merge;
 	psolver->mfamg_galerkin_cache_mib = solver->mfamg_galerkin_cache_mib;
 

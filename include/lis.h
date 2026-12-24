@@ -1255,6 +1255,8 @@ struct LIS_SOLVER_STRUCT
     LIS_INT krylov_lazy; /* -1: legacy environment; 0 eager; 1 lazy FP64 CPU/OpenCL */
     uint64_t opencl_krylov_lazy_max_bytes; /* 0: unlimited */
     unsigned int opencl_krylov_lazy_cap_configured; /* distinguish explicit 0 from legacy */
+    /* MFAMG smoothed aggregation: 0 off, 1..4 Chebyshev smoother degree. */
+    LIS_INT mfamg_smoothed_aggregation, sequence_precon_mfamg_smoothed_aggregation;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
