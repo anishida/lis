@@ -38,9 +38,11 @@ SUBROUTINE monitor(solver, iter, residual, tolerance, kind_, user_data) BIND(C)
   INTEGER(LIS_INT), VALUE :: kind_
   TYPE(C_PTR), VALUE :: user_data
   INTEGER(LIS_INT), POINTER :: counter
+  INTEGER(LIS_INT) :: ierr, nsol
 
   CALL C_F_POINTER(user_data, counter)
-  IF (C_ASSOCIATED(solver%ptr) .AND. iter >= 0 .AND. residual >= 0 .AND. &
+  ierr = lis_solver_get_solver(solver, nsol)
+  IF (nsol == LIS_SOLVER_CG .AND. iter >= 0 .AND. residual >= 0 .AND. &
       tolerance > 0 .AND. kind_ >= 0) counter = counter + 1
 END SUBROUTINE monitor
 END MODULE test9f_callbacks
@@ -197,7 +199,9 @@ SUBROUTINE test_vector()
   CALL check(mine(1) == s(21_LIS_INT), "external storage is shared")
 
   ierr = lis_vector_destroy(y)
-  CALL check(.NOT. C_ASSOCIATED(y%ptr), "destroy resets the handle")
+  ! The component of a handle is private
+  CALL check(.NOT. C_ASSOCIATED(TRANSFER(y, C_NULL_PTR)), &
+             "destroy resets the handle")
   ierr = lis_vector_destroy(y)
   CALL check(ierr == LIS_SUCCESS, "second destroy")
   DEALLOCATE (mine)

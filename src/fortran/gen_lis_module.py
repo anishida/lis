@@ -309,8 +309,8 @@ def main():
             public.append(f"PUBLIC :: {fn}")
 
     handles = "\n\n".join(
-        f"TYPE, BIND(C), PUBLIC :: {n}\n  TYPE(C_PTR) :: ptr = C_NULL_PTR\n"
-        f"END TYPE {n}" for n in HANDLES)
+        f"TYPE, BIND(C), PUBLIC :: {n}\n  PRIVATE\n"
+        f"  TYPE(C_PTR) :: ptr = C_NULL_PTR\nEND TYPE {n}" for n in HANDLES)
     parts = {"CONSTANTS": const, "HANDLES": handles,
              "STRUCTS": structs(STRUCTS, vals),
              "INTERFACES": "\n".join(public) + "\n\nINTERFACE\n" +
