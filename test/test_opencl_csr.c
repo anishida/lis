@@ -3285,6 +3285,26 @@ static int test_spmv_sell(lis_opencl_state *s)
             for(j=0;j<4;++j) if(mirror[j]!=s->sell_buffers[j]) goto done;
         }
     }
+    /* The row lengths differ inside some slices after the shift above, so
+     * there is padding. Poison every padding value on the device: the kernel
+     * must not read one. */
+    {
+        size_t k,slots=(size_t)s->sell_slots;
+        double *poison=slots>(size_t)nnz?malloc(slots*sizeof(double)):NULL;
+        int good;
+        if(!poison) goto done;
+        for(k=0;k<slots;++k) poison[k]=NAN;
+        for(j=0;j<nnz;++j)
+            poison[s->sell_csr_to_slot[j]]=s->sell_host_values[s->sell_csr_to_slot[j]];
+        good=s->cl.clEnqueueWriteBuffer(s->queue,s->sell_buffers[3],CL_TRUE,0,
+                 slots*sizeof(double),poison,0,NULL,NULL)==CL_SUCCESS &&
+             lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) && matches(y,ref,N) &&
+             s->sell_calls==calls+9 &&
+             s->cl.clEnqueueWriteBuffer(s->queue,s->sell_buffers[3],CL_TRUE,0,
+                 slots*sizeof(double),s->sell_host_values,0,NULL,NULL)==CL_SUCCESS;
+        free(poison);
+        if(!good) goto done;
+    }
     /* One long row and many empty rows must exceed the padding cap.
      * Two calls must both use scalar CSR, without a new SELL build. */
     nnz=64;
@@ -3293,7 +3313,7 @@ static int test_spmv_sell(lis_opencl_state *s)
     for(j=0;j<nnz;++j) ref[N-1]+=val[j]*x[idx[j]];
     for(pass=0;pass<2;++pass)
         if(!lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) ||
-           !matches(y,ref,N) || s->sell_calls!=calls+8 ||
+           !matches(y,ref,N) || s->sell_calls!=calls+9 ||
            s->sell_builds!=builds+3 || s->sell_refreshes!=refreshes+3 ||
            s->sell_fallbacks!=falls+(size_t)pass+1 ||
            s->spmv_scalar_calls!=scalar+(size_t)pass+1)
@@ -3366,6 +3386,21 @@ static int test_sell_host_refresh(void)
        m.offset || m.row || m.col || m.value || m.csr_to_sell) goto done;
     ptr[0]=1;
     if(lis_sell_pack(&m,N,64,ptr,col,value,32,256)) goto done;
+    /* the size bound: one entry per row, refused below its estimate */
+    for(i=0;i<=N;++i) ptr[i]=i;
+    if(lis_sell_pack_bounded(&m,N,N,ptr,col,value,32,256,1024) || m.offset || m.value ||
+       !lis_sell_pack_bounded(&m,N,N,ptr,col,value,32,256,LIS_SELL_DEFAULT_BYTES))
+        goto done;
+    {
+        const uint64_t mib=1024*1024,gib=1024*mib;
+        if(lis_opencl_sell_limit_bytes(NULL,0)!=128*mib ||
+           lis_opencl_sell_limit_bytes(NULL,256*mib)!=128*mib ||
+           lis_opencl_sell_limit_bytes("",8*gib)!=2*gib ||
+           lis_opencl_sell_limit_bytes("3",8*gib)!=3*mib ||
+           lis_opencl_sell_limit_bytes("3x",8*gib)!=2*gib ||
+           lis_opencl_sell_limit_bytes("0",8*gib)!=2*gib ||
+           lis_opencl_sell_limit_bytes("-5",8*gib)!=2*gib) goto done;
+    }
     ok=1;
 done:
     lis_sell_free(&fresh);lis_sell_free(&m);

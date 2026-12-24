@@ -25,8 +25,8 @@ static inline int lis_sell_compare(const void *pa,const void *pb)
 }
 /* out must be zero initialized; failure leaves it empty. Input CSR remains
  * authoritative. Limit padding to 50% of nnz before allocating payload. */
-static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *ptr,
-    const int *idx,int c,int sigma)
+static inline int lis_sell_pack_layout_bounded(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,int c,int sigma,uint64_t max_bytes)
 {
     lis_sell m={0}; lis_sell_row *rows=NULL;
     int i,j,b,s,maxlen,old; size_t k,slots=0,limit;
@@ -44,7 +44,7 @@ static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *pt
     if((size_t)m.nslices+1>SIZE_MAX/sizeof(int)) return 0;
     if((uint64_t)n*(sizeof(*rows)+2*sizeof(int))+
        2*((uint64_t)m.nslices+1)*sizeof(int)+(uint64_t)nnz*sizeof(int)>
-       UINT64_C(128)*1024*1024) return 0;
+       max_bytes) return 0;
     rows=malloc((size_t)n*sizeof(*rows));
     m.row=malloc((size_t)n*sizeof(int));
     m.offset=malloc(((size_t)m.nslices+1)*sizeof(int));
@@ -67,7 +67,7 @@ static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *pt
     /* Conservative additional host packing plus device mirror bound. */
     if(2*(uint64_t)slots*(sizeof(int)+sizeof(double))+
        (uint64_t)nnz*sizeof(int)+(uint64_t)n*(sizeof(*rows)+2*sizeof(int))+
-       2*((uint64_t)m.nslices+1)*sizeof(int)>UINT64_C(128)*1024*1024) goto fail;
+       2*((uint64_t)m.nslices+1)*sizeof(int)>max_bytes) goto fail;
     m.offset[m.nslices]=(int)slots; m.slots=(int)slots;
     m.col=malloc(slots*sizeof(int));
     m.csr_to_sell=malloc((size_t)nnz*sizeof(int));
@@ -84,17 +84,28 @@ static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *pt
 fail:
     free(rows); lis_sell_free(&m); return 0;
 }
-/* The layout retains the conservative FP64 payload cap for both precisions.
- * Typed values are allocated only after the common layout succeeds. */
-static inline int lis_sell_pack(lis_sell *out,int n,int nnz,const int *ptr,
-    const int *idx,const double *val,int c,int sigma)
+/* Default bound on the packing and mirror estimate, for both precisions. */
+#define LIS_SELL_DEFAULT_BYTES (UINT64_C(128)*1024*1024)
+static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,int c,int sigma)
+{
+    return lis_sell_pack_layout_bounded(out,n,nnz,ptr,idx,c,sigma,LIS_SELL_DEFAULT_BYTES);
+}
+/* Typed values are allocated only after the common layout succeeds. */
+static inline int lis_sell_pack_bounded(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,const double *val,int c,int sigma,uint64_t max_bytes)
 {
     int j;
-    if(!val || !lis_sell_pack_layout(out,n,nnz,ptr,idx,c,sigma))return 0;
+    if(!val || !lis_sell_pack_layout_bounded(out,n,nnz,ptr,idx,c,sigma,max_bytes))return 0;
     out->value=calloc((size_t)out->slots,sizeof(double));
     if(!out->value){lis_sell_free(out);return 0;}
     for(j=0;j<nnz;++j)out->value[out->csr_to_sell[j]]=val[j];
     return 1;
+}
+static inline int lis_sell_pack(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,const double *val,int c,int sigma)
+{
+    return lis_sell_pack_bounded(out,n,nnz,ptr,idx,val,c,sigma,LIS_SELL_DEFAULT_BYTES);
 }
 /* Refresh only after exact CSR row-pointer and column-index equality.
  * The packer owns the immutable, injective map; padding is initialized

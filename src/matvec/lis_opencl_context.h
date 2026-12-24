@@ -457,7 +457,7 @@ static inline void lis_opencl_sell_cache_publish(lis_opencl_state *s,int finishe
     if(rows>INT_MAX || nnz>INT_MAX || s->sizes[2]!=nnz*sizeof(double))return;
     nslices=(rows+s->sell_c-1)/s->sell_c;
     bytes=(uint64_t)s->sizes[0]+s->sizes[1]+nnz*sizeof(int)+
-        (nslices+1+rows+(uint64_t)s->sell_slots)*sizeof(int)+
+        (nslices+1+2*rows+(uint64_t)s->sell_slots)*sizeof(int)+
         2*(uint64_t)s->sell_slots*sizeof(double);
     if(bytes>UINT64_C(64)*1024*1024)return;
     for(i=0;i<2;++i){

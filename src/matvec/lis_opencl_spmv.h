@@ -153,9 +153,34 @@ miss:
     lis_opencl_sell_cache_release(&s->cl,c);return 0;
 }
 
+/* Bound on the SELL packing and mirror estimate: LIS_OPENCL_SELL_MAX_MB, else
+ * a quarter of the device memory but never below the former 128 MiB. A buffer
+ * that still cannot be created leaves the CSR path in place. */
+static inline uint64_t lis_opencl_sell_limit_bytes(const char *text,uint64_t memory)
+{
+    uint64_t bytes=LIS_SELL_DEFAULT_BYTES;
+    if(text && *text) {
+        char *end;long mib;
+        errno=0;mib=strtol(text,&end,10);
+        if(!errno && end!=text && !*end && mib>0 && mib<=1048576)
+            return (uint64_t)mib*1024*1024;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: invalid SELL_MAX_MB; using the default\n");
+    }
+    if(memory/4>bytes) bytes=memory/4;
+    return bytes;
+}
+static inline uint64_t lis_opencl_sell_limit(const lis_opencl_state *s)
+{
+    cl_ulong memory=0;
+    if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_GLOBAL_MEM_SIZE,sizeof(memory),&memory,NULL)!=CL_SUCCESS)
+        memory=0;
+    return lis_opencl_sell_limit_bytes(getenv("LIS_OPENCL_SELL_MAX_MB"),memory);
+}
+
 static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
 {
     lis_sell m={0};
+    int *rows=NULL;
     size_t nnz=s->sizes[1]/sizeof(int);
     size_t bytes[4];
     void *host[4];
@@ -180,15 +205,26 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
         return 1;
     }
     s->sell_attempted=1;
-    if(!lis_sell_pack(&m,n,(int)nnz,(const int *)s->shadow[0],
+    if(!lis_sell_pack_bounded(&m,n,(int)nnz,(const int *)s->shadow[0],
                       (const int *)s->shadow[1],(const double *)s->shadow[2],
-                      s->sell_c,s->sell_sigma)) return 0;
+                      s->sell_c,s->sell_sigma,lis_opencl_sell_limit(s))) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: SELL not built (size or padding limit, rows=%d nnz=%zu); CSR retained\n",n,nnz);
+        return 0;
+    }
     if(!lis_opencl_sell_kernel_prepare(s))goto fail;
+    /* device row map: (original row, stored entries) */
+    if((size_t)n>SIZE_MAX/(2*sizeof(int)))goto fail;
+    rows=malloc((size_t)n*2*sizeof(int));
+    if(!rows)goto fail;
+    for(i=0;i<n;++i) {
+        const int *ptr=(const int *)s->shadow[0];
+        rows[2*i]=m.row[i]; rows[2*i+1]=ptr[m.row[i]+1]-ptr[m.row[i]];
+    }
     bytes[0]=((size_t)m.nslices+1)*sizeof(int);
-    bytes[1]=(size_t)n*sizeof(int);
+    bytes[1]=(size_t)n*2*sizeof(int);
     bytes[2]=(size_t)m.slots*sizeof(int);
     bytes[3]=(size_t)m.slots*sizeof(double);
-    host[0]=m.offset; host[1]=m.row; host[2]=m.col; host[3]=m.value;
+    host[0]=m.offset; host[1]=rows; host[2]=m.col; host[3]=m.value;
     for(i=0;i<4;++i) {
         s->sell_buffers[i]=s->cl.clCreateBuffer(s->context,
             CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes[i],host[i],&err);
@@ -200,9 +236,11 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
     s->sell_host_values=m.value; m.value=NULL;
     s->sell_values_dirty=0;
     ++s->sell_builds;
+    free(rows);
     lis_sell_free(&m);
     return 1;
 fail:
+    free(rows);
     lis_sell_free(&m);
     lis_opencl_sell_invalidate(s);
     s->sell_attempted=1;
