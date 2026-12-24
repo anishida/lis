@@ -411,6 +411,37 @@ static const char *lis_opencl_block_spd_rejection(LIS_MATRIX A,const double *d)
 #include "lis_opencl_adaptive.inc"
 
 /* Called only after the native initial-residual helper succeeded. */
+/* MFAMG consumes the near-nullspace as its interpolation basis and no outer
+ * two-level correction is built for it, so the exported hierarchy is the whole
+ * preconditioner.  Any other owner of a near-nullspace stays on the CPU. */
+static int lis_opencl_near_nullspace_blocks(LIS_SOLVER solver)
+{
+    return solver->near_nullspace_dim &&
+        (solver->near_nullspace_balanced ||
+         solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG);
+}
+
+/* Why a requested resident Krylov trial cannot take this solve, or NULL. */
+static const char *lis_opencl_krylov_blocker(LIS_SOLVER solver,LIS_VECTOR r,int method,int basis_output)
+{
+    LIS_MATRIX A=solver->A;
+    int conv=solver->options[LIS_OPTIONS_CONV_COND];
+    if(!A || !r || !solver->x || !solver->b || !solver->precon) return "incomplete solver state";
+    if(solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE) return "matrix scaling (-scale)";
+    if(solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE && !basis_output) return "residual printing (-print)";
+    if(solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0) return "-maxiter_no_imp";
+    if(conv!=LIS_CONV_COND_NRM2_R && conv!=LIS_CONV_COND_NRM2_B) return "convergence condition (-conv_cond)";
+    if(method==1 && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID]==LIS_RANDOM) return "random shadow residual";
+    if(solver->monitor || solver->convergence) return "monitor or convergence callback";
+    if(solver->nullspace_dim || solver->left_nullspace_dim) return "nullspace projection";
+    if(lis_opencl_near_nullspace_blocks(solver)) return "near-nullspace is offloaded only with -p mfamg";
+    if(solver->precision!=LIS_PRECISION_DOUBLE) return "extended precision (-f)";
+    if(A->matrix_type!=LIS_MATRIX_CSR) return "non-CSR matrix";
+    if(A->is_splited || A->np!=A->n) return "split or distributed matrix";
+    if(solver->x->n!=A->n || solver->b->n!=A->n || r->n!=A->n) return "vector size mismatch";
+    return NULL;
+}
+
 static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
 {
     LIS_MATRIX A = solver->A;
@@ -434,21 +465,14 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
      * the ordinary trial can publish its accepted residual history. */
     int basis_output=basis_explicit && solver->rhistory && (output==LIS_PRINT_OUT || output==LIS_PRINT_ALL);
     if(auto_precon && !strcmp(auto_precon,"0"))auto_precon=NULL;
-    if (!lis_opencl_krylov_requested(method) ||
-        !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
-        !solver->precon ||
-        solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE ||
-        (output!=LIS_PRINT_NONE && !basis_output) ||
-        solver->options[LIS_OPTIONS_MAXITER_NO_IMP] != 0 ||
-        (solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_R &&
-         solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_B) ||
-        (method == 1 && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID] == LIS_RANDOM) ||
-        solver->monitor || solver->convergence || solver->nullspace_dim ||
-        solver->left_nullspace_dim || solver->near_nullspace_dim ||
-        solver->precision != LIS_PRECISION_DOUBLE ||
-        A->matrix_type != LIS_MATRIX_CSR || A->is_splited || A->np != A->n ||
-        solver->x->n != A->n || solver->b->n != A->n || r->n != A->n)
-        return 0;
+    if (!lis_opencl_krylov_requested(method) || !lis_opencl_current_scope) return 0;
+    {
+        const char *why=lis_opencl_krylov_blocker(solver,r,method,basis_output);
+        if(why) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: not offloaded: %s\n",why);
+            return 0;
+        }
+    }
     budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
     if(!budget) {
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid trial budget; using CPU\n");
@@ -495,10 +519,19 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
              lis_opencl_mfamg_ilutp_children(solver,&amg_solver,&ilu_solver))) return 0;
         composite=ilu=amg=1;
     }
-    if (precon != solver->precon->precon_type ||
-        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI && !ilu && !amg) ||
-        (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) ||
-        (ilu && method == 0) || (amg && method != 3)) return 0;
+    {
+        const char *why=NULL;
+        if(precon!=solver->precon->precon_type) why="preconditioner options changed after setup";
+        else if(precon!=LIS_PRECON_TYPE_NONE && precon!=LIS_PRECON_TYPE_JACOBI && !ilu && !amg)
+            why="preconditioner has no device implementation";
+        else if(precon!=LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) why="additive Schwarz (-adds)";
+        else if(ilu && method==0) why="ILU with CG";
+        else if(amg && method!=3) why="MFAMG needs -i fgmres";
+        if(why) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: not offloaded: %s\n",why);
+            return 0;
+        }
+    }
     if (precon == LIS_PRECON_TYPE_JACOBI) {
         if (!solver->precon->D || solver->precon->D->n != A->n ||
             !solver->precon->D->value) return 0;
@@ -777,6 +810,9 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         lis_opencl_mfamg_view view;
         if (!lis_opencl_mfamg_export(amg_solver,&view) || (composite && view.star_core)) {
             if(composite) {lis_opencl_state_destroy(state);state->disabled=1;}
+            if(lis_opencl_verbose())
+                fprintf(stderr,"LIS OpenCL: not offloaded: MFAMG hierarchy has no device form "
+                        "(grouped smoothing, dense coarse level above 64 rows, or unsupported storage)\n");
             return 0;
         }
         lis_opencl_profile_begin(&state->profile);
@@ -793,6 +829,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         }
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if (!accepted) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: MFAMG device setup failed; using CPU\n");
             lis_opencl_state_destroy(state);
             state->disabled=1;
             return 0;
@@ -1136,7 +1173,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
        solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
        solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
        solver->monitor || solver->convergence || solver->nullspace_dim ||
-       solver->left_nullspace_dim || solver->near_nullspace_dim ||
+       solver->left_nullspace_dim || lis_opencl_near_nullspace_blocks(solver) ||
        solver->precision!=LIS_PRECISION_DOUBLE ||
        A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->np!=A->n ||
        r->n!=A->n || solver->x->n!=A->n || solver->b->n!=A->n ||
@@ -1232,7 +1269,7 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
        solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
        solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
        solver->monitor || solver->convergence || solver->nullspace_dim ||
-       solver->left_nullspace_dim || solver->near_nullspace_dim ||
+       solver->left_nullspace_dim || lis_opencl_near_nullspace_blocks(solver) ||
        solver->precision!=LIS_PRECISION_DOUBLE || A->matrix_type!=LIS_MATRIX_CSR ||
        A->is_splited || A->np!=A->n || r->n!=A->n ||
        solver->x->n!=A->n || solver->b->n!=A->n ||

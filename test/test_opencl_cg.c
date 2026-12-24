@@ -632,8 +632,10 @@ done:
 }
 
 /* Qualified scalar/block MFAMG V-cycles with a physical recycle basis.
- * Explicit constant AMG basis is not a nullspace constraint. */
-static int recycle_mfamg_sequence(int strict,int flexible,int block)
+ * Explicit constant AMG basis is not a nullspace constraint.  With near set
+ * the same vector arrives as a near-nullspace, which MFAMG consumes itself
+ * and which therefore must not keep the solve on the CPU. */
+static int recycle_mfamg_sequence(int strict,int flexible,int block,int near)
 {
     enum { N=96 };
     LIS_MATRIX A=NULL;
@@ -664,7 +666,8 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
        lis_vector_duplicate(A,&basis) || lis_vector_set_all(1.0,basis) ||
-       lis_solver_set_amg_coarse_basis(solver,1,&basis)) goto done;
+       (near?lis_solver_set_near_nullspace(solver,1,&basis):
+             lis_solver_set_amg_coarse_basis(solver,1,&basis))) goto done;
     for(step=0;step<2;++step) {
         if(step) {
             for(i=0;i<N;++i) for(j=A->ptr[i];j<A->ptr[i+1];++j)
@@ -720,8 +723,9 @@ done:
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);
     if(A) lis_matrix_destroy(A);
-    fprintf(rc?stderr:stdout,"%s: %s MFAMG block=%d\n",rc?"FAIL":"PASS",
-        flexible==2?"ordinary FGMRES":flexible?"FGCRO-DR recycle":"GCRO-DR recycle",block);
+    fprintf(rc?stderr:stdout,"%s: %s MFAMG block=%d%s\n",rc?"FAIL":"PASS",
+        flexible==2?"ordinary FGMRES":flexible?"FGCRO-DR recycle":"GCRO-DR recycle",block,
+        near?" near-nullspace":"");
     return rc;
 }
 
@@ -1004,7 +1008,7 @@ int main(int argc,char **argv)
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
         unsigned long before_mfamg=lis_opencl_certified_count();
 #endif
-        rc|=recycle_mfamg_sequence(strict,2,1);
+        rc|=recycle_mfamg_sequence(strict,2,1,0);
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
         certified+=(unsigned int)(lis_opencl_certified_count()-before_mfamg);
 #endif
@@ -1020,7 +1024,14 @@ int main(int argc,char **argv)
     }
     if(amg) {
         for(method=0;method<2;++method) for(pc=1;pc<=2;++pc)
-            rc|=recycle_mfamg_sequence(strict,method,pc==1?1:4);
+            rc|=recycle_mfamg_sequence(strict,method,pc==1?1:4,0);
+        for(method=0;method<2;++method)
+            rc|=recycle_mfamg_sequence(strict,method,1,1);
+        {
+            /* Ordinary FGMRES is resident only with its own opt-in. */
+            const char *gmres=getenv("LIS_OPENCL_GMRES");
+            rc|=recycle_mfamg_sequence(strict && gmres && !strcmp(gmres,"1"),2,1,1);
+        }
         lis_finalize();return rc;
     }
     if(cache) {rc=recycle_cache_sequence(strict);lis_finalize();return rc;}

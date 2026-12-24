@@ -467,6 +467,12 @@ Use ordinary LIS options:
 | MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense LU, sparse terminal smoother and eligible Star/Schur on GPU; singular dense fallback on CPU |
 | MPI | Local CSR GPU SpMV and opt-in distributed resident Krylov, host-staged packed halos, global scalar reductions and per-rank device selection |
 
+A near-nullspace set with `lis_solver_set_near_nullspace` is the MFAMG
+interpolation basis and does not keep an MFAMG solve on the CPU; with any
+other preconditioner, or with the balanced projected solve, it still does.
+With `LIS_OPENCL_VERBOSE=1` a requested but unsupported solve prints
+`not offloaded:` followed by the reason.
+
 The resident paths require unsplit square CSR, real FP64, 32-bit indices,
 one rank for the serial path, NRM2 convergence, no scaling, no output/history or stagnation
 policy, no application monitor/convergence callbacks or nullspace handling.
