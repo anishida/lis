@@ -887,6 +887,7 @@ LIS_INT lis_matrix_solve_msr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 			t = b[i];
 			for(j=A->U->index[i];j<A->U->index[i+1];j++)
 			{
+				if( A->U->index[j]>=n ) continue;
 				t -= A->U->value[j] * x[A->U->index[j]];
 			}
 			x[i]   = t * A->WD->value[i];
@@ -937,7 +938,7 @@ LIS_INT lis_matrix_solveh_msr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 	switch(flag)
 	{
 	case LIS_MATRIX_LOWER:
-		for(i=n-1;i>=0;i--)
+		for(i=0;i<n;i++)
 		{
 			x[i]   = x[i] * conj(A->WD->value[i]);
 			for(j=A->U->index[i];j<A->U->index[i+1];j++)
@@ -947,7 +948,7 @@ LIS_INT lis_matrix_solveh_msr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		}
 		break;
 	case LIS_MATRIX_UPPER:
-		for(i=0;i<n;i++)
+		for(i=n-1;i>=0;i--)
 		{
 			x[i]   = x[i] * conj(A->WD->value[i]);
 			for(j=A->L->index[i];j<A->L->index[i+1];j++)

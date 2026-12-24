@@ -1164,11 +1164,11 @@ LIS_INT lis_matrix_split_bsc(LIS_MATRIX A)
 		{
 			for(j=A->bptr[i];j<A->bptr[i+1];j++)
 			{
-				if( A->bindex[j]<i )
+				if( A->bindex[j]>i )
 				{
 					liw[i+1]++;
 				}
-				else if( A->bindex[j]>i )
+				else if( A->bindex[j]<i )
 				{
 					uiw[i+1]++;
 				}
@@ -1186,11 +1186,11 @@ LIS_INT lis_matrix_split_bsc(LIS_MATRIX A)
 		{
 			for(j=A->bptr[i];j<A->bptr[i+1];j++)
 			{
-				if( A->bindex[j]<i )
+				if( A->bindex[j]>i )
 				{
 					nnzl++;
 				}
-				else if( A->bindex[j]>i )
+				else if( A->bindex[j]<i )
 				{
 					nnzu++;
 				}
@@ -1235,13 +1235,13 @@ LIS_INT lis_matrix_split_bsc(LIS_MATRIX A)
 			ku = uptr[i];
 			for(j=A->bptr[i];j<A->bptr[i+1];j++)
 			{
-				if( A->bindex[j]<i )
+				if( A->bindex[j]>i )
 				{
 					lindex[kl]   = A->bindex[j];
 					memcpy(&lvalue[bs*kl],&A->value[bs*j],bs*sizeof(LIS_SCALAR));;
 					kl++;
 				}
-				else if( A->bindex[j]>i )
+				else if( A->bindex[j]<i )
 				{
 					uindex[ku]   = A->bindex[j];
 					memcpy(&uvalue[bs*ku],&A->value[bs*j],bs*sizeof(LIS_SCALAR));
@@ -1263,13 +1263,13 @@ LIS_INT lis_matrix_split_bsc(LIS_MATRIX A)
 		{
 			for(j=A->bptr[i];j<A->bptr[i+1];j++)
 			{
-				if( A->bindex[j]<i )
+				if( A->bindex[j]>i )
 				{
 					lindex[nnzl]   = A->bindex[j];
 					memcpy(&lvalue[bs*nnzl],&A->value[bs*j],bs*sizeof(LIS_SCALAR));;
 					nnzl++;
 				}
-				else if( A->bindex[j]>i )
+				else if( A->bindex[j]<i )
 				{
 					uindex[nnzu]   = A->bindex[j];
 					memcpy(&uvalue[bs*nnzu],&A->value[bs*j],bs*sizeof(LIS_SCALAR));
@@ -1374,372 +1374,101 @@ LIS_INT lis_matrix_merge_bsc(LIS_MATRIX A)
 #define __FUNC__ "lis_matrix_solve_bsc"
 LIS_INT lis_matrix_solve_bsc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
-	LIS_INT i,j,k,ii,jj,nr,bnr,bnc,bs;
-	LIS_SCALAR t0,t1,t2;
+	LIS_INT i,j,k,ii,jj,n,nr,bnr,bs;
+	LIS_SCALAR t;
 	LIS_SCALAR *b,*x,*w;
 
 	LIS_DEBUG_FUNC_IN;
 
+	/* blocks are square, see lis_matrix_split_bsc */
+	n   = A->n;
 	nr  = A->nr;
 	bnr = A->bnr;
-	bnc = A->bnc;
-	bs  = A->bnr*A->bnc;
+	bs  = bnr*bnr;
 	b   = B->value;
 	x   = X->value;
 
-	
-	switch(flag)
+	w = (LIS_SCALAR *)lis_malloc(bnr*sizeof(LIS_SCALAR),"lis_matrix_solve_bsc::w");
+	if( w==NULL )
 	{
-	case LIS_MATRIX_LOWER:
-		switch(bnr)
-		{
-		case 1:
-			for(i=0;i<nr;i++)
-			{
-				t0 = b[i];
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					t0 -= A->L->value[j] * x[jj];
-				}
-				x[i] = A->WD->value[i] * t0;
-			}
-			break;
-		case 2:
-			for(i=0;i<nr;i++)
-			{
-				t0 = b[i*2];
-				t1 = b[i*2+1];
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					t0 -= A->L->value[j*4+0] * x[jj*2+0];
-					t1 -= A->L->value[j*4+1] * x[jj*2+0];
-					t0 -= A->L->value[j*4+2] * x[jj*2+1];
-					t1 -= A->L->value[j*4+3] * x[jj*2+1];
-				}
-				x[i*2+0] = A->WD->value[4*i+0] * t0 + A->WD->value[4*i+2] * t1;
-				x[i*2+1] = A->WD->value[4*i+1] * t0 + A->WD->value[4*i+3] * t1;
-			}
-			break;
-		case 3:
-			for(i=0;i<nr;i++)
-			{
-				t0 = b[i*3];
-				t1 = b[i*3+1];
-				t2 = b[i*3+2];
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					t0 -= A->L->value[j*9+0] * x[jj*3+0];
-					t1 -= A->L->value[j*9+1] * x[jj*3+0];
-					t2 -= A->L->value[j*9+2] * x[jj*3+0];
-					t0 -= A->L->value[j*9+3] * x[jj*3+1];
-					t1 -= A->L->value[j*9+4] * x[jj*3+1];
-					t2 -= A->L->value[j*9+5] * x[jj*3+1];
-					t0 -= A->L->value[j*9+6] * x[jj*3+2];
-					t1 -= A->L->value[j*9+7] * x[jj*3+2];
-					t2 -= A->L->value[j*9+8] * x[jj*3+2];
-				}
-				x[i*3+0] = A->WD->value[9*i+0] * t0 + A->WD->value[9*i+3] * t1 + A->WD->value[9*i+6] * t2;
-				x[i*3+1] = A->WD->value[9*i+1] * t0 + A->WD->value[9*i+4] * t1 + A->WD->value[9*i+7] * t2;
-				x[i*3+2] = A->WD->value[9*i+2] * t0 + A->WD->value[9*i+5] * t1 + A->WD->value[9*i+8] * t2;
-			}
-			break;
-		default:
-			w = (LIS_SCALAR *)lis_malloc(bnr*sizeof(LIS_SCALAR),"lis_matrix_solve_bsc::w");
-			for(i=0;i<nr;i++)
-			{
-				for(j=0;j<bnr;j++)
-				{
-					w[j] = b[i*bnr+j];
-				}
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					k   = A->L->bindex[j] * bnc;
-					for(ii=0;ii<bnr;ii++)
-					{
-						t0   = w[ii];
-						for(jj=0;jj<bnc;jj++)
-						{
-							t0 -= A->L->value[j*bs + jj*bnr+ii] * x[k + jj];
-						}
-						w[ii] = t0;
-					}
-				}
-				for(ii=0;ii<bnr;ii++)
-				{
-					t0 = 0.0;
-					for(jj=0;jj<bnc;jj++)
-					{
-						t0 += A->WD->value[i*bs + jj*bnr+ii] * w[jj];
-					}
-					x[i*bnr+ii] = t0;
-				}
-			}
-			lis_free(w);
-			break;
-		}
-		break;
-	case LIS_MATRIX_UPPER:
-		switch(bnr)
-		{
-		case 1:
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = b[i];
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					t0 -= A->U->value[j] * x[jj];
-				}
-				x[i] = A->WD->value[i] * t0;
-			}
-			break;
-		case 2:
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = b[i*2];
-				t1 = b[i*2+1];
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					t0 -= A->U->value[j*4+0] * x[jj*2+0];
-					t1 -= A->U->value[j*4+1] * x[jj*2+0];
-					t0 -= A->U->value[j*4+2] * x[jj*2+1];
-					t1 -= A->U->value[j*4+3] * x[jj*2+1];
-				}
-				x[i*2+0] = A->WD->value[4*i+0] * t0 + A->WD->value[4*i+2] * t1;
-				x[i*2+1] = A->WD->value[4*i+1] * t0 + A->WD->value[4*i+3] * t1;
-			}
-			break;
-		case 3:
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = b[i*3];
-				t1 = b[i*3+1];
-				t2 = b[i*3+2];
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					t0 -= A->U->value[j*9+0] * x[jj*3+0];
-					t1 -= A->U->value[j*9+1] * x[jj*3+0];
-					t2 -= A->U->value[j*9+2] * x[jj*3+0];
-					t0 -= A->U->value[j*9+3] * x[jj*3+1];
-					t1 -= A->U->value[j*9+4] * x[jj*3+1];
-					t2 -= A->U->value[j*9+5] * x[jj*3+1];
-					t0 -= A->U->value[j*9+6] * x[jj*3+2];
-					t1 -= A->U->value[j*9+7] * x[jj*3+2];
-					t2 -= A->U->value[j*9+8] * x[jj*3+2];
-				}
-				x[i*3+0] = A->WD->value[9*i+0] * t0 + A->WD->value[9*i+3] * t1 + A->WD->value[9*i+6] * t2;
-				x[i*3+1] = A->WD->value[9*i+1] * t0 + A->WD->value[9*i+4] * t1 + A->WD->value[9*i+7] * t2;
-				x[i*3+2] = A->WD->value[9*i+2] * t0 + A->WD->value[9*i+5] * t1 + A->WD->value[9*i+8] * t2;
-			}
-			break;
-		default:
-			w = (LIS_SCALAR *)lis_malloc(bnr*sizeof(LIS_SCALAR),"lis_matrix_solve_bsc::w");
-			for(i=nr-1;i>=0;i--)
-			{
-				for(j=0;j<bnr;j++)
-				{
-					w[j] = b[i*bnr+j];
-				}
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					k   = A->U->bindex[j] * bnc;
-					for(ii=0;ii<bnr;ii++)
-					{
-						t0   = w[ii];
-						for(jj=0;jj<bnc;jj++)
-						{
-							t0 -= A->U->value[j*bs + jj*bnr+ii] * x[k + jj];
-						}
-						w[ii] = t0;
-					}
-				}
-				for(ii=0;ii<bnr;ii++)
-				{
-					t0 = 0.0;
-					for(jj=0;jj<bnc;jj++)
-					{
-						t0 += A->WD->value[i*bs + jj*bnr+ii] * w[jj];
-					}
-					x[i*bnr+ii] = t0;
-				}
-			}
-			lis_free(w);
-			break;
-		}
-		break;
-	case LIS_MATRIX_SSOR:
-		switch(bnr)
-		{
-		case 1:
-			for(i=0;i<nr;i++)
-			{
-				t0 = b[i];
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					t0 -= A->L->value[j] * x[jj];
-				}
-				x[i] = A->WD->value[i] * t0;
-			}
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = 0.0;
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					t0 += A->U->value[j] * x[jj];
-				}
-				x[i] -= A->WD->value[i] * t0;
-			}
-			break;
-		case 2:
-			for(i=0;i<nr;i++)
-			{
-				t0 = b[i*2];
-				t1 = b[i*2+1];
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					t0 -= A->L->value[j*4+0] * x[jj*2+0];
-					t1 -= A->L->value[j*4+1] * x[jj*2+0];
-					t0 -= A->L->value[j*4+2] * x[jj*2+1];
-					t1 -= A->L->value[j*4+3] * x[jj*2+1];
-				}
-				x[i*2+0] = A->WD->value[4*i+0] * t0 + A->WD->value[4*i+2] * t1;
-				x[i*2+1] = A->WD->value[4*i+1] * t0 + A->WD->value[4*i+3] * t1;
-			}
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = 0.0;
-				t1 = 0.0;
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					t0 += A->U->value[j*4+0] * x[jj*2+0];
-					t1 += A->U->value[j*4+1] * x[jj*2+0];
-					t0 += A->U->value[j*4+2] * x[jj*2+1];
-					t1 += A->U->value[j*4+3] * x[jj*2+1];
-				}
-				x[i*2+0] -= A->WD->value[4*i+0] * t0 + A->WD->value[4*i+2] * t1;
-				x[i*2+1] -= A->WD->value[4*i+1] * t0 + A->WD->value[4*i+3] * t1;
-			}
-			break;
-		case 3:
-			for(i=0;i<nr;i++)
-			{
-				t0 = b[i*bnr];
-				t1 = b[i*bnr+1];
-				t2 = b[i*bnr+2];
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					t0 -= A->L->value[j*9+0] * x[jj*3+0];
-					t1 -= A->L->value[j*9+1] * x[jj*3+0];
-					t2 -= A->L->value[j*9+2] * x[jj*3+0];
-					t0 -= A->L->value[j*9+3] * x[jj*3+1];
-					t1 -= A->L->value[j*9+4] * x[jj*3+1];
-					t2 -= A->L->value[j*9+5] * x[jj*3+1];
-					t0 -= A->L->value[j*9+6] * x[jj*3+2];
-					t1 -= A->L->value[j*9+7] * x[jj*3+2];
-					t2 -= A->L->value[j*9+8] * x[jj*3+2];
-				}
-				x[i*bnr+0] = A->WD->value[9*i+0] * t0 + A->WD->value[9*i+3] * t1 + A->WD->value[9*i+6] * t2;
-				x[i*bnr+1] = A->WD->value[9*i+1] * t0 + A->WD->value[9*i+4] * t1 + A->WD->value[9*i+7] * t2;
-				x[i*bnr+2] = A->WD->value[9*i+2] * t0 + A->WD->value[9*i+5] * t1 + A->WD->value[9*i+8] * t2;
-			}
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = 0.0;
-				t1 = 0.0;
-				t2 = 0.0;
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					t0 += A->U->value[j*9+0] * x[jj*3+0];
-					t1 += A->U->value[j*9+1] * x[jj*3+0];
-					t2 += A->U->value[j*9+2] * x[jj*3+0];
-					t0 += A->U->value[j*9+3] * x[jj*3+1];
-					t1 += A->U->value[j*9+4] * x[jj*3+1];
-					t2 += A->U->value[j*9+5] * x[jj*3+1];
-					t0 += A->U->value[j*9+6] * x[jj*3+2];
-					t1 += A->U->value[j*9+7] * x[jj*3+2];
-					t2 += A->U->value[j*9+8] * x[jj*3+2];
-				}
-				x[i*3+0] -= A->WD->value[9*i+0] * t0 + A->WD->value[9*i+3] * t1 + A->WD->value[9*i+6] * t2;
-				x[i*3+1] -= A->WD->value[9*i+1] * t0 + A->WD->value[9*i+4] * t1 + A->WD->value[9*i+7] * t2;
-				x[i*3+2] -= A->WD->value[9*i+2] * t0 + A->WD->value[9*i+5] * t1 + A->WD->value[9*i+8] * t2;
-			}
-			break;
-		default:
-			w = (LIS_SCALAR *)lis_malloc(bnr*sizeof(LIS_SCALAR),"lis_matrix_solve_bsc::w");
-			for(i=0;i<nr;i++)
-			{
-				for(j=0;j<bnr;j++)
-				{
-					w[j] = b[i*bnr+j];
-				}
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					k   = A->L->bindex[j] * bnc;
-					for(ii=0;ii<bnr;ii++)
-					{
-						t0   = w[ii];
-						for(jj=0;jj<bnc;jj++)
-						{
-							t0 -= A->L->value[j*bs + jj*bnr+ii] * x[k + jj];
-						}
-						w[ii] = t0;
-					}
-				}
-				for(ii=0;ii<bnr;ii++)
-				{
-					t0 = 0.0;
-					for(jj=0;jj<bnc;jj++)
-					{
-						t0 += A->WD->value[i*bs + jj*bnr+ii] * w[jj];
-					}
-					x[i*bnr+ii] = t0;
-				}
-			}
-			for(i=nr-1;i>=0;i--)
-			{
-				for(j=0;j<bnr;j++)
-				{
-					w[j] = 0.0;
-				}
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					k   = A->U->bindex[j] * bnc;
-					for(ii=0;ii<bnr;ii++)
-					{
-						t0   = w[ii];
-						for(jj=0;jj<bnc;jj++)
-						{
-							t0 += A->U->value[j*bs + jj*bnr+ii] * x[k + jj];
-						}
-						w[ii] = t0;
-					}
-				}
-				for(ii=0;ii<bnr;ii++)
-				{
-					t0 = 0.0;
-					for(jj=0;jj<bnc;jj++)
-					{
-						t0 += A->WD->value[i*bs + jj*bnr+ii] * w[jj];
-					}
-					x[i*bnr+ii] -= t0;
-				}
-			}
-			lis_free(w);
-			break;
-		}
-		break;
+		LIS_SETERR_MEM(bnr*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
 	}
+	for(i=0;i<n;i++)
+	{
+		x[i] = b[i];
+	}
+	for(i=n;i<nr*bnr;i++)
+	{
+		x[i] = 0.0;
+	}
+
+	/* L and U are stored by columns: once block i is known, subtract its
+	 * column from the remaining blocks. */
+	if( flag==LIS_MATRIX_LOWER || flag==LIS_MATRIX_SSOR )
+	{
+		for(i=0;i<nr;i++)
+		{
+			for(ii=0;ii<bnr;ii++)
+			{
+				t = 0.0;
+				for(jj=0;jj<bnr;jj++)
+				{
+					t += A->WD->value[i*bs + jj*bnr+ii] * x[i*bnr+jj];
+				}
+				w[ii] = t;
+			}
+			if( flag==LIS_MATRIX_LOWER )
+			{
+				for(ii=0;ii<bnr;ii++)
+				{
+					x[i*bnr+ii] = w[ii];
+				}
+			}
+			for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
+			{
+				k = A->L->bindex[j] * bnr;
+				for(jj=0;jj<bnr;jj++)
+				{
+					for(ii=0;ii<bnr;ii++)
+					{
+						x[k+ii] -= A->L->value[j*bs + jj*bnr+ii] * w[jj];
+					}
+				}
+			}
+		}
+	}
+	if( flag==LIS_MATRIX_UPPER || flag==LIS_MATRIX_SSOR )
+	{
+		for(i=nr-1;i>=0;i--)
+		{
+			for(ii=0;ii<bnr;ii++)
+			{
+				t = 0.0;
+				for(jj=0;jj<bnr;jj++)
+				{
+					t += A->WD->value[i*bs + jj*bnr+ii] * x[i*bnr+jj];
+				}
+				w[ii] = t;
+			}
+			for(ii=0;ii<bnr;ii++)
+			{
+				x[i*bnr+ii] = w[ii];
+			}
+			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
+			{
+				k = A->U->bindex[j] * bnr;
+				for(jj=0;jj<bnr;jj++)
+				{
+					for(ii=0;ii<bnr;ii++)
+					{
+						x[k+ii] -= A->U->value[j*bs + jj*bnr+ii] * w[jj];
+					}
+				}
+			}
+		}
+	}
+	lis_free(w);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -1749,318 +1478,127 @@ LIS_INT lis_matrix_solve_bsc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 #define __FUNC__ "lis_matrix_solveh_bsc"
 LIS_INT lis_matrix_solveh_bsc(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
-	LIS_INT i,j,k,ii,jj,nr,bnr,bnc,bs;
-	LIS_SCALAR t0,t1,t2;
-	LIS_SCALAR *x,*w;
+	LIS_INT i,j,k,ii,jj,n,nr,bnr,bs;
+	LIS_SCALAR t;
+	LIS_SCALAR *b,*x,*w;
 
 	LIS_DEBUG_FUNC_IN;
 
+	/* blocks are square, see lis_matrix_split_bsc */
+	n   = A->n;
 	nr  = A->nr;
 	bnr = A->bnr;
-	bnc = A->bnc;
-	bs  = A->bnr*A->bnc;
+	bs  = bnr*bnr;
+	b   = B->value;
 	x   = X->value;
 
-	lis_vector_copy(B,X);
-	switch(flag)
+	w = (LIS_SCALAR *)lis_malloc(bnr*sizeof(LIS_SCALAR),"lis_matrix_solveh_bsc::w");
+	if( w==NULL )
 	{
-	case LIS_MATRIX_LOWER:
-		switch(bnr)
-		{
-		case 1:
-			for(i=0;i<nr;i++)
-			{
-				x[i] = x[i] * A->WD->value[i];
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj     = A->U->bindex[j];
-					x[jj] -= conj(A->U->value[j]) * x[i];
-				}
-			}
-			break;
-		case 2:
-			for(i=0;i<nr;i++)
-			{
-				t0 = conj(A->WD->value[4*i+0]) * x[i*2] + conj(A->WD->value[4*i+1]) * x[i*2+1];
-				t1 = conj(A->WD->value[4*i+2]) * x[i*2] + conj(A->WD->value[4*i+3]) * x[i*2+1];
-				x[i*2+0] = t0;
-				x[i*2+1] = t1;
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					x[jj*2+0] -= conj(A->U->value[j*4+0]) * t0 + A->U->value[j*4+1] * t1;
-					x[jj*2+1] -= conj(A->U->value[j*4+2]) * t0 + A->U->value[j*4+3] * t1;
-				}
-			}
-			break;
-		case 3:
-			for(i=0;i<nr;i++)
-			{
-				t0 = conj(A->WD->value[9*i+0]) * x[i*3] + conj(A->WD->value[9*i+1]) * x[i*3+1] + conj(A->WD->value[9*i+2]) * x[i*3+2];
-				t1 = conj(A->WD->value[9*i+3]) * x[i*3] + conj(A->WD->value[9*i+4]) * x[i*3+1] + conj(A->WD->value[9*i+5]) * x[i*3+2];
-				t2 = conj(A->WD->value[9*i+6]) * x[i*3] + conj(A->WD->value[9*i+7]) * x[i*3+1] + conj(A->WD->value[9*i+8]) * x[i*3+2];
-				x[i*3]   = t0;
-				x[i*3+1] = t1;
-				x[i*3+2] = t2;
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					x[jj*3+0] -= conj(A->U->value[j*9+0]) * t0 + A->U->value[j*9+1] * t1 + A->U->value[j*9+2] * t2;
-					x[jj*3+1] -= conj(A->U->value[j*9+3]) * t0 + A->U->value[j*9+4] * t1 + A->U->value[j*9+5] * t2;
-					x[jj*3+2] -= conj(A->U->value[j*9+6]) * t0 + A->U->value[j*9+7] * t1 + A->U->value[j*9+8] * t2;
-				}
-			}
-			break;
-		default:
-			w = (LIS_SCALAR *)lis_malloc(bnc*sizeof(LIS_SCALAR),"lis_matrix_solveh_bsc::w");
-			for(i=0;i<nr;i++)
-			{
-				for(jj=0;jj<bnc;jj++)
-				{
-					t0 = 0.0;
-					for(ii=0;ii<bnr;ii++)
-					{
-						t0 += conj(A->WD->value[i*bs + jj*bnr+ii]) * x[i*bnr + ii];
-					}
-					w[jj] = t0;
-				}
-				memcpy(&x[i*bnr],w,bnr*sizeof(LIS_SCALAR));
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					k   = A->U->bindex[j] * bnc;
-					for(jj=0;jj<bnc;jj++)
-					{
-						t0 = 0.0;
-						for(ii=0;ii<bnr;ii++)
-						{
-							t0 += conj(A->U->value[j*bs + jj*bnr+ii]) * w[ii];
-						}
-						x[k + jj] -= t0;
-					}
-				}
-			}
-			lis_free(w);
-			break;
-		}
-		break;
-	case LIS_MATRIX_UPPER:
-		switch(bnr)
-		{
-		case 1:
-			for(i=nr-1;i>=0;i--)
-			{
-				x[i] = x[i] * A->WD->value[i];
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj     = A->L->bindex[j];
-					x[jj] -= conj(A->L->value[j]) * x[i];
-				}
-			}
-			break;
-		case 2:
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = conj(A->WD->value[4*i+0]) * x[i*2] + conj(A->WD->value[4*i+1]) * x[i*2+1];
-				t1 = conj(A->WD->value[4*i+2]) * x[i*2] + conj(A->WD->value[4*i+3]) * x[i*2+1];
-				x[i*2+0] = t0;
-				x[i*2+1] = t1;
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					x[jj*2+0] -= conj(A->L->value[j*4+0]) * t0 + conj(A->L->value[j*4+1]) * t1;
-					x[jj*2+1] -= conj(A->L->value[j*4+2]) * t0 + conj(A->L->value[j*4+3]) * t1;
-				}
-			}
-			break;
-		case 3:
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = conj(A->WD->value[9*i+0]) * x[i*3] + conj(A->WD->value[9*i+1]) * x[i*3+1] + conj(A->WD->value[9*i+2]) * x[i*3+2];
-				t1 = conj(A->WD->value[9*i+3]) * x[i*3] + conj(A->WD->value[9*i+4]) * x[i*3+1] + conj(A->WD->value[9*i+5]) * x[i*3+2];
-				t2 = conj(A->WD->value[9*i+6]) * x[i*3] + conj(A->WD->value[9*i+7]) * x[i*3+1] + conj(A->WD->value[9*i+8]) * x[i*3+2];
-				x[i*3]   = t0;
-				x[i*3+1] = t1;
-				x[i*3+2] = t2;
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					x[jj*3+0] -= conj(A->L->value[j*9+0]) * t0 + conj(A->L->value[j*9+1]) * t1 + conj(A->L->value[j*9+2]) * t2;
-					x[jj*3+1] -= conj(A->L->value[j*9+3]) * t0 + conj(A->L->value[j*9+4]) * t1 + conj(A->L->value[j*9+5]) * t2;
-					x[jj*3+2] -= conj(A->L->value[j*9+6]) * t0 + conj(A->L->value[j*9+7]) * t1 + conj(A->L->value[j*9+8]) * t2;
-				}
-			}
-			break;
-		default:
-			w = (LIS_SCALAR *)lis_malloc(bnr*sizeof(LIS_SCALAR),"lis_matrix_solveh_bsc::w");
-			for(i=nr-1;i>=0;i--)
-			{
-				for(jj=0;jj<bnc;jj++)
-				{
-					t0 = 0.0;
-					for(ii=0;ii<bnr;ii++)
-					{
-						t0 += conj(A->WD->value[i*bs + jj*bnr+ii]) * x[i*bnr + ii];
-					}
-					w[jj] = t0;
-				}
-				memcpy(&x[i*bnr],w,bnr*sizeof(LIS_SCALAR));
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					k   = A->L->bindex[j] * bnc;
-					for(jj=0;jj<bnc;jj++)
-					{
-						t0 = 0.0;
-						for(ii=0;ii<bnr;ii++)
-						{
-							t0 += conj(A->L->value[j*bs + jj*bnr+ii]) * w[ii];
-						}
-						x[k + jj] -= t0;
-					}
-				}
-			}
-			lis_free(w);
-			break;
-		}
-		break;
-	case LIS_MATRIX_SSOR:
-		switch(bnr)
-		{
-		case 1:
-			for(i=0;i<nr;i++)
-			{
-				t0 = x[i] * A->WD->value[i];
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj     = A->U->bindex[j];
-					x[jj] -= conj(A->U->value[j]) * t0;
-				}
-			}
-			for(i=nr-1;i>=0;i--)
-			{
-				t0   = x[i] * A->WD->value[i];
-				x[i] = t0;
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj     = A->L->bindex[j];
-					x[jj] -= conj(A->L->value[j]) * t0;
-				}
-			}
-			break;
-		case 2:
-			for(i=0;i<nr;i++)
-			{
-				t0 = conj(A->WD->value[4*i+0]) * x[i*2] + conj(A->WD->value[4*i+1]) * x[i*2+1];
-				t1 = conj(A->WD->value[4*i+2]) * x[i*2] + conj(A->WD->value[4*i+3]) * x[i*2+1];
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					x[jj*2+0] -= conj(A->U->value[j*4+0]) * t0 + A->U->value[j*4+1] * t1;
-					x[jj*2+1] -= conj(A->U->value[j*4+2]) * t0 + A->U->value[j*4+3] * t1;
-				}
-			}
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = conj(A->WD->value[4*i+0]) * x[i*2] + conj(A->WD->value[4*i+1]) * x[i*2+1];
-				t1 = conj(A->WD->value[4*i+2]) * x[i*2] + conj(A->WD->value[4*i+3]) * x[i*2+1];
-				x[i*2+0] = t0;
-				x[i*2+1] = t1;
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					x[jj*2+0] -= conj(A->L->value[j*4+0]) * t0 + A->L->value[j*4+1] * t1;
-					x[jj*2+1] -= conj(A->L->value[j*4+2]) * t0 + A->L->value[j*4+3] * t1;
-				}
-			}
-			break;
-		case 3:
-			for(i=0;i<nr;i++)
-			{
-				t0 = conj(A->WD->value[9*i+0]) * x[i*3] + conj(A->WD->value[9*i+1]) * x[i*3+1] + conj(A->WD->value[9*i+2]) * x[i*3+2];
-				t1 = conj(A->WD->value[9*i+3]) * x[i*3] + conj(A->WD->value[9*i+4]) * x[i*3+1] + conj(A->WD->value[9*i+5]) * x[i*3+2];
-				t2 = conj(A->WD->value[9*i+6]) * x[i*3] + conj(A->WD->value[9*i+7]) * x[i*3+1] + conj(A->WD->value[9*i+8]) * x[i*3+2];
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					jj  = A->U->bindex[j];
-					x[jj*3+0] -= conj(A->U->value[j*9+0]) * t0 + conj(A->U->value[j*9+1]) * t1 + conj(A->U->value[j*9+2]) * t2;
-					x[jj*3+1] -= conj(A->U->value[j*9+3]) * t0 + conj(A->U->value[j*9+4]) * t1 + conj(A->U->value[j*9+5]) * t2;
-					x[jj*3+2] -= conj(A->U->value[j*9+6]) * t0 + conj(A->U->value[j*9+7]) * t1 + conj(A->U->value[j*9+8]) * t2;
-				}
-			}
-			for(i=nr-1;i>=0;i--)
-			{
-				t0 = conj(A->WD->value[9*i+0]) * x[i*3] + conj(A->WD->value[9*i+1]) * x[i*3+1] + conj(A->WD->value[9*i+2]) * x[i*3+2];
-				t1 = conj(A->WD->value[9*i+3]) * x[i*3] + conj(A->WD->value[9*i+4]) * x[i*3+1] + conj(A->WD->value[9*i+5]) * x[i*3+2];
-				t2 = conj(A->WD->value[9*i+6]) * x[i*3] + conj(A->WD->value[9*i+7]) * x[i*3+1] + conj(A->WD->value[9*i+8]) * x[i*3+2];
-				x[i*3]   = t0;
-				x[i*3+1] = t1;
-				x[i*3+2] = t2;
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					jj  = A->L->bindex[j];
-					x[jj*3+0] -= conj(A->L->value[j*9+0]) * t0 + conj(A->L->value[j*9+1]) * t1 + conj(A->L->value[j*9+2]) * t2;
-					x[jj*3+1] -= conj(A->L->value[j*9+3]) * t0 + conj(A->L->value[j*9+4]) * t1 + conj(A->L->value[j*9+5]) * t2;
-					x[jj*3+2] -= conj(A->L->value[j*9+6]) * t0 + conj(A->L->value[j*9+7]) * t1 + conj(A->L->value[j*9+8]) * t2;
-				}
-			}
-			break;
-		default:
-			w = (LIS_SCALAR *)lis_malloc(bnc*sizeof(LIS_SCALAR),"lis_matrix_solveh_bsc::w");
-			for(i=0;i<nr;i++)
-			{
-				for(jj=0;jj<bnc;jj++)
-				{
-					t0 = 0.0;
-					for(ii=0;ii<bnr;ii++)
-					{
-						t0 += conj(A->WD->value[i*bs + jj*bnr+ii]) * x[i*bnr + ii];
-					}
-					w[jj] = t0;
-				}
-				for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
-				{
-					k   = A->U->bindex[j] * bnc;
-					for(jj=0;jj<bnc;jj++)
-					{
-						t0 = 0.0;
-						for(ii=0;ii<bnr;ii++)
-						{
-							t0 += conj(A->U->value[j*bs + jj*bnr+ii]) * w[ii];
-						}
-						x[k + jj] -= t0;
-					}
-				}
-			}
-			for(i=nr-1;i>=0;i--)
-			{
-				for(jj=0;jj<bnc;jj++)
-				{
-					t0 = 0.0;
-					for(ii=0;ii<bnr;ii++)
-					{
-						t0 += conj(A->WD->value[i*bs + jj*bnr+ii]) * x[i*bnr + ii];
-					}
-					w[jj] = t0;
-				}
-				memcpy(&x[i*bnr],w,bnr*sizeof(LIS_SCALAR));
-				for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
-				{
-					k   = A->L->bindex[j] * bnc;
-					for(jj=0;jj<bnc;jj++)
-					{
-						t0 = 0.0;
-						for(ii=0;ii<bnr;ii++)
-						{
-							t0 += conj(A->L->value[j*bs + jj*bnr+ii]) * w[ii];
-						}
-						x[k + jj] -= t0;
-					}
-				}
-			}
-			lis_free(w);
-			break;
-		}
-		break;
+		LIS_SETERR_MEM(bnr*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
 	}
+	for(i=0;i<n;i++)
+	{
+		x[i] = b[i];
+	}
+	for(i=n;i<nr*bnr;i++)
+	{
+		x[i] = 0.0;
+	}
+
+	/* The columns of L and U are the rows of their transposes. */
+	if( flag==LIS_MATRIX_LOWER || flag==LIS_MATRIX_SSOR )
+	{
+		for(i=0;i<nr;i++)
+		{
+			for(jj=0;jj<bnr;jj++)
+			{
+				w[jj] = x[i*bnr+jj];
+			}
+			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
+			{
+				k = A->U->bindex[j] * bnr;
+				for(jj=0;jj<bnr;jj++)
+				{
+					for(ii=0;ii<bnr;ii++)
+					{
+						w[jj] -= conj(A->U->value[j*bs + jj*bnr+ii]) * x[k+ii];
+					}
+				}
+			}
+			for(jj=0;jj<bnr;jj++)
+			{
+				t = 0.0;
+				for(ii=0;ii<bnr;ii++)
+				{
+					t += conj(A->WD->value[i*bs + jj*bnr+ii]) * w[ii];
+				}
+				x[i*bnr+jj] = t;
+			}
+		}
+	}
+	if( flag==LIS_MATRIX_UPPER )
+	{
+		for(i=nr-1;i>=0;i--)
+		{
+			for(jj=0;jj<bnr;jj++)
+			{
+				w[jj] = x[i*bnr+jj];
+			}
+			for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
+			{
+				k = A->L->bindex[j] * bnr;
+				for(jj=0;jj<bnr;jj++)
+				{
+					for(ii=0;ii<bnr;ii++)
+					{
+						w[jj] -= conj(A->L->value[j*bs + jj*bnr+ii]) * x[k+ii];
+					}
+				}
+			}
+			for(jj=0;jj<bnr;jj++)
+			{
+				t = 0.0;
+				for(ii=0;ii<bnr;ii++)
+				{
+					t += conj(A->WD->value[i*bs + jj*bnr+ii]) * w[ii];
+				}
+				x[i*bnr+jj] = t;
+			}
+		}
+	}
+	else if( flag==LIS_MATRIX_SSOR )
+	{
+		for(i=nr-1;i>=0;i--)
+		{
+			for(jj=0;jj<bnr;jj++)
+			{
+				w[jj] = 0.0;
+			}
+			for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
+			{
+				k = A->L->bindex[j] * bnr;
+				for(jj=0;jj<bnr;jj++)
+				{
+					for(ii=0;ii<bnr;ii++)
+					{
+						w[jj] += conj(A->L->value[j*bs + jj*bnr+ii]) * x[k+ii];
+					}
+				}
+			}
+			for(jj=0;jj<bnr;jj++)
+			{
+				t = 0.0;
+				for(ii=0;ii<bnr;ii++)
+				{
+					t += conj(A->WD->value[i*bs + jj*bnr+ii]) * w[ii];
+				}
+				x[i*bnr+jj] -= t;
+			}
+		}
+	}
+	lis_free(w);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;

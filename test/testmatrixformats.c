@@ -3,6 +3,7 @@
  * and after splitting the matrix into L, D and U.
  * Also conversion, copy, shift and norm.
  * Also diagonal scaling.
+ * Also the triangular solves and the SSOR preconditioner.
  *
  * With OpenMP, everything runs with one and with three threads. The program
  * can be started on one or more MPI processes.
@@ -243,6 +244,101 @@ static void test_scaling(LIS_INT type, LIS_INT block, LIS_INT n, int split, LIS_
 	lis_matrix_destroy(A);
 }
 
+static LIS_SCALAR dot(LIS_VECTOR a, LIS_VECTOR b, LIS_INT n)
+{
+	LIS_SCALAR sum = 0.0;
+	LIS_INT    i;
+
+	for (i = 0; i < n; i++) sum += conj(a->value[i]) * b->value[i];
+	return sum;
+}
+
+/* lis_matrix_solveh must be the conjugate transpose of lis_matrix_solve:
+ * (q, S p) = (S^H q, p) on every process. The transposed lower solve is an
+ * upper solve. For the formats without blocks, the result of the lower and the
+ * upper solve is also checked against the entries. */
+static void test_solves(LIS_INT type, LIS_INT block, LIS_INT n)
+{
+	static const LIS_INT flag[3] = {LIS_MATRIX_LOWER, LIS_MATRIX_UPPER, LIS_MATRIX_SSOR};
+	static const LIS_INT flagh[3] = {LIS_MATRIX_UPPER, LIS_MATRIX_LOWER, LIS_MATRIX_SSOR};
+	static const char *name[3] = {"lower solve", "upper solve", "SSOR solve"};
+	LIS_MATRIX A;
+	LIS_VECTOR p, q, x, y;
+	LIS_SCALAR s, t;
+	LIS_INT    i, j, is, ie;
+	int        k, bad;
+
+	if (build(type, block, n, &A)) return;
+	lis_matrix_get_range(A, &is, &ie);
+	lis_matrix_split(A);
+	lis_matrix_diag_duplicateM(A, &A->WD);
+	lis_matrix_diag_copy(A->D, A->WD);
+	lis_matrix_diag_inverse(A->WD);
+	lis_vector_duplicate(A, &p);
+	lis_vector_duplicate(A, &q);
+	lis_vector_duplicate(A, &x);
+	lis_vector_duplicate(A, &y);
+	for (i = is; i < ie; i++)
+	{
+		lis_vector_set_value(LIS_INS_VALUE, i, xvalue(i), p);
+		lis_vector_set_value(LIS_INS_VALUE, i, xvalue(3 * i + 1), q);
+	}
+	for (k = 0; k < 3; k++)
+	{
+		/* The solves must not use what is stored for other processes. */
+		for (i = ie - is; i < A->np + A->pad; i++) x->value[i] = 1.0e3;
+		lis_matrix_solve(A, p, x, flag[k]);
+		lis_matrix_solveh(A, q, y, flagh[k]);
+		s = dot(q, x, ie - is);
+		t = dot(y, p, ie - is);
+		bad = !(size_of(s - t) <= TOL * (1.0 + size_of(s)));
+		if (k < 2 && type != LIS_MATRIX_BSR && type != LIS_MATRIX_BSC && type != LIS_MATRIX_VBR)
+			for (i = is; i < ie; i++)
+			{
+				s = 0.0;
+				for (j = k == 0 ? is : i; j < (k == 0 ? i + 1 : ie); j++) s += entry(i, j) * x->value[j - is];
+				if (!(size_of(s - p->value[i - is]) <= TOL * (1.0 + size_of(s)))) bad = 1;
+			}
+		check(bad, name[k], type, block, n, 1);
+	}
+	lis_vector_destroy(p);
+	lis_vector_destroy(q);
+	lis_vector_destroy(x);
+	lis_vector_destroy(y);
+	lis_matrix_destroy(A);
+}
+
+/* BiCG also needs the transposed preconditioner. */
+static void test_solver(LIS_INT type, LIS_INT block, LIS_INT n, char *options)
+{
+	LIS_MATRIX A;
+	LIS_VECTOR b, x, u;
+	LIS_SOLVER solver;
+	LIS_INT    i, is, ie, err, status = LIS_SUCCESS;
+	LIS_REAL   error;
+
+	if (build(type, block, n, &A)) return;
+	lis_matrix_get_range(A, &is, &ie);
+	lis_vector_duplicate(A, &b);
+	lis_vector_duplicate(A, &x);
+	lis_vector_duplicate(A, &u);
+	for (i = is; i < ie; i++) lis_vector_set_value(LIS_INS_VALUE, i, xvalue(i), u);
+	lis_matvec(A, u, b);
+	lis_solver_create(&solver);
+	lis_solver_set_option("-i bicg -tol 1.0e-11 -maxiter 60 -print none", solver);
+	lis_solver_set_option(options, solver);
+	err = lis_solve(A, b, x, solver);
+	lis_solver_get_status(solver, &status);
+	lis_vector_axpy(-1.0, u, x);
+	lis_vector_nrm2(x, &error);
+	check(err != LIS_SUCCESS || status != LIS_SUCCESS || !((double)error < 1.0e-6), options, type, block, n, 0);
+	lis_solver_destroy(solver);
+	lis_vector_destroy(b);
+	lis_vector_destroy(x);
+	lis_vector_destroy(u);
+	lis_matrix_destroy(A);
+}
+
 int main(int argc, char *argv[])
 {
 	static const LIS_INT size[] = {13, 31, 64};
@@ -278,6 +374,9 @@ int main(int argc, char *argv[])
 						test_scaling(type, block, n, split, LIS_SCALE_JACOBI);
 						test_scaling(type, block, n, split, LIS_SCALE_SYMM_DIAG);
 					}
+					if (type == LIS_MATRIX_COO) continue; /* no solves */
+					test_solves(type, block, n);
+					test_solver(type, block, n, "-p ssor");
 				}
 			}
 		}
