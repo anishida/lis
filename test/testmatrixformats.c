@@ -339,6 +339,63 @@ static void test_solver(LIS_INT type, LIS_INT block, LIS_INT n, char *options)
 	lis_matrix_destroy(A);
 }
 
+/* The diagonal of a VBR matrix, and a block of more than 1024 rows */
+static void test_vbr(void)
+{
+	LIS_MATRIX A, B;
+	LIS_VECTOR d, x, y;
+	LIS_SCALAR value;
+	LIS_INT    i, j, is, ie;
+	LIS_INT    n = 47, m = 1100;
+	int        k, bad = 0;
+
+	if (build(LIS_MATRIX_VBR, 1, n, &A)) return;
+	lis_matrix_get_range(A, &is, &ie);
+	lis_vector_duplicate(A, &d);
+	for (k = 0; k < 2; k++)
+	{
+		if (k == 1) lis_matrix_shift_diagonal(A, (LIS_SCALAR)0.5);
+		lis_matrix_get_diagonal(A, d);
+		for (i = is; i < ie; i++)
+		{
+			lis_vector_get_value(d, i, &value);
+			if (!(size_of(value - entry(i, i) + (LIS_SCALAR)(0.5 * k)) <= TOL)) bad = 1;
+		}
+	}
+	check(bad, "diagonal", LIS_MATRIX_VBR, 1, n, 0);
+	lis_vector_destroy(d);
+	lis_matrix_destroy(A);
+
+	lis_matrix_create(LIS_COMM_WORLD, &B);
+	lis_matrix_set_size(B, m, 0);
+	lis_matrix_get_range(B, &is, &ie);
+	for (i = is; i < ie; i++)
+		for (j = is; j < ie; j++) lis_matrix_set_value(LIS_INS_VALUE, i, j, (LIS_SCALAR)(i == j ? 2.0 * m : 0.5), B);
+	lis_matrix_set_type(B, LIS_MATRIX_CSR);
+	lis_matrix_assemble(B);
+	bad = convert(B, LIS_MATRIX_VBR, 1, &A) != LIS_SUCCESS;
+	lis_matrix_destroy(B);
+	if (!bad)
+	{
+		/* With one block, the SSOR solve gives the exact solution. */
+		lis_vector_duplicate(A, &x);
+		lis_vector_duplicate(A, &y);
+		lis_vector_set_all(1.0, x);
+		lis_matvec(A, x, y);
+		lis_matrix_split(A);
+		lis_matrix_diag_duplicateM(A, &A->WD);
+		lis_matrix_diag_copy(A->D, A->WD);
+		lis_matrix_diag_inverse(A->WD);
+		lis_matrix_solve(A, y, x, LIS_MATRIX_SSOR);
+		for (i = 0; i < m; i++)
+			if (!(size_of(x->value[i] - (LIS_SCALAR)1.0) <= TOL)) bad = 1;
+		lis_vector_destroy(x);
+		lis_vector_destroy(y);
+	}
+	check(bad, "solve with a large block", LIS_MATRIX_VBR, m, m, 1);
+	lis_matrix_destroy(A);
+}
+
 int main(int argc, char *argv[])
 {
 	static const LIS_INT size[] = {13, 31, 64};
@@ -362,8 +419,6 @@ int main(int argc, char *argv[])
 			n = size[k];
 			for (type = LIS_MATRIX_CSR; type <= LIS_MATRIX_DNS; type++)
 			{
-				/* Not correct yet */
-				if (type == LIS_MATRIX_VBR) continue;
 				last = type == LIS_MATRIX_BSR || type == LIS_MATRIX_BSC ? 4 : 1;
 				for (block = 1; block <= last; block++)
 				{
@@ -372,7 +427,8 @@ int main(int argc, char *argv[])
 					{
 						test_conversion(type, block, n, split);
 						test_scaling(type, block, n, split, LIS_SCALE_JACOBI);
-						test_scaling(type, block, n, split, LIS_SCALE_SYMM_DIAG);
+						/* Lis has no symmetric scaling for VBR. */
+						if (type != LIS_MATRIX_VBR) test_scaling(type, block, n, split, LIS_SCALE_SYMM_DIAG);
 					}
 					if (type == LIS_MATRIX_COO) continue; /* no solves */
 					test_solves(type, block, n);
@@ -380,6 +436,7 @@ int main(int argc, char *argv[])
 				}
 			}
 		}
+		test_vbr();
 	}
 	if (rank == 0)
 	{

@@ -265,22 +265,23 @@ LIS_INT lis_matrix_copy_vbr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 #define __FUNC__ "lis_matrix_get_vbr_rowcol"
 LIS_INT lis_matrix_get_vbr_rowcol(LIS_MATRIX Ain, LIS_INT *nr, LIS_INT *nc, LIS_INT **row, LIS_INT **col)
 {
-	LIS_INT i,j,k,jj,kk,n;
+	LIS_INT i,j,k,jj,kk,n,np;
 	LIS_INT *iw;
 
 	LIS_DEBUG_FUNC_IN;
 
 	n        = Ain->n;
+	np       = Ain->np;
 	iw       = NULL;
 
-	iw = (LIS_INT *)lis_malloc( (n+1)*sizeof(LIS_INT),"lis_matrix_get_vbr_rowcol::iw" );
+	iw = (LIS_INT *)lis_malloc( (np+1)*sizeof(LIS_INT),"lis_matrix_get_vbr_rowcol::iw" );
 	if( iw==NULL )
 	{
-		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+		LIS_SETERR_MEM((np+1)*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
 	}
 
-	for(i=0;i<n+1;i++) iw[i] = 0;
+	for(i=0;i<np+1;i++) iw[i] = 0;
 	for(i=0;i<n;i++)
 	{
 		if( Ain->ptr[i]<Ain->ptr[i+1] )
@@ -302,23 +303,28 @@ LIS_INT lis_matrix_get_vbr_rowcol(LIS_MATRIX Ain, LIS_INT *nr, LIS_INT *nc, LIS_
 		}
 	}
 
+	/* the row blocks end at n, the columns of other processes follow */
+	iw[n]  = 1;
+	iw[np] = 1;
+
 	k=0;
+	*nr = 0;
 	iw[0] = 0;
-	for(i=1;i<n+1;i++)
+	for(i=1;i<np+1;i++)
 	{
 		if( iw[i]!=0 )
 		{
 			k++;
 			iw[k] = i;
+			if( i==n ) *nr = k;
 		}
 	}
 
-	*nr = k;
 	*nc = k;
-	*row = (LIS_INT *)lis_malloc((k+1)*sizeof(LIS_INT),"lis_matrix_get_vbr_rowcol::row");
+	*row = (LIS_INT *)lis_malloc((*nr+1)*sizeof(LIS_INT),"lis_matrix_get_vbr_rowcol::row");
 	if( (*row)==NULL )
 	{
-		LIS_SETERR_MEM((k+1)*sizeof(LIS_INT));
+		LIS_SETERR_MEM((*nr+1)*sizeof(LIS_INT));
 		lis_free(iw);
 		return LIS_OUT_OF_MEMORY;
 	}
@@ -329,7 +335,7 @@ LIS_INT lis_matrix_get_vbr_rowcol(LIS_MATRIX Ain, LIS_INT *nr, LIS_INT *nc, LIS_
 		lis_free2(2,iw,*row);
 		return LIS_OUT_OF_MEMORY;
 	}
-	memcpy(*row,iw,(k+1)*sizeof(LIS_INT));
+	memcpy(*row,iw,(*nr+1)*sizeof(LIS_INT));
 	memcpy(*col,iw,(k+1)*sizeof(LIS_INT));
 
 	lis_free(iw);
@@ -880,13 +886,11 @@ LIS_INT lis_matrix_convert_vbr2csr(LIS_MATRIX Ain, LIS_MATRIX Aout)
 LIS_INT lis_matrix_get_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR d[])
 {
 	LIS_INT i,j,k,bi,bj,bjj,nr;
-	LIS_INT bnr,bnc;
-	LIS_INT n;
+	LIS_INT bnr;
 
 	LIS_DEBUG_FUNC_IN;
 
 
-	n   = A->n;
 	nr  = A->nr;
 
 	if( A->is_splited )
@@ -907,27 +911,23 @@ LIS_INT lis_matrix_get_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR d[])
 	else
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(bi,bj,bjj,bnr,bnc,i,j,k)
+		#pragma omp parallel for private(bi,bj,bjj,bnr,i,j,k)
 		#endif
 		for(bi=0;bi<nr;bi++)
 		{
-			k = 0;
 			i = A->row[bi];
 			bnr = A->row[bi+1] - A->row[bi];
 			for(bj=A->bptr[bi];bj<A->bptr[bi+1];bj++)
 			{
 				bjj = A->bindex[bj];
-				bnc = A->col[bjj+1] - A->col[bjj];
-				if( i>=bjj*bnc && i<(bjj+1)*bnc )
+				k   = A->col[bjj];
+				for(j=k;j<A->col[bjj+1];j++)
 				{
-					for(j=i%bnc;j<bnc&&k<bnr&&i<n;j++)
+					if( j>=i && j<i+bnr )
 					{
-						d[i] = A->value[A->ptr[bj] + j*bnr + k];
-						i++;
-						k++;
+						d[j] = A->value[A->ptr[bj] + (j-k)*bnr + j-i];
 					}
 				}
-				if( k==bnr ) break;
 			}
 		}
 	}
@@ -941,13 +941,11 @@ LIS_INT lis_matrix_get_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR d[])
 LIS_INT lis_matrix_shift_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR sigma)
 {
 	LIS_INT i,j,k,bi,bj,bjj,nr;
-	LIS_INT bnr,bnc;
-	LIS_INT n;
+	LIS_INT bnr;
 
 	LIS_DEBUG_FUNC_IN;
 
 
-	n   = A->n;
 	nr  = A->nr;
 
 	if( A->is_splited )
@@ -968,27 +966,23 @@ LIS_INT lis_matrix_shift_diagonal_vbr(LIS_MATRIX A, LIS_SCALAR sigma)
 	else
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(bi,bj,bjj,bnr,bnc,i,j,k)
+		#pragma omp parallel for private(bi,bj,bjj,bnr,i,j,k)
 		#endif
 		for(bi=0;bi<nr;bi++)
 		{
-			k = 0;
 			i = A->row[bi];
 			bnr = A->row[bi+1] - A->row[bi];
 			for(bj=A->bptr[bi];bj<A->bptr[bi+1];bj++)
 			{
 				bjj = A->bindex[bj];
-				bnc = A->col[bjj+1] - A->col[bjj];
-				if( i>=bjj*bnc && i<(bjj+1)*bnc )
+				k   = A->col[bjj];
+				for(j=k;j<A->col[bjj+1];j++)
 				{
-					for(j=i%bnc;j<bnc&&k<bnr&&i<n;j++)
+					if( j>=i && j<i+bnr )
 					{
-						A->value[A->ptr[bj] + j*bnr + k] -= sigma;
-						i++;
-						k++;
+						A->value[A->ptr[bj] + (j-k)*bnr + j-i] -= sigma;
 					}
 				}
-				if( k==bnr ) break;
 			}
 		}
 	}
@@ -1019,7 +1013,7 @@ LIS_INT lis_matrix_scale_vbr(LIS_MATRIX A, LIS_SCALAR d[])
 			k = A->L->ptr[A->L->bptr[bi]];
 			for(bj=A->L->bptr[bi];bj<A->L->bptr[bi+1];bj++)
 			{
-				for(j=A->L->col[A->bindex[bj]];j<A->L->col[A->bindex[bj]+1];j++)
+				for(j=A->L->col[A->L->bindex[bj]];j<A->L->col[A->L->bindex[bj]+1];j++)
 				{
 					for(i=A->L->row[bi];i<A->L->row[bi+1];i++)
 					{
@@ -1230,13 +1224,13 @@ LIS_INT lis_matrix_split_vbr(LIS_MATRIX A)
 				jj = A->bindex[j];
 				if( jj<i )
 				{
-					nnzl++;
-					bnnzl += (A->row[i+1]-A->row[i]) * (A->col[jj+1]-A->col[jj]);
+					bnnzl++;
+					nnzl += (A->row[i+1]-A->row[i]) * (A->col[jj+1]-A->col[jj]);
 				}
 				else if( jj>i )
 				{
-					nnzu++;
-					bnnzu += (A->row[i+1]-A->row[i]) * (A->col[jj+1]-A->col[jj]);
+					bnnzu++;
+					nnzu += (A->row[i+1]-A->row[i]) * (A->col[jj+1]-A->col[jj]);
 				}
 			}
 		}
@@ -1498,14 +1492,21 @@ LIS_INT lis_matrix_merge_vbr(LIS_MATRIX A)
 LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
 	LIS_INT i,j,jj,nr,bnr,dim,sz;
-	LIS_SCALAR *x,w[1024];
+	LIS_SCALAR *x,*w;
 
 	LIS_DEBUG_FUNC_IN;
 
 	nr  = A->nr;
 	x   = X->value;
 
-	
+	/* work space for the largest block */
+	w = (LIS_SCALAR *)lis_malloc(A->WD->bn*sizeof(LIS_SCALAR),"lis_matrix_solve_vbr::w");
+	if( w==NULL )
+	{
+		LIS_SETERR_MEM(A->WD->bn*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
+	}
+
 	switch(flag)
 	{
 	case LIS_MATRIX_LOWER:
@@ -1533,6 +1534,7 @@ LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
+				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
 				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,&x[A->U->col[jj]],&x[bnr],LIS_SUB_VALUE);
 			}
@@ -1563,6 +1565,7 @@ LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
+				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
 				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,&x[A->U->col[jj]],w,LIS_ADD_VALUE);
 			}
@@ -1570,9 +1573,27 @@ LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 		}
 		break;
 	}
+	lis_free(w);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+}
+
+/* y = y - A^H * x for the block A of size m x n */
+static void lis_matrix_vbr_subh(LIS_INT m, LIS_INT n, LIS_SCALAR *a, LIS_SCALAR *x, LIS_SCALAR *y)
+{
+	LIS_INT i,j;
+	LIS_SCALAR t;
+
+	for(j=0;j<n;j++)
+	{
+		t = 0.0;
+		for(i=0;i<m;i++)
+		{
+			t += conj(a[j*m+i]) * x[i];
+		}
+		y[j] -= t;
+	}
 }
 
 #undef __FUNC__
@@ -1580,12 +1601,20 @@ LIS_INT lis_matrix_solve_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT flag)
 {
 	LIS_INT i,j,jj,nr,bnr,dim,sz;
-	LIS_SCALAR *x,w[1024];
+	LIS_SCALAR *x,*w;
 
 	LIS_DEBUG_FUNC_IN;
 
 	nr  = A->nr;
 	x   = X->value;
+
+	/* work space for the largest block */
+	w = (LIS_SCALAR *)lis_malloc(A->WD->bn*sizeof(LIS_SCALAR),"lis_matrix_solveh_vbr::w");
+	if( w==NULL )
+	{
+		LIS_SETERR_MEM(A->WD->bn*sizeof(LIS_SCALAR));
+		return LIS_OUT_OF_MEMORY;
+	}
 
 	switch(flag)
 	{
@@ -1595,13 +1624,14 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		{
 			dim = A->U->row[i+1] - A->U->row[i];
 			bnr = A->U->row[i];
-			lis_array_matvec_ns(dim,dim,A->WD->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
+			lis_array_matvech(dim,A->WD->v_value[i],&x[bnr],w,LIS_INS_VALUE);
 			memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
+				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
-				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,&x[A->U->col[jj]],&x[bnr],LIS_SUB_VALUE);
+				lis_matrix_vbr_subh(dim,sz,&A->U->value[A->U->ptr[j]],w,&x[A->U->col[jj]]);
 			}
 		}
 		break;
@@ -1611,13 +1641,13 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		{
 			dim = A->L->row[i+1] - A->L->row[i];
 			bnr = A->L->row[i];
-			lis_array_matvec_ns(dim,dim,A->WD->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
+			lis_array_matvech(dim,A->WD->v_value[i],&x[bnr],w,LIS_INS_VALUE);
 			memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
 			for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
 			{
 				jj     = A->L->bindex[j];
 				sz     = A->L->col[jj+1] - A->L->col[jj];
-				lis_array_matvec_ns(dim,sz,&A->L->value[A->L->ptr[j]],dim,&x[A->L->col[jj]],&x[bnr],LIS_SUB_VALUE);
+				lis_matrix_vbr_subh(dim,sz,&A->L->value[A->L->ptr[j]],w,&x[A->L->col[jj]]);
 			}
 		}
 		break;
@@ -1627,29 +1657,31 @@ LIS_INT lis_matrix_solveh_vbr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		{
 			dim = A->U->row[i+1] - A->U->row[i];
 			bnr = A->U->row[i];
-			lis_array_matvec_ns(dim,dim,A->WD->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
+			lis_array_matvech(dim,A->WD->v_value[i],&x[bnr],w,LIS_INS_VALUE);
 			for(j=A->U->bptr[i];j<A->U->bptr[i+1];j++)
 			{
 				jj     = A->U->bindex[j];
+				if( jj>=nr ) continue;
 				sz     = A->U->col[jj+1] - A->U->col[jj];
-				lis_array_matvec_ns(dim,sz,&A->U->value[A->U->ptr[j]],dim,w,&x[A->U->col[jj]],LIS_SUB_VALUE);
+				lis_matrix_vbr_subh(dim,sz,&A->U->value[A->U->ptr[j]],w,&x[A->U->col[jj]]);
 			}
 		}
 		for(i=nr-1;i>=0;i--)
 		{
 			dim = A->L->row[i+1] - A->L->row[i];
 			bnr = A->L->row[i];
-			lis_array_matvec_ns(dim,dim,A->WD->v_value[i],dim,&x[bnr],w,LIS_INS_VALUE);
+			lis_array_matvech(dim,A->WD->v_value[i],&x[bnr],w,LIS_INS_VALUE);
 			memcpy(&x[bnr],w,dim*sizeof(LIS_SCALAR));
 			for(j=A->L->bptr[i];j<A->L->bptr[i+1];j++)
 			{
 				jj     = A->L->bindex[j];
 				sz     = A->L->col[jj+1] - A->L->col[jj];
-				lis_array_matvec_ns(dim,sz,&A->L->value[A->L->ptr[j]],dim,w,&x[A->L->col[jj]],LIS_SUB_VALUE);
+				lis_matrix_vbr_subh(dim,sz,&A->L->value[A->L->ptr[j]],w,&x[A->L->col[jj]]);
 			}
 		}
 		break;
 	}
+	lis_free(w);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
