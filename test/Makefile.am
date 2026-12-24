@@ -1,6 +1,8 @@
 LDADD = -L$(top_builddir)/src -llis@LIBSUFFIX@
 AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_FFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
+# lis.mod
+AM_FCFLAGS = -I$(top_builddir)/src/fortran
 AM_LDFLAGS = $(AMDEFS)
 
 EXTRA_DIST = test_ilutp_low_memory_experimental.c ../doc/ilutp-low-memory-experimental.md gen_ilutp_fullfill_case.py gen_stokes_saddle.py benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
@@ -81,7 +83,7 @@ if ENABLE_FORTRAN
   test_PROGRAMS += etest1f etest4f test1f test4f test7f testfortranargs
 endif
 if ENABLE_F90
-  test_PROGRAMS += test2f test6f 
+  test_PROGRAMS += test2f test6f test9f
 if ENABLE_SAAMG
 if ENABLE_MPI
   test_PROGRAMS += test8f
@@ -191,6 +193,7 @@ endif
 if ENABLE_F90
   test2f_SOURCES = test2f.F90
   test6f_SOURCES = test6f.F90
+  test9f_SOURCES = test9f.F90
   test8f_SOURCES = test8f.F90
 endif
 
@@ -230,7 +233,7 @@ else
 endif
 endif
 
-CLEANFILES = *.il
+CLEANFILES = *.il *.mod
 
 
 TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \

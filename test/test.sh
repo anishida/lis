@@ -46,6 +46,12 @@ if test "$enable_fortran" = "yes" || test "$enable_f90" = "yes"; then
   echo ' '
 fi
 
+if test "$enable_f90" = "yes"; then
+  echo 'checking Fortran module...'
+  $MPIRUN $top_builddir/test/test9f || exit 1
+  echo ' '
+fi
+
 if test "$enable_quad" = "yes"; then
   echo 'checking double-double precision operations...'
   $MPIRUN $top_builddir/test/test5 200 2.0 -f double

@@ -40,6 +40,39 @@ exporting user data.
 See PDF files in directory doc for full description.
 
 
+Fortran module
+--------------
+
+With --enable-f90, "make install" also installs the module lis (lis.mod)
+in the include directory. It gives explicit interfaces to the C API:
+
+    use lis
+    type(LIS_MATRIX) :: A
+    type(LIS_VECTOR) :: b, x
+    type(LIS_SOLVER) :: solver
+    integer(LIS_INT) :: ierr
+
+    ierr = lis_initialize()
+    ierr = lis_matrix_create(LIS_COMM_WORLD, A)
+    ierr = lis_matrix_set_size(A, n, 0_LIS_INT)
+    ierr = lis_matrix_import_csr(ia, ja, val, A)
+    ierr = lis_matrix_assemble(A)
+    ierr = lis_vector_duplicate(A, b)
+    ierr = lis_vector_duplicate(A, x)
+    ...
+    ierr = lis_solver_create(solver)
+    ierr = lis_solver_set_option("-i bicgstab -p ilu -tol 1.0e-10", solver)
+    ierr = lis_solve(A, b, x, solver)
+
+Procedures have the names and argument order of the C API and return the
+error code. The conventions on indices and array ownership are at the top of
+src/fortran/lis_module.F90; test/test9f.F90 has more examples. lisf.h still
+works, but not in the same source file as the module.
+
+src/fortran/lis_module.F90 is generated. After changing a public header, run
+src/fortran/gen_lis_module.py.
+
+
 References
 ----------
 
