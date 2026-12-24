@@ -76,7 +76,9 @@ typedef struct {
     int sa_levels,sa_degree,sa_outer; /* sa_outer: level 0 serves the resident SpMV */
     lis_opencl_sa_level sa_level[LIS_MFAMG_SA_MAX_LEVELS];
     cl_kernel sa_spmv,sa_spmv_fp32,sa_smooth,sa_smooth_fp32,sa_dense;
-    cl_mem sa_inv;
+    cl_mem sa_inv,sa_pos; /* sa_pos: system unknown -> slot, or NULL */
+    cl_kernel sa_scatter,sa_gather;
+    int sa_n;
     size_t sa_calls,sa_outer_calls;
     size_t smooth_fused_calls;
     size_t restrict_direct_calls,restrict_fused_calls;
@@ -303,6 +305,7 @@ typedef struct {
     } fsai;
     lis_opencl_block_ilu0_device block_ilu0;
     lis_opencl_amg amg;
+    int slow_limit,slow_iter; /* projected-iteration limit; iteration where it stopped CG */
     int composite_isai;
     cl_device_id device;
     cl_context context;

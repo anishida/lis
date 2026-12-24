@@ -333,6 +333,10 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_fine_agg_factor = 0;
 	solver->mfamg_vcycle_smooth_steps = 1;
 	solver->mfamg_smoothed_aggregation = 0;
+	solver->mfamg_node_map = NULL;
+	solver->mfamg_node_map_n = 0;
+	solver->mfamg_node_map_block = 1;
+	solver->projected_maxiter = -1;
 	solver->sequence_precon_mfamg_smoothed_aggregation = 0;
 	solver->mfamg_deep_sibling_merge = 0;
 	solver->mfamg_contact_aware = 0;
@@ -2412,6 +2416,60 @@ LIS_INT lis_solver_set_mfamg_contact_partition(
 	return LIS_SUCCESS;
 }
 
+static int lis_solver_node_label_compare(const void *a,const void *b)
+{
+	LIS_INT x=*(const LIS_INT *)a, y=*(const LIS_INT *)b;
+	return (x>y)-(x<y);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_solver_set_mfamg_node_map"
+LIS_INT lis_solver_set_mfamg_node_map(
+	LIS_SOLVER solver, LIS_INT nlocal, const LIS_INT *node)
+{
+	LIS_INT *copy = NULL;
+	LIS_INT err, i, run = 0, block = 1;
+	size_t bytes;
+
+	if(solver==NULL || nlocal<0 || (nlocal>0 && node==NULL) ||
+	   (nlocal==0 && node!=NULL))
+		return LIS_ERR_ILL_ARG;
+	if((size_t)nlocal > ((size_t)-1)/sizeof(LIS_INT))
+		return LIS_OUT_OF_MEMORY;
+	bytes = (size_t)nlocal*sizeof(LIS_INT);
+	if(nlocal>0)
+	{
+		copy = (LIS_INT *)lis_malloc(bytes,"lis_solver_set_mfamg_node_map::copy");
+		if(copy==NULL)
+		{
+			LIS_SETERR_MEM(bytes);
+			return LIS_OUT_OF_MEMORY;
+		}
+		/* Default block: the largest node, at most three unknowns. */
+		memcpy(copy,node,bytes);
+		qsort(copy,(size_t)nlocal,sizeof(LIS_INT),lis_solver_node_label_compare);
+		for(i=0;i<nlocal;i++)
+		{
+			run = i>0 && copy[i]>=0 && copy[i]==copy[i-1] ? run+1 : 1;
+			if(run>block) block = run;
+		}
+		if(block>3) block = 3;
+		memcpy(copy,node,bytes);
+	}
+	err = lis_solver_reset_sequence(solver);
+	if(err)
+	{
+		if(copy!=NULL) lis_free(copy);
+		return err;
+	}
+	if(solver->mfamg_node_map!=NULL)
+		lis_free(solver->mfamg_node_map);
+	solver->mfamg_node_map = copy;
+	solver->mfamg_node_map_n = nlocal;
+	solver->mfamg_node_map_block = block;
+	return LIS_SUCCESS;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solver_destroy"
 LIS_INT lis_solver_destroy(LIS_SOLVER solver)
@@ -2430,6 +2488,8 @@ LIS_INT lis_solver_destroy(LIS_SOLVER solver)
 		lis_solver_free_amg_basis(solver->amg_coarse_basis,solver->amg_coarse_basis_dim);
 		if(solver->mfamg_contact_partition)
 			lis_free(solver->mfamg_contact_partition);
+		if(solver->mfamg_node_map)
+			lis_free(solver->mfamg_node_map);
 		lis_vector_destroy(solver->d);
 		if( solver->Ah ) lis_matrix_destroy(solver->Ah);
 		if( solver->rhistory ) lis_free(solver->rhistory);
@@ -6385,6 +6445,28 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 			return LIS_ERR_ILL_ARG;
 		}
 		solver->mfamg_smoothed_aggregation = degree;
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+
+	if( strcmp(arg1,"-projected_maxiter")==0 )
+	{
+		LIS_INT limit;
+		char extra;
+#ifdef _LONG__LONG
+		if(arg2==NULL || sscanf(arg2,"%lld %c",&limit,&extra)!=1 ||
+		   limit<-1)
+#else
+		if(arg2==NULL || sscanf(arg2,"%d %c",&limit,&extra)!=1 ||
+		   limit<-1)
+#endif
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG,
+				"-projected_maxiter must be -1 (automatic), 0 (off) or an iteration limit\n");
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_ERR_ILL_ARG;
+		}
+		solver->projected_maxiter = limit;
 		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}

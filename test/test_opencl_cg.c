@@ -680,6 +680,39 @@ done:
     return rc;
 }
 
+/* A hopeless CG ends with LIS_MAXITER wherever it runs, and is not repeated
+ * on the CPU. */
+static int slow_cg_case(void)
+{
+    enum { M=64, N=M*M };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_INT status=-1;
+    int i,j,rc=1;
+    if(lis_solver_create(&solver) ||
+       lis_solver_set_option("-i cg -p jacobi -tol 1e-10 -maxiter 1000 -projected_maxiter 50",solver) ||
+       lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;++i) {
+        int at[4]={i>=M?i-M:-1,i%M?i-1:-1,i%M<M-1?i+1:-1,i<N-M?i+M:-1};
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A)) goto done;
+        for(j=0;j<4;++j) if(at[j]>=0 && lis_matrix_set_value(LIS_INS_VALUE,i,at[j],-1.0,A)) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_vector_set_all(0.0,x)) goto done;
+    for(i=0;i<N;++i) if(lis_vector_set_value(LIS_INS_VALUE,i,1.0+i%7,b)) goto done;
+    if(lis_solve(A,b,x,solver) || lis_solver_get_status(solver,&status) ||
+       status!=LIS_MAXITER || solver->iter<20 || solver->iter>60) goto done;
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    fprintf(rc?stderr:stdout,"%s: CG given up as too slow\n",rc?"FAIL":"PASS");
+    return rc;
+}
+
 /* Qualified scalar/block MFAMG V-cycles with a physical recycle basis.
  * Explicit constant AMG basis is not a nullspace constraint.  With near set
  * the same vector arrives as a near-nullspace, which MFAMG consumes itself
@@ -1084,6 +1117,7 @@ int main(int argc,char **argv)
                 rc|=recycle_mfamg_sequence(strict && on,method,1,1);
             rc|=recycle_mfamg_sequence(strict && on && gmres && !strcmp(gmres,"1"),2,1,1);
             rc|=smoothed_mfamg_case(strict && cg && !strcmp(cg,"1"),0);
+            rc|=slow_cg_case();
             rc|=smoothed_mfamg_case(strict && gmres && !strcmp(gmres,"1"),1);
             for(pc=0;pc<2;++pc) /* scalar and block smoothing, both bases */
                 rc|=recycle_mfamg_sequence(strict && (on || !pc) && cg && !strcmp(cg,"1"),3,pc?4:1,pc);

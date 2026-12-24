@@ -52,6 +52,16 @@
 	#include <mpi.h>
 #endif
 #include "lislib.h"
+#include "../precon/lis_mfamg_sa.h"
+
+/* Smoothed-aggregation MFAMG either converges in some tens of iterations or
+ * does not suit the matrix, so it is watched unless the user decides. */
+static LIS_INT lis_solver_projected_limit(LIS_SOLVER solver)
+{
+	if( solver->projected_maxiter>=0 ) return solver->projected_maxiter;
+	return solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG &&
+	       solver->mfamg_smoothed_aggregation ? 300 : 0;
+}
 
 /* Internal block workspace adapter; all other builds keep the exact
  * original block API and allocate no accelerator workspace. */
@@ -169,6 +179,8 @@ LIS_INT lis_cg(LIS_SOLVER solver)
 	LIS_REAL bnrm2, nrm2=1.0, tol, min_nrm2;
 	LIS_INT iter,maxiter,output,conv,maxiter_noimp,noimp_count,err;
 	double time,ptime;
+	lis_slow_guard slow={0.0,0.0,0};
+	LIS_INT slow_limit=lis_solver_projected_limit(solver);
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -211,8 +223,9 @@ LIS_INT lis_cg(LIS_SOLVER solver)
 #ifdef LIS_OPENCL_CG_ENABLED
 	if (lis_opencl_try_cg(solver,r))
 	{
+		/* certified, or given up as too slow with LIS_MAXITER */
 		LIS_DEBUG_FUNC_OUT;
-		return LIS_SUCCESS;
+		return solver->retcode;
 	}
 #endif
 
@@ -279,6 +292,16 @@ LIS_INT lis_cg(LIS_SOLVER solver)
 			return LIS_SUCCESS;
 		}
 		rho_old = rho;
+
+		if( lis_slow_check(&slow,(int)iter,(double)nrm2,(double)tol,(int)slow_limit) )
+		{
+			solver->retcode = LIS_MAXITER;
+			solver->iter = iter;
+			solver->resid = nrm2;
+			solver->ptime = ptime;
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_MAXITER;
+		}
 
 		if ( maxiter_noimp )
 		{

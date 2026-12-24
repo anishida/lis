@@ -875,11 +875,21 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             for(k=1;k<=iter;++k)lis_print_rhistory(A->comm,k,solver->rhistory[k]);
         }
     }
-    else
+    else {
+        state->slow_limit=method==0?(int)(solver->projected_maxiter>=0?solver->projected_maxiter:
+            amg && solver->mfamg_smoothed_aggregation?300:0):0;
         accepted = lis_opencl_krylov_trial(state,method,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,&iter,&resid);
+    }
     lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_TRIAL,profile_started);
+    if(!accepted && method==0 && state->slow_iter) {
+        /* Not a device failure: the CPU would converge just as slowly. */
+        if(lis_opencl_verbose())fprintf(stderr,
+            "LIS OpenCL: CG given up after %d iterations, projected count exceeds %d\n",iter,state->slow_limit);
+        solver->retcode=LIS_MAXITER;solver->iter=iter;solver->resid=resid;solver->ptime=0.;
+        return 1;
+    }
     if(accepted==LIS_OPENCL_ADAPTIVE_RECOVERED){
         /* A correct resident baseline is not a successful comparison.
          * Do not publish profile/tuning/decision cache or the ordinary

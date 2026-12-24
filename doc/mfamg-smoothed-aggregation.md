@@ -10,6 +10,13 @@ hierarchy with smoothed aggregation:
 
 - `mfamg_block_size` gives the unknowns of one mesh node, 3 for solids. If it
   does not divide the matrix size, single unknowns are used.
+- `lis_solver_set_mfamg_node_map(solver, n, node)` names the mesh node of every
+  equation. Use it when constraints removed unknowns from some nodes or when
+  the equations of a node are not consecutive; without it such a system is
+  still solved, but blocks cut across nodes or fall back to single unknowns.
+  Missing unknowns are padded inside the preconditioner only.
+- `lis_solver_prepare_amg_rigid_body_basis` builds the six rigid body modes
+  from coordinates and sets the node map from the same arguments.
 - The near-nullspace (or AMG basis) vectors are the interpolation basis. For
   elasticity pass the six rigid body modes; three translations also work but
   converge more slowly.
@@ -27,6 +34,17 @@ definite; an indefinite one is refused at setup. `vcycle_smooth_steps`,
 `fine_agg_factor` and `deep_sibling_merge` have no effect. A change of matrix
 values rebuilds the hierarchy.
 
+## Slow convergence
+
+`-projected_maxiter N` ends CG early when the iteration count projected from
+the mean residual reduction so far stays above `N` for ten iterations in a
+row, at the earliest at iteration 29. The status is `LIS_MAXITER`, on the CPU
+and on the device, so a caller can switch to a direct solver. `0` switches it
+off. The default, `-1`, uses 300 with smoothed aggregation and is off for
+every other preconditioner. The other solvers ignore the option.
+
+A solve given up on the device leaves the initial guess in `x`.
+
 ## Measurements
 
 CPU, 2 threads, relative residual 1e-8, setup included, one machine:
@@ -37,6 +55,18 @@ CPU, 2 threads, relative residual 1e-8, setup included, one machine:
 | 2D Poisson, n=160000 | 734 it, 0.45 s | 73 it, 0.28 s | 10 it, 0.26 s |
 | 3D 3-dof grid, n=81000 | 113 it, 0.06 s | 33 it, 0.39 s | 8 it, 0.31 s |
 
-These are regular meshes. Nonlinear contact and distorted meshes have not been
+Unstructured quadratic tetrahedra, n=125855, 7269 nodes with removed unknowns,
+six rigid body modes, 2 threads, CPU, relative residual 1e-8:
+
+| equation order | without node map | with node map |
+|---|---|---|
+| by node | 25 it, 9.1 s | 23 it, 3.0 s |
+| by component | 24 it, 8.8 s | 22 it, 2.1 s |
+| random | 22 it, 9.1 s | 21 it, 2.3 s |
+
+Thin shells need far more iterations: a pipe of quadratic bricks, radius to
+thickness 50, n=72k, took 934, and is now given up after 48.
+
+The first table shows regular meshes. Nonlinear contact and distorted meshes have not been
 measured. A well-conditioned system, like the last one, is still faster with
 Jacobi.

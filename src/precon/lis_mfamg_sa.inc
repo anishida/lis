@@ -35,7 +35,7 @@ static void lis_mfamg_sa_free(lis_mfamg_sa *h)
         lis_sa_free(l->dinv);lis_sa_free(l->b);lis_sa_free(l->x);
         lis_sa_free(l->r);lis_sa_free(l->z);
     }
-    lis_sa_free(h->inv);
+    lis_sa_free(h->inv);lis_sa_free(h->pos);
     lis_free(h);
 }
 /* ptr holds row lengths in ptr[i+1]; returns 0 on overflow or no memory. */
@@ -160,45 +160,91 @@ static int lis_sa_transpose(const lis_sa_bsr *a,lis_sa_bsr *t)
     return 1;
 }
 
-static int lis_sa_from_csr(int n,const int *ptr,const int *index,const double *value,
-    int bs,lis_sa_bsr *m)
+/* Slots of nodes. Unknowns with equal labels share blocks of bs, numbered by
+ * first appearance; a negative label is a node of its own. A node with more
+ * unknowns takes several blocks. Returns the number of blocks, 0 on failure. */
+static int lis_sa_node_slots(int n,const int *node,int bs,int *pos)
 {
-    int nn=n/bs,threads=LIS_SA_THREADS(),pass,ok=1;
+    int *label=lis_sa_malloc((size_t)n*sizeof(int)),*open=lis_sa_malloc((size_t)n*sizeof(int));
+    int i,m=0,next=0;
+    if(!label || !open) { lis_sa_free(label);lis_sa_free(open);return 0; }
+    for(i=0;i<n;++i) if(node[i]>=0) label[m++]=node[i];
+    qsort(label,(size_t)m,sizeof(int),lis_sa_int_compare);
+    { int k=0;for(i=0;i<m;++i) if(!k || label[i]!=label[k-1]) label[k++]=label[i];m=k; }
+    for(i=0;i<m;++i) open[i]=0; /* next free slot of the open block, 0: none */
+    for(i=0;i<n;++i) {
+        int *at;
+        if(node[i]<0) {
+            if(next>=INT_MAX/bs-1) { next=0;break; }
+            pos[i]=next++*bs;continue;
+        }
+        at=open+((int *)bsearch(node+i,label,(size_t)m,sizeof(int),lis_sa_int_compare)-label);
+        if(!(*at%bs)) {
+            if(next>=INT_MAX/bs-1) { next=0;break; }
+            *at=next++*bs;
+        }
+        pos[i]=(*at)++;
+    }
+    lis_sa_free(label);lis_sa_free(open);
+    return next;
+}
+
+/* pos maps system unknowns to slots (NULL: identity). Empty slots become
+ * decoupled unit rows, which never see a nonzero right-hand side. */
+static int lis_sa_from_csr(int n,const int *ptr,const int *index,const double *value,
+    int bs,int nn,const int *pos,lis_sa_bsr *m)
+{
+    int *from=NULL,threads=LIS_SA_THREADS(),pass,ok=1;
     size_t e;
     int *mark=lis_sa_malloc((size_t)threads*nn*sizeof(int));
     m->nr=m->nc=nn;m->br=m->bc=bs;
     m->ptr=lis_sa_malloc(((size_t)nn+1)*sizeof(int));
-    if(!mark || !m->ptr) { lis_sa_free(mark);return 0; }
+    if(pos) from=lis_sa_malloc((size_t)nn*bs*sizeof(int));
+    if(!mark || !m->ptr || (pos && !from)) { lis_sa_free(mark);lis_sa_free(from);return 0; }
+    if(pos) {
+        int i;
+        for(e=0;e<(size_t)nn*bs;++e) from[e]=-1;
+        for(i=0;i<n;++i) from[pos[i]]=i;
+    }
     for(pass=0;pass<2 && ok;++pass) {
         for(e=0;e<(size_t)threads*nn;++e) mark[e]=-1;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(threads)
 #endif
         {
-            int *seen=mark+(size_t)LIS_SA_THREAD()*nn,i,j,k;
+            int *seen=mark+(size_t)LIS_SA_THREAD()*nn,i,j,k,p;
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
             for(i=0;i<nn;++i) {
                 int start=pass?m->ptr[i]:0,count=start;
-                for(j=ptr[i*bs];j<ptr[(i+1)*bs];++j) {
-                    int col=index[j]/bs;
+                for(p=0;p<bs;++p) {
+                  int row=from?from[i*bs+p]:i*bs+p;
+                  for(j=row<0?0:ptr[row];j<(row<0?1:ptr[row+1]);++j) {
+                    int col=row<0?i:(pos?pos[index[j]]:index[j])/bs;
                     if(!pass) { if(seen[col]!=i) { seen[col]=i;++count; } }
                     else if(seen[col]<start || seen[col]>=count || m->idx[seen[col]]!=col) {
                         seen[col]=count;m->idx[count++]=col;
                     }
+                  }
                 }
                 if(!pass) { m->ptr[i+1]=count;continue; }
                 qsort(m->idx+start,(size_t)(count-start),sizeof(int),lis_sa_int_compare);
                 for(k=start;k<count;++k) seen[m->idx[k]]=k;
                 memset(m->val+(size_t)start*bs*bs,0,(size_t)(count-start)*bs*bs*sizeof(double));
-                for(k=0;k<bs;++k) for(j=ptr[i*bs+k];j<ptr[i*bs+k+1];++j)
-                    m->val[(size_t)seen[index[j]/bs]*bs*bs+k*bs+index[j]%bs]+=value[j];
+                for(k=0;k<bs;++k) {
+                    int row=from?from[i*bs+k]:i*bs+k;
+                    if(row<0) { m->val[(size_t)seen[i]*bs*bs+k*bs+k]=1;continue; }
+                    for(j=ptr[row];j<ptr[row+1];++j) {
+                        int col=pos?pos[index[j]]:index[j];
+                        m->val[(size_t)seen[col/bs]*bs*bs+k*bs+col%bs]+=value[j];
+                    }
+                }
             }
         }
         if(!pass) ok=lis_sa_bsr_reserve(m);
     }
-    lis_sa_free(mark);
+    lis_sa_free(mark);lis_sa_free(from);
     return ok;
 }
 
@@ -451,21 +497,30 @@ fail:
     return 0;
 }
 
-/* why describes a refusal; NULL there means out of memory. */
+/* node: label of the mesh node of every unknown, or NULL for consecutive
+ * blocks of bs. why describes a refusal; NULL there means out of memory. */
 static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *index,
-    const double *value,int bs,int m,const double *const *basis,int degree,const char **why)
+    const double *value,int bs,const int *node,int m,const double *const *basis,
+    int degree,const char **why)
 {
     lis_mfamg_sa *h=lis_sa_malloc(sizeof(*h));
     double *modes=NULL,*next=NULL,*dense=NULL,theta=LIS_SA_THETA,total=0,first=0;
-    int *agg=NULL,i,j,k,q,na;
+    int *agg=NULL,i,j,k,q,na,blocks=rows/bs;
     *why=NULL;
     if(!h) return NULL;
     memset(h,0,sizeof(*h));
-    h->degree=degree;h->modes=m;
-    modes=lis_sa_malloc((size_t)rows*m*sizeof(double));
+    h->degree=degree;h->modes=m;h->n=rows;
+    if(node) {
+        h->pos=lis_sa_malloc((size_t)rows*sizeof(int));
+        if(!h->pos || !(blocks=lis_sa_node_slots(rows,node,bs,h->pos))) goto fail;
+        for(i=0;i<rows && h->pos[i]==i;++i);
+        if(i==rows && blocks*bs==rows) { lis_sa_free(h->pos);h->pos=NULL; }
+    }
+    modes=lis_sa_malloc((size_t)blocks*bs*m*sizeof(double));
     if(!modes) goto fail;
-    for(q=0;q<m;++q) for(i=0;i<rows;++i) modes[(size_t)i*m+q]=basis[q][i];
-    if(!lis_sa_from_csr(rows,ptr,index,value,bs,&h->level[0].A)) goto fail;
+    memset(modes,0,(size_t)blocks*bs*m*sizeof(double));
+    for(q=0;q<m;++q) for(i=0;i<rows;++i) modes[(size_t)(h->pos?h->pos[i]:i)*m+q]=basis[q][i];
+    if(!lis_sa_from_csr(rows,ptr,index,value,bs,blocks,h->pos,&h->level[0].A)) goto fail;
     for(k=0;;++k) {
         lis_sa_level *l=&h->level[k];
         lis_sa_bsr T={0},AP={0};
@@ -574,7 +629,10 @@ static void lis_sa_smooth(const lis_mfamg_sa *h,lis_sa_level *l,int zero)
 static void lis_mfamg_sa_apply(lis_mfamg_sa *h,const double *b,double *x)
 {
     int k,i,j,n=h->level[0].A.nr*h->level[0].A.br;
-    memcpy(h->level[0].b,b,(size_t)n*sizeof(double));
+    if(h->pos) {
+        memset(h->level[0].b,0,(size_t)n*sizeof(double));
+        for(i=0;i<h->n;++i) h->level[0].b[h->pos[i]]=b[i];
+    } else memcpy(h->level[0].b,b,(size_t)n*sizeof(double));
     for(k=0;k<h->nlevels-1;++k) {
         lis_sa_level *l=&h->level[k];
         memcpy(l->r,l->b,(size_t)l->A.nr*l->A.br*sizeof(double));
@@ -593,5 +651,6 @@ static void lis_mfamg_sa_apply(lis_mfamg_sa *h,const double *b,double *x)
         lis_sa_product(&l->A,1,l->b,-1,l->x,l->r);
         lis_sa_smooth(h,l,0);
     }
-    memcpy(x,h->level[0].x,(size_t)h->level[0].A.nr*h->level[0].A.br*sizeof(double));
+    if(h->pos) for(i=0;i<h->n;++i) x[i]=h->level[0].x[h->pos[i]];
+    else memcpy(x,h->level[0].x,(size_t)h->n*sizeof(double));
 }

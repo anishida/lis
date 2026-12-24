@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lislib.h"
+#include "lis_nullspace_candidates.h"
+#include "../src/precon/lis_mfamg_sa.h"
 
 #if defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE) || defined(_LONG__LONG)
 int main(void) { puts("SKIP: real FP64 with 32-bit indices only");return 77; }
@@ -131,6 +133,125 @@ done:
     return ok;
 }
 
+/* Nodes with one, two or no removed unknowns, in several equation orders.
+ * With the node map the iteration count must stay near that of the full grid.
+ * mode 0 passes the map directly, mode 1 lets the rigid body helper set it. */
+static int uneven(int order,int mode)
+{
+    enum { M=12 };
+    LIS_MATRIX F=grid(M,0,0),A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,z[3]={NULL};
+    LIS_SOLVER s=NULL;
+    LIS_INT iter,status,*node=NULL,*axis=NULL;
+    int32_t *cls=NULL;
+    int64_t *eq=NULL;
+    double *xyz=NULL,r=0,bn=0;
+    int *to=malloc(F->n*sizeof(int)),*from=malloc(F->n*sizeof(int)),i,j,n=0,pass,ok=0;
+    CHECK(to && from);
+    for(pass=0;pass<(order==1?3:1);++pass) for(i=0;i<F->n;++i) {
+        int nd=i/3,c=i%3;
+        if(order==1 && c!=pass) continue;       /* all x, then all y, then all z */
+        if((nd%7==0 && c==0) || (nd%11==0 && c!=1)) { to[i]=-1;continue; }
+        to[i]=n;from[n++]=i;
+    }
+    if(order==2) for(i=n-1;i>0;--i) {           /* shuffled */
+        j=(int)((i*7919L+13)%(i+1));
+        { int t=from[i];from[i]=from[j];from[j]=t; }
+    }
+    for(i=0;i<n;++i) to[from[i]]=i;
+    node=malloc(n*sizeof(*node));axis=malloc(n*sizeof(*axis));
+    cls=malloc(n*sizeof(*cls));eq=malloc(n*sizeof(*eq));xyz=malloc(3*sizeof(double)*M*M*M);
+    CHECK(node && axis && cls && eq && xyz);
+    lis_matrix_create(LIS_COMM_WORLD,&A);lis_matrix_set_size(A,0,n);
+    for(i=0;i<n;++i) {
+        node[i]=5000-from[i]/3;axis[i]=from[i]%3;eq[i]=from[i]/3;cls[i]=(int32_t)axis[i];
+        for(j=F->ptr[from[i]];j<F->ptr[from[i]+1];++j) if(to[F->index[j]]>=0)
+            lis_matrix_set_value(LIS_INS_VALUE,i,to[F->index[j]],F->value[j],A);
+    }
+    for(i=0;i<M*M*M;++i) { xyz[3*i]=i%M;xyz[3*i+1]=i/M%M;xyz[3*i+2]=i/M/M; }
+    lis_matrix_set_type(A,LIS_MATRIX_CSR);CHECK(!lis_matrix_assemble(A));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i cg -p mfamg -mfamg_smoothed_aggregation 2 -tol 1e-10 -maxiter 300",s));
+    if(mode) {
+        CHECK(!lis_solver_prepare_amg_rigid_body_basis(A,s,M*M*M,xyz,eq,cls,NULL,1e-8,NULL));
+        CHECK(s->mfamg_node_map_n==n && s->mfamg_node_map_block==3);
+    } else {
+        for(j=0;j<3;++j) {
+            CHECK(!lis_vector_duplicate(A,&z[j]));
+            for(i=0;i<n;++i) z[j]->value[i]=axis[i]==j;
+        }
+        CHECK(!lis_solver_set_near_nullspace(s,3,z));
+        CHECK(!lis_solver_set_mfamg_node_map(s,n,node));
+    }
+    for(i=0;i<n;++i) b->value[i]=1.+(i*7)%5;
+    lis_vector_set_all(0.,x);
+    CHECK(!lis_solve(A,b,x,s));
+    lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
+    printf("uneven nodes order=%d mode=%d n=%d: %d iterations\n",order,mode,n,(int)iter);
+    CHECK(status==0 && iter<=24);
+    for(i=0;i<n;++i) {
+        double t=b->value[i];
+        for(j=A->ptr[i];j<A->ptr[i+1];++j) t-=A->value[j]*x->value[A->index[j]];
+        r=hypot(r,t);bn=hypot(bn,b->value[i]);
+    }
+    CHECK(r<=1e-9*bn);
+    CHECK(lis_solver_set_mfamg_node_map(s,3,NULL)==LIS_ERR_ILL_ARG);
+    CHECK(lis_solver_set_mfamg_node_map(s,0,node)==LIS_ERR_ILL_ARG);
+    CHECK(!lis_solver_set_mfamg_node_map(s,0,NULL) && s->mfamg_node_map==NULL);
+    ok=1;
+done:
+    for(j=0;j<3;++j) if(z[j]) lis_vector_destroy(z[j]);
+    if(s) lis_solver_destroy(s);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    if(A) lis_matrix_destroy(A);
+    lis_matrix_destroy(F);
+    free(to);free(from);free(node);free(axis);free(cls);free(eq);free(xyz);
+    return ok;
+}
+
+/* A solve projected past the limit ends early with LIS_MAXITER; one that is
+ * within it, or has the check switched off, converges as before. */
+static int slow(void)
+{
+    LIS_MATRIX A=grid(14,0,0);
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_INT iter,status,full;
+    lis_slow_guard g={0,0,0};
+    int i,stop,ok=0;
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+    for(i=0;i<A->n;++i) b->value[i]=1.+(i*7)%5;
+    CHECK(!lis_solver_create(&s));
+    CHECK(lis_solver_set_option("-projected_maxiter -2",s));
+    CHECK(lis_solver_set_option("-projected_maxiter x",s));
+    CHECK(!lis_solver_set_option("-i cg -p jacobi -tol 1e-12 -maxiter 1000",s));
+    lis_vector_set_all(0.,x);CHECK(!lis_solve(A,b,x,s));
+    lis_solver_get_iter(s,&full);lis_solver_get_status(s,&status);
+    CHECK(status==0 && full>40);
+    CHECK(!lis_solver_set_option("-projected_maxiter 25",s));
+    lis_vector_set_all(0.,x);CHECK(!lis_solve(A,b,x,s));
+    lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
+    CHECK(status==LIS_MAXITER && iter<full);
+    CHECK(!lis_solver_set_option("-projected_maxiter 1000",s));
+    lis_vector_set_all(0.,x);CHECK(!lis_solve(A,b,x,s));
+    lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
+    CHECK(status==0 && iter==full);
+    /* no progress at all, and a rate of 0.5 */
+    for(i=1,stop=0;i<100 && !stop;++i) stop=lis_slow_check(&g,i,1.,1e-8,300);
+    CHECK(stop && i==LIS_SLOW_WARMUP+LIS_SLOW_PATIENCE);
+    for(i=1,stop=0;i<27 && !stop;++i) stop=lis_slow_check(&g,i,ldexp(1.,-i),1e-8,40);
+    CHECK(!stop);
+    ok=1;
+done:
+    if(s) lis_solver_destroy(s);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    lis_matrix_destroy(A);
+    return ok;
+}
+
 int main(int argc,char **argv)
 {
     int ok=1,d;
@@ -142,6 +263,8 @@ int main(int argc,char **argv)
     ok&=run(4,3,0,2,3,40);    /* one dense level */
     ok&=run(12,3,0,2,2,60);   /* blocks that ignore the nodes */
     ok&=run(11,3,0,2,2,60);   /* block size does not divide n */
+    for(d=0;d<3;++d) ok&=uneven(d,0) & uneven(d,1);
+    ok&=slow();
     ok&=refusals();
     puts(ok?"PASS: smoothed-aggregation MFAMG":"FAIL: smoothed-aggregation MFAMG");
     lis_finalize();

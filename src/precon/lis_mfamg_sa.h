@@ -21,6 +21,8 @@ typedef struct {
     int nd;                /* unknowns of the last level */
     double *inv;           /* its explicit inverse, row-major */
     double complexity;
+    int n;                 /* unknowns of the system */
+    int *pos;              /* system unknown -> level 0 unknown; NULL: identity */
 } lis_mfamg_sa;
 /* Fourth-kind Chebyshev smoother, z=c1*z+c2*dinv*r, x+=beta*z. The beta
  * weights are those of J. Lottes, Optimal polynomial smoothers for multigrid
@@ -37,5 +39,24 @@ static inline void lis_sa_chebyshev(int degree,int i,double rho,
     *c1=i==1?0.:(2.*i-3)/(2.*i+1);
     *c2=(8.*i-4)/((2.*i+1)*rho);
     *beta=b[degree-1][i-1];
+}
+
+/* Early stop for a hopeless iteration. The best residual so far gives a mean
+ * convergence rate; the solve is given up when the iteration count projected
+ * from it stays above limit for LIS_SLOW_PATIENCE iterations in a row. */
+#include <math.h>
+#define LIS_SLOW_WARMUP 20
+#define LIS_SLOW_PATIENCE 10
+typedef struct { double first,best; int count; } lis_slow_guard;
+static inline int lis_slow_check(lis_slow_guard *g,int iter,double residual,double tol,int limit)
+{
+    double projected;
+    if(limit<=0 || !(tol>0)) return 0;
+    if(iter==1) { g->first=g->best=residual;g->count=0;return 0; }
+    if(residual<g->best) g->best=residual;
+    if(iter<LIS_SLOW_WARMUP) return 0;
+    projected=g->best<g->first?1+(iter-1)*log(g->first/tol)/log(g->first/g->best):HUGE_VAL;
+    g->count=projected>limit?g->count+1:0;
+    return g->count>=LIS_SLOW_PATIENCE;
 }
 #endif

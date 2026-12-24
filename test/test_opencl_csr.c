@@ -1193,13 +1193,13 @@ static int test_amg_smoothed(lis_opencl_state *s)
     char *old=getenv("LIS_OPENCL_MFAMG_STORAGE");
     lis_mfamg_sa *h=NULL;
     double *data=NULL,*b,*ref,*got,*val;
-    int *ints=NULL,*ptr,*idx,bs,degree,fp32,i,j,k,c,d,ok=0;
+    int *ints=NULL,*ptr,*idx,*node,bs,degree,fp32,mapped,i,j,k,c,d,ok=0;
     cl_mem db=NULL,dx=NULL;
     cl_int err;
     if(old) old=strdup(old);
-    data=malloc((size_t)nodes*3*(6+9)*sizeof(double));ints=malloc(((size_t)nodes*3*10+1)*sizeof(int));
+    data=malloc((size_t)nodes*3*(6+9)*sizeof(double));ints=malloc(((size_t)nodes*3*11+1)*sizeof(int));
     if(!data || !ints) goto done;
-    b=data;ref=b+3*nodes;got=ref+3*nodes;val=got+4*3*nodes;ptr=ints;idx=ptr+3*nodes+1;
+    b=data;ref=b+3*nodes;got=ref+3*nodes;val=got+4*3*nodes;ptr=ints;idx=ptr+3*nodes+1;node=idx+27*nodes;
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)nodes*3*sizeof(double),NULL,&err);
     if(err!=CL_SUCCESS || !db) goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)nodes*3*sizeof(double),NULL,&err);
@@ -1222,13 +1222,17 @@ static int test_amg_smoothed(lis_opencl_state *s)
             basis[c]=mode;
         }
         for(i=0;i<n;++i) b[i]=(double)((i*29)%23-11)/7.;
+        /* mapped: some unknowns form nodes of their own, so slots stay empty */
+        for(i=0;i<n;++i) node[i]=i%7==0?-1:i/bs;
+        for(mapped=0;mapped<(bs>1?2:1);++mapped)
         for(degree=1;degree<=LIS_MFAMG_SA_MAX_DEGREE;++degree) {
             const char *why=NULL;
             lis_opencl_mfamg_view v={0};
-            h=lis_mfamg_sa_create(n,ptr,idx,val,bs,bs,basis,degree,&why);
-            CHECK(h && h->nlevels>1);
+            h=lis_mfamg_sa_create(n,ptr,idx,val,bs,mapped?node:NULL,bs,basis,degree,&why);
+            CHECK(h && h->nlevels>1 && !h->pos==!mapped);
             lis_mfamg_sa_apply(h,b,ref);
             v.sa=h;
+            if(!mapped) {
             CHECK(lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));
             val[nnz/2]+=1;CHECK(!lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));val[nnz/2]-=1;
             CHECK(!lis_sa_matches_csr(&h->level[0].A,n-1,ptr,idx,val));
@@ -1240,6 +1244,7 @@ static int test_amg_smoothed(lis_opencl_state *s)
                     CHECK(!lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));
                     h->level[0].A.val[extra]=0;
                 }
+            }
             }
             for(fp32=0;fp32<2;++fp32) {
                 double worst=0,top=0;

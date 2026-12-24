@@ -14431,7 +14431,9 @@ lis_precon_create_mfamg_impl(
                 "MFAMG smoothed aggregation supports serial CSR matrices without contact partitions, groups or half storage, and at most 16 modes\n");
             return LIS_ERR_NOT_IMPLEMENTED;
         }
-        if(A->n%bs) bs=1;
+        const LIS_INT *node=solver->mfamg_node_map_n==A->n?solver->mfamg_node_map:NULL;
+        if(node!=NULL && bs==1) bs=solver->mfamg_node_map_block;
+        if(node==NULL && A->n%bs) bs=1;
         state=(struct LIS_MFAMG_STRUCT *)lis_malloc(sizeof(*state),
             "lis_precon_create_mfamg::state");
         if(state==NULL)
@@ -14445,7 +14447,7 @@ lis_precon_create_mfamg_impl(
             for(i=0;i<mode_count;i++)
                 basis[i]=lis_solver_amg_basis_vectors(solver)[i]->value;
             state->sa=lis_mfamg_sa_create(A->n,A->ptr,A->index,A->value,
-                bs,mode_count,basis,
+                bs,node,mode_count,basis,
                 solver->mfamg_smoothed_aggregation,&why);
         }
         if(state->sa==NULL)
@@ -16249,7 +16251,7 @@ lis_psolve_mfamg(
 #ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
     if(state->sa!=NULL)
     {
-        LIS_INT n=state->sa->level[0].A.nr*state->sa->level[0].A.br;
+        LIS_INT n=state->sa->n;
         if(b->n!=n || x->n!=n) return LIS_ERR_ILL_ARG;
         lis_mfamg_sa_apply(state->sa,b->value,x->value);
         LIS_DEBUG_FUNC_OUT;
@@ -16379,7 +16381,7 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
         v->nlevels=s->sa->nlevels;v->sa=s->sa;
         /* A reused hierarchy may belong to earlier matrix values. */
         if(solver->A && solver->A->matrix_type==LIS_MATRIX_CSR && !solver->A->is_splited)
-            v->sa_is_operator=lis_sa_matches_csr(&s->sa->level[0].A,solver->A->n,
+            v->sa_is_operator=s->sa->pos==NULL && lis_sa_matches_csr(&s->sa->level[0].A,solver->A->n,
                 solver->A->ptr,solver->A->index,solver->A->value);
         return 1;
     }
