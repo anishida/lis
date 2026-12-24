@@ -870,8 +870,8 @@ LIS_INT lis_matrix_shift_diagonal_bsc(LIS_MATRIX A, LIS_SCALAR sigma)
 LIS_INT lis_matrix_scale_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 {
 	LIS_INT i,j;
-	LIS_INT bi,bj,bs;
-	LIS_INT nr;
+	LIS_INT bi,bj,bjj,bs;
+	LIS_INT nr,nc;
 	LIS_INT bnr,bnc;
 
 	LIS_DEBUG_FUNC_IN;
@@ -879,40 +879,47 @@ LIS_INT lis_matrix_scale_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 	bnr  = A->bnr;
 	bnc  = A->bnc;
 	nr   = A->nr;
+	nc   = A->nc;
 	bs   = A->bnr*A->bnc;
 
+	/* bi is a block column, bjj the block row of each block in it */
 	if( A->is_splited )
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(bi,bj,i,j)
+		#pragma omp parallel for private(bi,bj,bjj,i,j)
 		#endif
-		for(bi=0;bi<nr;bi++)
+		for(bi=0;bi<nc;bi++)
 		{
 			for(bj=A->L->bptr[bi];bj<A->L->bptr[bi+1];bj++)
 			{
+				bjj = A->L->bindex[bj];
 				for(j=0;j<bnc;j++)
 				{
 					for(i=0;i<bnr;i++)
 					{
-						A->L->value[bj*bs+j*bnr+i] *= d[bi*bnr+i];
+						A->L->value[bj*bs+j*bnr+i] *= d[bjj*bnr+i];
 					}
 				}
 			}
 			for(bj=A->U->bptr[bi];bj<A->U->bptr[bi+1];bj++)
 			{
+				bjj = A->U->bindex[bj];
 				for(j=0;j<bnc;j++)
 				{
 					for(i=0;i<bnr;i++)
 					{
-						A->U->value[bj*bs+j*bnr+i] *= d[bi*bnr+i];
+						A->U->value[bj*bs+j*bnr+i] *= d[bjj*bnr+i];
 					}
 				}
 			}
-			for(j=0;j<bnc;j++)
+			if( bi<nr )
 			{
-				for(i=0;i<bnr;i++)
+				for(j=0;j<bnc;j++)
 				{
-					A->D->value[bi*bs+j*bnr+i] *= d[bi*bnr+i];
+					for(i=0;i<bnr;i++)
+					{
+						A->D->value[bi*bs+j*bnr+i] *= d[bi*bnr+i];
+					}
 				}
 			}
 		}
@@ -920,17 +927,18 @@ LIS_INT lis_matrix_scale_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 	else
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(bi,bj,i,j)
+		#pragma omp parallel for private(bi,bj,bjj,i,j)
 		#endif
-		for(bi=0;bi<nr;bi++)
+		for(bi=0;bi<nc;bi++)
 		{
 			for(bj=A->bptr[bi];bj<A->bptr[bi+1];bj++)
 			{
+				bjj = A->bindex[bj];
 				for(j=0;j<bnc;j++)
 				{
 					for(i=0;i<bnr;i++)
 					{
-						A->value[bj*bs+j*bnr+i] *= d[bi*bnr+i];
+						A->value[bj*bs+j*bnr+i] *= d[bjj*bnr+i];
 					}
 				}
 			}
@@ -946,7 +954,7 @@ LIS_INT lis_matrix_scale_symm_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 {
 	LIS_INT i,j;
 	LIS_INT bi,bj,bjj,bs;
-	LIS_INT nr;
+	LIS_INT nr,nc;
 	LIS_INT bnr,bnc;
 
 	LIS_DEBUG_FUNC_IN;
@@ -954,14 +962,16 @@ LIS_INT lis_matrix_scale_symm_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 	bnr  = A->bnr;
 	bnc  = A->bnc;
 	nr   = A->nr;
+	nc   = A->nc;
 	bs   = A->bnr*A->bnc;
 
+	/* bi is a block column, bjj the block row of each block in it */
 	if( A->is_splited )
 	{
 		#ifdef _OPENMP
-		#pragma omp parallel for private(bi,bj,i,j)
+		#pragma omp parallel for private(bi,bj,bjj,i,j)
 		#endif
-		for(bi=0;bi<nr;bi++)
+		for(bi=0;bi<nc;bi++)
 		{
 			for(bj=A->L->bptr[bi];bj<A->L->bptr[bi+1];bj++)
 			{
@@ -970,7 +980,7 @@ LIS_INT lis_matrix_scale_symm_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 				{
 					for(i=0;i<bnr;i++)
 					{
-						A->L->value[bj*bs+j*bnr+i] *= d[bi*bnr+i]*d[bjj*bnc+j];
+						A->L->value[bj*bs+j*bnr+i] *= d[bjj*bnr+i]*d[bi*bnc+j];
 					}
 				}
 			}
@@ -981,15 +991,18 @@ LIS_INT lis_matrix_scale_symm_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 				{
 					for(i=0;i<bnr;i++)
 					{
-						A->U->value[bj*bs+j*bnr+i] *= d[bi*bnr+i]*d[bjj*bnc+j];
+						A->U->value[bj*bs+j*bnr+i] *= d[bjj*bnr+i]*d[bi*bnc+j];
 					}
 				}
 			}
-			for(j=0;j<bnc;j++)
+			if( bi<nr )
 			{
-				for(i=0;i<bnr;i++)
+				for(j=0;j<bnc;j++)
 				{
-					A->D->value[bi*bs+j*bnr+i] *= d[bi*bnr+i]*d[bi*bnr+i];
+					for(i=0;i<bnr;i++)
+					{
+						A->D->value[bi*bs+j*bnr+i] *= d[bi*bnr+i]*d[bi*bnc+j];
+					}
 				}
 			}
 		}
@@ -999,7 +1012,7 @@ LIS_INT lis_matrix_scale_symm_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 		#ifdef _OPENMP
 		#pragma omp parallel for private(bi,bj,bjj,i,j)
 		#endif
-		for(bi=0;bi<nr;bi++)
+		for(bi=0;bi<nc;bi++)
 		{
 			for(bj=A->bptr[bi];bj<A->bptr[bi+1];bj++)
 			{
@@ -1008,7 +1021,7 @@ LIS_INT lis_matrix_scale_symm_bsc(LIS_MATRIX A, LIS_SCALAR d[])
 				{
 					for(i=0;i<bnr;i++)
 					{
-						A->value[bj*bs+j*bnr+i] *= d[bi*bnr+i]*d[bjj*bnc+j];
+						A->value[bj*bs+j*bnr+i] *= d[bjj*bnr+i]*d[bi*bnc+j];
 					}
 				}
 			}
