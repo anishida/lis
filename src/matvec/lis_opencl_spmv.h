@@ -154,8 +154,9 @@ miss:
 }
 
 /* Bound on the SELL packing and mirror estimate: LIS_OPENCL_SELL_MAX_MB, else
- * a quarter of the device memory but never below the former 128 MiB. A buffer
- * that still cannot be created leaves the CSR path in place. */
+ * half of the device memory but never below the former 128 MiB. The estimate
+ * counts the host copy as well, so the device mirror itself stays near a
+ * quarter of the memory. A buffer that still cannot be created leaves the CSR path in place. */
 static inline uint64_t lis_opencl_sell_limit_bytes(const char *text,uint64_t memory)
 {
     uint64_t bytes=LIS_SELL_DEFAULT_BYTES;
@@ -166,7 +167,7 @@ static inline uint64_t lis_opencl_sell_limit_bytes(const char *text,uint64_t mem
             return (uint64_t)mib*1024*1024;
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: invalid SELL_MAX_MB; using the default\n");
     }
-    if(memory/4>bytes) bytes=memory/4;
+    if(memory/2>bytes) bytes=memory/2;
     return bytes;
 }
 static inline uint64_t lis_opencl_sell_limit(const lis_opencl_state *s)

@@ -3395,11 +3395,13 @@ static int test_sell_host_refresh(void)
         const uint64_t mib=1024*1024,gib=1024*mib;
         if(lis_opencl_sell_limit_bytes(NULL,0)!=128*mib ||
            lis_opencl_sell_limit_bytes(NULL,256*mib)!=128*mib ||
-           lis_opencl_sell_limit_bytes("",8*gib)!=2*gib ||
+           /* 21.9M slots, 283k rows on a 2000 MiB device: host plus device */
+           lis_opencl_sell_limit_bytes(NULL,2000*mib)<UINT64_C(21861504)*24+UINT64_C(21718350)*4+UINT64_C(282576)*16 ||
+           lis_opencl_sell_limit_bytes("",8*gib)!=4*gib ||
            lis_opencl_sell_limit_bytes("3",8*gib)!=3*mib ||
-           lis_opencl_sell_limit_bytes("3x",8*gib)!=2*gib ||
-           lis_opencl_sell_limit_bytes("0",8*gib)!=2*gib ||
-           lis_opencl_sell_limit_bytes("-5",8*gib)!=2*gib) goto done;
+           lis_opencl_sell_limit_bytes("3x",8*gib)!=4*gib ||
+           lis_opencl_sell_limit_bytes("0",8*gib)!=4*gib ||
+           lis_opencl_sell_limit_bytes("-5",8*gib)!=4*gib) goto done;
     }
     ok=1;
 done:
