@@ -31,8 +31,29 @@ hierarchy with smoothed aggregation:
 Limits: serial real FP64 CSR matrices with 32-bit indices, no contact
 partition, explicit groups or half storage. The matrix has to act as positive
 definite; an indefinite one is refused at setup. `vcycle_smooth_steps`,
-`fine_agg_factor` and `deep_sibling_merge` have no effect. A change of matrix
-values rebuilds the hierarchy.
+`fine_agg_factor` and `deep_sibling_merge` have no effect.
+
+## New matrix values
+
+`lis_solve_sequence` keeps the hierarchy between solves. After a change of
+values in an unchanged pattern (`lis_matrix_mark_values_changed`) the
+aggregates, their local modes and all sparsity patterns stay, and the smoothed
+interpolation, the level operators, the smoothers and the coarse inverse are
+recomputed. The hierarchy is built anew when
+
+- a node lost its strong couplings inside its aggregate, as when a contact
+  closes or a region softens abruptly,
+- the last solve took over 1.5 times, plus 3, the iterations of the first one,
+- the basis vectors, the node map or the options changed, or
+- the sparsity pattern changed.
+
+`-mfamg_sa_refresh 0` always builds anew. `lis_solve` does so in any case, and
+so do the managed A/P sessions. Setting new rigid body modes after every
+geometry update prevents the refresh.
+
+Setup alone, hex8 cantilever, n=571320, 2 threads: new hierarchy 1.7 s,
+refresh 1.3 s. (Both use block kernels of fixed size for 3 unknowns per node
+and 3 or 6 modes; without them a new hierarchy took 3.2 s.)
 
 ## Slow convergence
 

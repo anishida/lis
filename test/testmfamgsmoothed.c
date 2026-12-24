@@ -1,5 +1,5 @@
 /* Smoothed-aggregation MFAMG: convergence, symmetry of the cycle, dependent
- * modes, isolated rows, numeric change and refusals. */
+ * modes, isolated rows, numeric change, numeric refresh and refusals. */
 #ifdef HAVE_CONFIG_H
 #include "lis_config.h"
 #elif defined(HAVE_CONFIG_WIN_H)
@@ -108,6 +108,125 @@ done:
     if(s) lis_solver_destroy(s);
     lis_vector_destroy(b);lis_vector_destroy(x);lis_vector_destroy(u);lis_vector_destroy(v);
     lis_matrix_destroy(A);
+    return ok;
+}
+
+/* Largest difference of two cycles on one vector, relative to the result. */
+static double cycle_gap(LIS_SOLVER s,LIS_PRECON p,LIS_PRECON q,LIS_MATRIX A)
+{
+    LIS_VECTOR r=NULL,x=NULL,y=NULL;
+    LIS_PRECON saved=s->precon;
+    double gap=HUGE_VAL,top=0;
+    int i,ok;
+    ok=!lis_vector_duplicate(A,&r) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&y);
+    if(ok) {
+        for(i=0;i<A->n;++i) r->value[i]=(i*31)%17-8;
+        s->precon=p;ok=!lis_psolve(s,r,x);
+        s->precon=q;ok=ok && !lis_psolve(s,r,y);
+    }
+    if(ok) for(gap=0,i=0;i<A->n;++i) {
+        if(fabs(y->value[i])>top) top=fabs(y->value[i]);
+        if(!(fabs(x->value[i]-y->value[i])<=gap)) gap=fabs(x->value[i]-y->value[i]);
+    }
+    s->precon=saved;
+    if(r) lis_vector_destroy(r);
+    if(x) lis_vector_destroy(x);
+    if(y) lis_vector_destroy(y);
+    return gap/(top>0?top:1);
+}
+
+/* The hierarchy of a sequence follows new values. Back at values it was built
+ * for it must equal a new setup, whatever came between. (After other changes a
+ * new setup may break ties between equal couplings differently.) It is
+ * rebuilt after a contact closes and after a change of its other input. */
+static int refresh(int modes,int isolated,int block,int map)
+{
+    enum { M=12 };
+    LIS_MATRIX A=grid(M,isolated,0),F=NULL;
+    LIS_VECTOR b=NULL,x=NULL,z[4]={NULL};
+    LIS_SOLVER s=NULL;
+    LIS_PRECON fresh=NULL;
+    LIS_INT status,*node=NULL;
+    char options[200];
+    double *start=malloc(A->nnz*sizeof(double)),gap;
+    int i,q,step,ok=0,n=A->n;
+    CHECK(start);
+    memcpy(start,A->value,A->nnz*sizeof(double));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+    for(q=0;q<modes;++q) {
+        CHECK(!lis_vector_duplicate(A,&z[q]));
+        for(i=0;i<n;++i) z[q]->value[i]=q==3?(i%3==0)*(i<n/8?2.:1.):modes==1?1.:(i%3==q);
+    }
+    CHECK(!lis_solver_create(&s));
+    CHECK(lis_solver_set_option("-mfamg_sa_refresh 2",s));
+    snprintf(options,sizeof(options),"-i cg -p mfamg -mfamg_block_size %d -mfamg_smoothed_aggregation 2 "
+             "-tol 1e-10 -maxiter 300",block);
+    CHECK(!lis_solver_set_option(options,s));
+    CHECK(!lis_solver_set_near_nullspace(s,modes,z));
+    if(map) { /* nodes numbered backwards, every fifth split into single unknowns */
+        CHECK(node=malloc(n*sizeof(*node)));
+        for(i=0;i<n;++i) node[i]=i/3%5?n-i/3:-1;
+        CHECK(!lis_solver_set_mfamg_node_map(s,n,node));
+    }
+    for(i=0;i<n;++i) b->value[i]=1.+(i*7)%5;
+    for(step=0;step<7;++step) {
+        int expect=step==1?1:step==2?2:step==4?1:0;
+        for(i=0;i<A->nnz;++i) A->value[i]=start[i]*(step==1?3.:step>=4?4.:1.);
+        for(i=0;i<n;++i) for(q=A->ptr[i];q<A->ptr[i+1];++q) if(A->index[q]==i) {
+            if(step==1) A->value[q]+=.1*(1+i%2);
+            if(step>=3 && i>n-60) A->value[q]*=1048576.;  /* a contact closes and stays */
+        }
+        if(step==5) {                                /* another basis */
+            for(i=0;i<n;++i) z[0]->value[i]*=1+i%2;
+            CHECK(!lis_solver_set_near_nullspace(s,modes,z));
+        }
+        if(step==6) CHECK(!lis_solver_set_option("-mfamg_sa_refresh 0",s));
+        CHECK(!lis_matrix_mark_values_changed(A));
+        lis_vector_set_all(0.,x);
+        CHECK(!lis_solve_sequence(A,b,x,s));
+        lis_solver_get_status(s,&status);
+        CHECK(status==0);
+        CHECK(lis_precon_mfamg_sa_refreshes(s->sequence_precon)==expect);
+        CHECK(!lis_precon_create(s,&fresh));
+        gap=cycle_gap(s,s->sequence_precon,fresh,A);
+        lis_precon_destroy(fresh);fresh=NULL;
+        /* the unit row of a dependent mode does not scale with the matrix */
+        CHECK(gap<=(step==1 || (step==4 && modes==4)?.2:1e-9));
+    }
+    CHECK(!lis_solver_set_option("-mfamg_sa_refresh 1",s));
+    if(isolated) { /* the full grid does not fit into the pattern */
+        F=grid(M,0,0);
+        lis_vector_set_all(0.,x);
+        CHECK(!lis_solve_sequence(A,b,x,s));
+        s->A=F;
+        CHECK(!lis_precon_psd_update(s,s->sequence_precon));
+        CHECK(lis_precon_mfamg_sa_refreshes(s->sequence_precon)==0);
+        CHECK(!lis_precon_create(s,&fresh));
+        gap=cycle_gap(s,s->sequence_precon,fresh,F);
+        s->A=A;
+        CHECK(gap<=1e-9);
+    } else {       /* not positive definite, then usable again */
+        for(i=0;i<A->nnz;++i) A->value[i]=-start[i];
+        CHECK(!lis_matrix_mark_values_changed(A));
+        CHECK(lis_solve_sequence(A,b,x,s)==LIS_BREAKDOWN);
+        memcpy(A->value,start,A->nnz*sizeof(double));
+        CHECK(!lis_matrix_mark_values_changed(A));
+        lis_vector_set_all(0.,x);
+        CHECK(!lis_solve_sequence(A,b,x,s));
+        lis_solver_get_status(s,&status);
+        CHECK(status==0);
+    }
+    printf("refresh modes=%d isolated=%d block=%d map=%d\n",modes,isolated,block,map);
+    ok=1;
+done:
+    if(fresh) lis_precon_destroy(fresh);
+    if(s) lis_solver_destroy(s);
+    for(q=0;q<4;++q) if(z[q]) lis_vector_destroy(z[q]);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    if(F) lis_matrix_destroy(F);
+    lis_matrix_destroy(A);
+    free(node);free(start);
     return ok;
 }
 
@@ -264,6 +383,11 @@ int main(int argc,char **argv)
     ok&=run(12,3,0,2,2,60);   /* blocks that ignore the nodes */
     ok&=run(11,3,0,2,2,60);   /* block size does not divide n */
     for(d=0;d<3;++d) ok&=uneven(d,0) & uneven(d,1);
+    ok&=refresh(3,0,3,0);
+    ok&=refresh(1,0,1,0);   /* scalar blocks */
+    ok&=refresh(4,0,3,0);   /* dependent mode */
+    ok&=refresh(3,1,3,0);   /* isolated node, then another pattern */
+    ok&=refresh(3,0,3,1);   /* node map with empty slots */
     ok&=slow();
     ok&=refusals();
     puts(ok?"PASS: smoothed-aggregation MFAMG":"FAIL: smoothed-aggregation MFAMG");

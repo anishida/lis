@@ -175,6 +175,7 @@ lis_solver_set_option_replace(
     solver->mfamg_vcycle_smooth_steps = fresh->mfamg_vcycle_smooth_steps;
     solver->mfamg_smoothed_aggregation = fresh->mfamg_smoothed_aggregation;
     solver->projected_maxiter = fresh->projected_maxiter;
+    solver->mfamg_sa_refresh = fresh->mfamg_sa_refresh;
     solver->mfamg_deep_sibling_merge = fresh->mfamg_deep_sibling_merge;
     solver->mfamg_contact_aware = fresh->mfamg_contact_aware;
     solver->ilut_rcm = fresh->ilut_rcm;

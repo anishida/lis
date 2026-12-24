@@ -337,6 +337,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_node_map_n = 0;
 	solver->mfamg_node_map_block = 1;
 	solver->projected_maxiter = -1;
+	solver->mfamg_sa_refresh = 1;
 	solver->sequence_precon_mfamg_smoothed_aggregation = 0;
 	solver->mfamg_deep_sibling_merge = 0;
 	solver->mfamg_contact_aware = 0;
@@ -6445,6 +6446,19 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 			return LIS_ERR_ILL_ARG;
 		}
 		solver->mfamg_smoothed_aggregation = degree;
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+
+	if( strcmp(arg1,"-mfamg_sa_refresh")==0 )
+	{
+		if(arg2==NULL || (strcmp(arg2,"0")!=0 && strcmp(arg2,"1")!=0))
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG,"-mfamg_sa_refresh must be 0 or 1\n");
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_ERR_ILL_ARG;
+		}
+		solver->mfamg_sa_refresh = arg2[0]=='1';
 		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}

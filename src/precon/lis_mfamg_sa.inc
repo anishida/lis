@@ -32,8 +32,9 @@ static void lis_mfamg_sa_free(lis_mfamg_sa *h)
     for(k=0;k<LIS_MFAMG_SA_MAX_LEVELS;++k) {
         lis_sa_level *l=&h->level[k];
         lis_sa_bsr_free(&l->A);lis_sa_bsr_free(&l->P);lis_sa_bsr_free(&l->R);
-        lis_sa_free(l->dinv);lis_sa_free(l->b);lis_sa_free(l->x);
+        lis_sa_bsr_free(&l->T);lis_sa_free(l->dinv);lis_sa_free(l->b);lis_sa_free(l->x);
         lis_sa_free(l->r);lis_sa_free(l->z);
+        lis_sa_free(l->ap_ptr);lis_sa_free(l->ap_idx);lis_sa_free(l->dead);
     }
     lis_sa_free(h->inv);lis_sa_free(h->pos);
     lis_free(h);
@@ -90,13 +91,65 @@ static void lis_sa_product(const lis_sa_bsr *m,double c,const double *u,double s
     }
 }
 
+/* Values of row i of out = a*b, whose pattern is known. */
+static inline void lis_sa_multiply_row_sized(const lis_sa_bsr *a,const lis_sa_bsr *b,
+    lis_sa_bsr *out,int i,int *seen,int br,int m,int bc)
+{
+    int start=out->ptr[i],end=out->ptr[i+1],j,k,p,q,r;
+    for(k=start;k<end;++k) seen[out->idx[k]]=k;
+    memset(out->val+(size_t)start*br*bc,0,(size_t)(end-start)*br*bc*sizeof(double));
+    for(j=a->ptr[i];j<a->ptr[i+1];++j) for(k=b->ptr[a->idx[j]];k<b->ptr[a->idx[j]+1];++k) {
+        const double *u=a->val+(size_t)j*br*m,*v=b->val+(size_t)k*m*bc;
+        double *w=out->val+(size_t)seen[b->idx[k]]*br*bc;
+        for(p=0;p<br;++p) {
+            double t[16];
+            for(q=0;q<bc;++q) t[q]=w[p*bc+q];
+            for(r=0;r<m;++r) {
+                double c=u[p*m+r];
+                for(q=0;q<bc;++q) t[q]+=c*v[r*bc+q];
+            }
+            for(q=0;q<bc;++q) w[p*bc+q]=t[q];
+        }
+    }
+}
+/* Constant sizes for solids: 3 unknowns per node, 3 or 6 modes. */
+static void lis_sa_multiply_row(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *out,
+    int i,int *seen)
+{
+    int br=a->br,m=a->bc,bc=b->bc;
+    if(bc==6 && m==3 && br==3) lis_sa_multiply_row_sized(a,b,out,i,seen,3,3,6);
+    else if(bc==6 && m==6 && br==6) lis_sa_multiply_row_sized(a,b,out,i,seen,6,6,6);
+    else if(bc==6 && m==3 && br==6) lis_sa_multiply_row_sized(a,b,out,i,seen,6,3,6);
+    else if(bc==3 && m==3 && br==3) lis_sa_multiply_row_sized(a,b,out,i,seen,3,3,3);
+    else lis_sa_multiply_row_sized(a,b,out,i,seen,br,m,bc);
+}
+/* out = a*b into an existing pattern that covers the product. */
+static int lis_sa_multiply_values(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *out)
+{
+    int threads=LIS_SA_THREADS();
+    int *mark=lis_sa_malloc((size_t)threads*b->nc*sizeof(int));
+    if(!mark) return 0;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(threads)
+#endif
+    {
+        int *seen=mark+(size_t)LIS_SA_THREAD()*b->nc,i;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic,256)
+#endif
+        for(i=0;i<a->nr;++i) lis_sa_multiply_row(a,b,out,i,seen);
+    }
+    lis_sa_free(mark);
+    return 1;
+}
+
 /* out = a*b, block pattern only structural. */
 static int lis_sa_multiply(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *out)
 {
-    int threads=LIS_SA_THREADS(),pass,ok=1,br=a->br,m=a->bc,bc=b->bc;
+    int threads=LIS_SA_THREADS(),pass,ok=1;
     int *mark=lis_sa_malloc((size_t)threads*b->nc*sizeof(int));
     size_t e;
-    out->nr=a->nr;out->nc=b->nc;out->br=br;out->bc=bc;
+    out->nr=a->nr;out->nc=b->nc;out->br=a->br;out->bc=b->bc;
     out->ptr=lis_sa_malloc(((size_t)a->nr+1)*sizeof(int));
     if(!mark || !out->ptr) { lis_sa_free(mark);return 0; }
     for(pass=0;pass<2 && ok;++pass) {
@@ -105,7 +158,7 @@ static int lis_sa_multiply(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *o
 #pragma omp parallel num_threads(threads)
 #endif
         {
-            int *seen=mark+(size_t)LIS_SA_THREAD()*b->nc,i,j,k,p,q,r;
+            int *seen=mark+(size_t)LIS_SA_THREAD()*b->nc,i,j,k;
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic,256)
 #endif
@@ -120,16 +173,7 @@ static int lis_sa_multiply(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *o
                 }
                 if(!pass) { out->ptr[i+1]=count;continue; }
                 qsort(out->idx+start,(size_t)(count-start),sizeof(int),lis_sa_int_compare);
-                for(k=start;k<count;++k) seen[out->idx[k]]=k;
-                memset(out->val+(size_t)start*br*bc,0,(size_t)(count-start)*br*bc*sizeof(double));
-                for(j=a->ptr[i];j<a->ptr[i+1];++j) for(k=b->ptr[a->idx[j]];k<b->ptr[a->idx[j]+1];++k) {
-                    const double *u=a->val+(size_t)j*br*m,*v=b->val+(size_t)k*m*bc;
-                    double *w=out->val+(size_t)seen[b->idx[k]]*br*bc;
-                    for(p=0;p<br;++p) for(r=0;r<m;++r) {
-                        double t=u[p*m+r];
-                        for(q=0;q<bc;++q) w[p*bc+q]+=t*v[r*bc+q];
-                    }
-                }
+                lis_sa_multiply_row(a,b,out,i,seen);
             }
         }
         if(!pass) ok=lis_sa_bsr_reserve(out);
@@ -138,16 +182,19 @@ static int lis_sa_multiply(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *o
     return ok;
 }
 
+/* The arrays of t are kept when it already is the transpose of a's pattern. */
 static int lis_sa_transpose(const lis_sa_bsr *a,lis_sa_bsr *t)
 {
-    int i,k,p,q,*next;
-    t->nr=a->nc;t->nc=a->nr;t->br=a->bc;t->bc=a->br;
-    t->ptr=lis_sa_malloc(((size_t)t->nr+1)*sizeof(int));
-    next=lis_sa_malloc((size_t)t->nr*sizeof(int));
-    if(!t->ptr || !next) { lis_sa_free(next);return 0; }
-    memset(t->ptr,0,((size_t)t->nr+1)*sizeof(int));
-    for(k=0;k<a->ptr[a->nr];++k) ++t->ptr[a->idx[k]+1];
-    if(!lis_sa_bsr_reserve(t)) { lis_sa_free(next);return 0; }
+    int i,k,p,q,*next=lis_sa_malloc((size_t)a->nc*sizeof(int));
+    if(!next) return 0;
+    if(!t->val) {
+        t->nr=a->nc;t->nc=a->nr;t->br=a->bc;t->bc=a->br;
+        t->ptr=lis_sa_malloc(((size_t)t->nr+1)*sizeof(int));
+        if(!t->ptr) { lis_sa_free(next);return 0; }
+        memset(t->ptr,0,((size_t)t->nr+1)*sizeof(int));
+        for(k=0;k<a->ptr[a->nr];++k) ++t->ptr[a->idx[k]+1];
+        if(!lis_sa_bsr_reserve(t)) { lis_sa_free(next);return 0; }
+    }
     memcpy(next,t->ptr,(size_t)t->nr*sizeof(int));
     for(i=0;i<a->nr;++i) for(k=a->ptr[i];k<a->ptr[i+1];++k) {
         int e=next[a->idx[k]]++;
@@ -189,6 +236,34 @@ static int lis_sa_node_slots(int n,const int *node,int bs,int *pos)
     return next;
 }
 
+/* Values of block row i of m from the CSR rows; from is the inverse of pos.
+ * Returns 0 when an entry lies outside the pattern. */
+static int lis_sa_csr_row(const int *ptr,const int *index,const double *value,
+    const int *pos,const int *from,lis_sa_bsr *m,int i,int *seen)
+{
+    int start=m->ptr[i],end=m->ptr[i+1],bs=m->br,j,k;
+    for(k=start;k<end;++k) seen[m->idx[k]]=k;
+    memset(m->val+(size_t)start*bs*bs,0,(size_t)(end-start)*bs*bs*sizeof(double));
+    for(k=0;k<bs;++k) {
+        int row=from?from[i*bs+k]:i*bs+k;
+        if(row<0) { m->val[(size_t)seen[i]*bs*bs+k*bs+k]=1;continue; }
+        for(j=ptr[row];j<ptr[row+1];++j) {
+            int col=pos?pos[index[j]]:index[j],e=seen[col/bs];
+            if(e<start || e>=end || m->idx[e]!=col/bs) return 0;
+            m->val[(size_t)e*bs*bs+k*bs+col%bs]+=value[j];
+        }
+    }
+    return 1;
+}
+static int *lis_sa_inverse_slots(int n,int slots,const int *pos)
+{
+    int i,*from=lis_sa_malloc((size_t)slots*sizeof(int));
+    if(!from) return NULL;
+    for(i=0;i<slots;++i) from[i]=-1;
+    for(i=0;i<n;++i) from[pos[i]]=i;
+    return from;
+}
+
 /* pos maps system unknowns to slots (NULL: identity). Empty slots become
  * decoupled unit rows, which never see a nonzero right-hand side. */
 static int lis_sa_from_csr(int n,const int *ptr,const int *index,const double *value,
@@ -199,20 +274,15 @@ static int lis_sa_from_csr(int n,const int *ptr,const int *index,const double *v
     int *mark=lis_sa_malloc((size_t)threads*nn*sizeof(int));
     m->nr=m->nc=nn;m->br=m->bc=bs;
     m->ptr=lis_sa_malloc(((size_t)nn+1)*sizeof(int));
-    if(pos) from=lis_sa_malloc((size_t)nn*bs*sizeof(int));
+    if(pos) from=lis_sa_inverse_slots(n,nn*bs,pos);
     if(!mark || !m->ptr || (pos && !from)) { lis_sa_free(mark);lis_sa_free(from);return 0; }
-    if(pos) {
-        int i;
-        for(e=0;e<(size_t)nn*bs;++e) from[e]=-1;
-        for(i=0;i<n;++i) from[pos[i]]=i;
-    }
     for(pass=0;pass<2 && ok;++pass) {
         for(e=0;e<(size_t)threads*nn;++e) mark[e]=-1;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(threads)
 #endif
         {
-            int *seen=mark+(size_t)LIS_SA_THREAD()*nn,i,j,k,p;
+            int *seen=mark+(size_t)LIS_SA_THREAD()*nn,i,j,p;
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -230,22 +300,37 @@ static int lis_sa_from_csr(int n,const int *ptr,const int *index,const double *v
                 }
                 if(!pass) { m->ptr[i+1]=count;continue; }
                 qsort(m->idx+start,(size_t)(count-start),sizeof(int),lis_sa_int_compare);
-                for(k=start;k<count;++k) seen[m->idx[k]]=k;
-                memset(m->val+(size_t)start*bs*bs,0,(size_t)(count-start)*bs*bs*sizeof(double));
-                for(k=0;k<bs;++k) {
-                    int row=from?from[i*bs+k]:i*bs+k;
-                    if(row<0) { m->val[(size_t)seen[i]*bs*bs+k*bs+k]=1;continue; }
-                    for(j=ptr[row];j<ptr[row+1];++j) {
-                        int col=pos?pos[index[j]]:index[j];
-                        m->val[(size_t)seen[col/bs]*bs*bs+k*bs+col%bs]+=value[j];
-                    }
-                }
+                (void)lis_sa_csr_row(ptr,index,value,pos,from,m,i,seen);
             }
         }
         if(!pass) ok=lis_sa_bsr_reserve(m);
     }
     lis_sa_free(mark);lis_sa_free(from);
     return ok;
+}
+
+/* New values in the pattern of m. 0 if an entry has no place, or no memory. */
+static int lis_sa_refill(int n,const int *ptr,const int *index,const double *value,
+    const int *pos,lis_sa_bsr *m)
+{
+    int threads=LIS_SA_THREADS(),bad=0,*from=NULL;
+    size_t e;
+    int *mark=lis_sa_malloc((size_t)threads*m->nr*sizeof(int));
+    if(pos) from=lis_sa_inverse_slots(n,m->nr*m->br,pos);
+    if(!mark || (pos && !from)) { lis_sa_free(mark);lis_sa_free(from);return 0; }
+    for(e=0;e<(size_t)threads*m->nr;++e) mark[e]=-1;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(threads) reduction(+:bad)
+#endif
+    {
+        int *seen=mark+(size_t)LIS_SA_THREAD()*m->nr,i;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for(i=0;i<m->nr;++i) if(!bad && !lis_sa_csr_row(ptr,index,value,pos,from,m,i,seen)) ++bad;
+    }
+    lis_sa_free(mark);lis_sa_free(from);
+    return !bad;
 }
 
 /* 1 when m holds exactly the CSR matrix, entry by entry. */
@@ -304,10 +389,24 @@ static int lis_sa_invert(double *a,double *inv,int n)
     return 1;
 }
 
+/* 3x3 by cofactors. Returns 0 when that may be inaccurate. */
+static int lis_sa_invert3(const double *a,double *v)
+{
+    double top=0,det;
+    int i;
+    for(i=0;i<9;++i) if(fabs(a[i])>top) top=fabs(a[i]);
+    v[0]=a[4]*a[8]-a[5]*a[7];v[1]=a[2]*a[7]-a[1]*a[8];v[2]=a[1]*a[5]-a[2]*a[4];
+    v[3]=a[5]*a[6]-a[3]*a[8];v[4]=a[0]*a[8]-a[2]*a[6];v[5]=a[2]*a[3]-a[0]*a[5];
+    v[6]=a[3]*a[7]-a[4]*a[6];v[7]=a[1]*a[6]-a[0]*a[7];v[8]=a[0]*a[4]-a[1]*a[3];
+    det=a[0]*v[0]+a[1]*v[3]+a[2]*v[6];
+    if(!(fabs(det)>1e-6*top*top*top) || !isfinite(det) || !isfinite(1/det)) return 0;
+    for(i=0;i<9;++i) v[i]/=det;
+    return 1;
+}
 static int lis_sa_diagonal(lis_sa_level *l)
 {
     int i,bad=0,bs=l->A.br,s2=bs*bs;
-    l->dinv=lis_sa_malloc((size_t)l->A.nr*s2*sizeof(double));
+    if(!l->dinv) l->dinv=lis_sa_malloc((size_t)l->A.nr*s2*sizeof(double));
     if(!l->dinv) return 0;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(+:bad)
@@ -315,10 +414,10 @@ static int lis_sa_diagonal(lis_sa_level *l)
     for(i=0;i<l->A.nr;++i) {
         double t[256];
         int k,found=0;
-        for(k=l->A.ptr[i];k<l->A.ptr[i+1];++k) if(l->A.idx[k]==i) {
+        for(k=l->A.ptr[i];k<l->A.ptr[i+1] && !found;++k) if(l->A.idx[k]==i) {
             memcpy(t,l->A.val+(size_t)k*s2,(size_t)s2*sizeof(double));found=1;
         }
-        if(!found || !lis_sa_invert(t,l->dinv+(size_t)i*s2,bs)) ++bad;
+        if(!found || (!(bs==3 && lis_sa_invert3(t,l->dinv+(size_t)i*s2)) && !lis_sa_invert(t,l->dinv+(size_t)i*s2,bs))) ++bad;
     }
     return !bad;
 }
@@ -367,8 +466,14 @@ static double lis_sa_spectrum(const lis_sa_level *l)
         /* v_old in v; new v = w/beta, z scaled, then w = A z - beta v_old - alpha v */
         lis_sa_product(&l->A,0,NULL,1/beta[j],z,u);
         old=beta[j];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(n>4096)
+#endif
         for(i=0;i<n;++i) { double t=w[i]/old;u[i]-=(j?old:0)*v[i];v[i]=t; }
         alpha[j]=lis_sa_dot(u,z,n)/old;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(n>4096)
+#endif
         for(i=0;i<n;++i) w[i]=u[i]-alpha[j]*v[i];
         ++steps;
     }
@@ -497,6 +602,98 @@ fail:
     return 0;
 }
 
+/* Nodes without a strong coupling inside their aggregate, by the rule of
+ * lis_sa_aggregate(). -1 without memory. */
+static int lis_sa_stranded(const lis_sa_level *l,double theta)
+{
+    const lis_sa_bsr *A=&l->A,*T=&l->T;
+    int i,s2=A->br*A->br,count=0;
+    double *diag=lis_sa_malloc((size_t)A->nr*sizeof(double));
+    if(!diag) return -1;
+#define NORM2(k) double s=0;{const double *v=A->val+(size_t)(k)*s2;int e;for(e=0;e<s2;++e) s+=v[e]*v[e];}
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
+    {
+        int k;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for(i=0;i<A->nr;++i) {
+            diag[i]=0;
+            for(k=A->ptr[i];k<A->ptr[i+1];++k) if(A->idx[k]==i) { NORM2(k) diag[i]=sqrt(s);break; }
+        }
+#ifdef _OPENMP
+#pragma omp for schedule(static) reduction(+:count)
+#endif
+        for(i=0;i<A->nr;++i) {
+            int found=0;
+            if(T->ptr[i]==T->ptr[i+1]) continue;
+            for(k=A->ptr[i];k<A->ptr[i+1] && !found;++k) {
+                int j=A->idx[k];
+                if(j==i || T->ptr[j]==T->ptr[j+1] || T->idx[T->ptr[j]]!=T->idx[T->ptr[i]]) continue;
+                { NORM2(k) found=s>theta*theta*diag[i]*diag[j]; }
+            }
+            count+=!found;
+        }
+    }
+#undef NORM2
+    lis_sa_free(diag);
+    return count;
+}
+
+/* P = (I - w dinv A) T with P holding A T on entry; its pattern covers T. */
+static void lis_sa_smooth_prolongator(lis_sa_level *l)
+{
+    int i,b=l->A.br,m=l->P.bc;
+    double w=4./3./(l->rho/1.1);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for(i=0;i<l->A.nr;++i) {
+        const double *d=l->dinv+(size_t)i*b*b;
+        int j,p,c,e,at=l->T.ptr[i]<l->T.ptr[i+1]?l->T.idx[l->T.ptr[i]]:-1;
+        for(j=l->P.ptr[i];j<l->P.ptr[i+1];++j) {
+            double *v=l->P.val+(size_t)j*b*m,t[256];
+            for(p=0;p<b;++p) for(c=0;c<m;++c) {
+                double s=0;
+                for(e=0;e<b;++e) s+=d[p*b+e]*v[e*m+c];
+                t[p*m+c]=-w*s;
+            }
+            if(l->P.idx[j]==at) {
+                const double *u=l->T.val+(size_t)l->T.ptr[i]*b*m;
+                for(e=0;e<b*m;++e) t[e]+=u[e];
+            }
+            memcpy(v,t,(size_t)b*m*sizeof(double));
+        }
+    }
+}
+
+/* A mode that vanished on its aggregate leaves a zero row: make it a unit row. */
+static void lis_sa_pin_dead(lis_sa_level *l)
+{
+    int i,j,q,m=l->A.br;
+    for(i=0;i<l->A.nr;++i) for(q=0;q<m;++q) if(l->dead[(size_t)i*m+q])
+        for(j=l->A.ptr[i];j<l->A.ptr[i+1];++j) if(l->A.idx[j]==i) l->A.val[((size_t)j*m+q)*m+q]=1;
+}
+/* Explicit inverse of the last level. */
+static int lis_sa_coarse_inverse(lis_mfamg_sa *h,const char **why)
+{
+    const lis_sa_bsr *c=&h->level[h->nlevels-1].A;
+    int n=c->nr*c->br,i,j,p,q,ok;
+    double *dense=lis_sa_malloc((size_t)n*n*sizeof(double));
+    h->nd=n;
+    if(!h->inv) h->inv=lis_sa_malloc((size_t)n*n*sizeof(double));
+    if(!dense || !h->inv) { lis_sa_free(dense);return 0; }
+    memset(dense,0,(size_t)n*n*sizeof(double));
+    for(i=0;i<c->nr;++i) for(j=c->ptr[i];j<c->ptr[i+1];++j) for(p=0;p<c->br;++p) for(q=0;q<c->br;++q)
+        dense[((size_t)i*c->br+p)*n+(size_t)c->idx[j]*c->br+q]=c->val[((size_t)j*c->br+p)*c->br+q];
+    ok=lis_sa_invert(dense,h->inv,n);
+    if(!ok) *why="singular coarse matrix";
+    lis_sa_free(dense);
+    return ok;
+}
+
 /* node: label of the mesh node of every unknown, or NULL for consecutive
  * blocks of bs. why describes a refusal; NULL there means out of memory. */
 static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *index,
@@ -504,7 +701,7 @@ static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *inde
     int degree,const char **why)
 {
     lis_mfamg_sa *h=lis_sa_malloc(sizeof(*h));
-    double *modes=NULL,*next=NULL,*dense=NULL,theta=LIS_SA_THETA,total=0,first=0;
+    double *modes=NULL,*next=NULL,theta=LIS_SA_THETA,total=0,first=0;
     int *agg=NULL,i,j,k,q,na,blocks=rows/bs;
     *why=NULL;
     if(!h) return NULL;
@@ -523,10 +720,9 @@ static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *inde
     if(!lis_sa_from_csr(rows,ptr,index,value,bs,blocks,h->pos,&h->level[0].A)) goto fail;
     for(k=0;;++k) {
         lis_sa_level *l=&h->level[k];
-        lis_sa_bsr T={0},AP={0};
+        lis_sa_bsr AP={0};
         int n=l->A.nr*l->A.br,ok;
         size_t bytes=(size_t)n*sizeof(double);
-        double w;
         h->nlevels=k+1;
         total+=(double)l->A.ptr[l->A.nr]*l->A.br*l->A.bc;
         if(!k) first=total;
@@ -545,61 +741,61 @@ static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *inde
         l->rho=lis_sa_spectrum(l);
         if(!(l->rho>0)) { *why="matrix is not positive definite";goto fail; }
         next=lis_sa_malloc((size_t)na*m*m*sizeof(double));
-        if(!next || !lis_sa_tentative(l->A.nr,l->A.br,m,agg,na,modes,&T,next) ||
-           !lis_sa_multiply(&l->A,&T,&l->P)) { lis_sa_bsr_free(&T);goto fail; }
-        /* P = (I - w dinv A) T; the pattern of A T covers that of T */
-        w=4./3./(l->rho/1.1);
-        {
-            int b=l->A.br;
-#ifdef _OPENMP
-#pragma omp parallel for private(j) schedule(static)
-#endif
-            for(i=0;i<l->A.nr;++i) for(j=l->P.ptr[i];j<l->P.ptr[i+1];++j) {
-                const double *d=l->dinv+(size_t)i*b*b;
-                double *v=l->P.val+(size_t)j*b*m,t[256];
-                int p,c,e;
-                for(p=0;p<b;++p) for(c=0;c<m;++c) {
-                    double s=0;
-                    for(e=0;e<b;++e) s+=d[p*b+e]*v[e*m+c];
-                    t[p*m+c]=-w*s;
-                }
-                if(agg[i]==l->P.idx[j]) {
-                    const double *u=T.val+(size_t)T.ptr[i]*b*m;
-                    for(e=0;e<b*m;++e) t[e]+=u[e];
-                }
-                memcpy(v,t,(size_t)b*m*sizeof(double));
-            }
-        }
-        lis_sa_bsr_free(&T);
+        if(!next || !lis_sa_tentative(l->A.nr,l->A.br,m,agg,na,modes,&l->T,next) ||
+           !lis_sa_multiply(&l->A,&l->T,&l->P)) goto fail;
+        l->theta=2*theta;
+        if((l->stranded=lis_sa_stranded(l,l->theta))<0) goto fail;
+        lis_sa_smooth_prolongator(l);
         ok=lis_sa_transpose(&l->P,&l->R) && lis_sa_multiply(&l->A,&l->P,&AP) &&
            lis_sa_multiply(&l->R,&AP,&h->level[k+1].A);
-        lis_sa_bsr_free(&AP);
+        l->ap_ptr=AP.ptr;l->ap_idx=AP.idx;lis_sa_free(AP.val);
         if(!ok) goto fail;
-        for(i=0;i<na;++i) for(q=0;q<m;++q) if(next[((size_t)i*m+q)*m+q]==0) {
-            lis_sa_bsr *c=&h->level[k+1].A;
-            for(j=c->ptr[i];j<c->ptr[i+1];++j) if(c->idx[j]==i) c->val[(size_t)j*m*m+q*m+q]=1;
-        }
+        h->level[k+1].dead=lis_sa_malloc((size_t)na*m);
+        if(!h->level[k+1].dead) goto fail;
+        for(i=0;i<na;++i) for(q=0;q<m;++q)
+            h->level[k+1].dead[(size_t)i*m+q]=next[((size_t)i*m+q)*m+q]==0;
+        lis_sa_pin_dead(&h->level[k+1]);
         lis_sa_free(modes);modes=next;next=NULL;
         lis_sa_free(agg);agg=NULL;
     }
-    {
-        lis_sa_bsr *c=&h->level[k].A;
-        int n=c->nr*c->br,p;
-        h->nd=n;
-        dense=lis_sa_malloc((size_t)n*n*sizeof(double));h->inv=lis_sa_malloc((size_t)n*n*sizeof(double));
-        if(!dense || !h->inv) goto fail;
-        memset(dense,0,(size_t)n*n*sizeof(double));
-        for(i=0;i<c->nr;++i) for(j=c->ptr[i];j<c->ptr[i+1];++j) for(p=0;p<c->br;++p) for(q=0;q<c->br;++q)
-            dense[((size_t)i*c->br+p)*n+(size_t)c->idx[j]*c->br+q]=c->val[((size_t)j*c->br+p)*c->br+q];
-        if(!lis_sa_invert(dense,h->inv,n)) { *why="singular coarse matrix";goto fail; }
-    }
+    if(!lis_sa_coarse_inverse(h,why)) goto fail;
     h->complexity=total/first;
-    lis_sa_free(dense);lis_sa_free(modes);lis_sa_free(agg);
+    lis_sa_free(modes);lis_sa_free(agg);
     return h;
 fail:
-    lis_sa_free(dense);lis_sa_free(modes);lis_sa_free(next);lis_sa_free(agg);
+    lis_sa_free(modes);lis_sa_free(next);lis_sa_free(agg);
     lis_mfamg_sa_free(h);
     return NULL;
+}
+
+/* New matrix values in an existing hierarchy. The aggregates, their local
+ * modes and all patterns stay; the smoothed P, the level operators, diagonal
+ * blocks, spectra and the coarse inverse follow the new values. Refused when
+ * the new couplings cut a node off from its aggregate, as a closing contact or
+ * a stiffness jump does; coarse levels may lose a few to rounding or drift.
+ * After a refusal the hierarchy is partly updated and has to be replaced. */
+static int lis_mfamg_sa_refresh(lis_mfamg_sa *h,const int *ptr,const int *index,const double *value)
+{
+    const char *why;
+    int k;
+    if(!lis_sa_refill(h->n,ptr,index,value,h->pos,&h->level[0].A)) return 0;
+    for(k=0;k<h->nlevels-1;++k) {
+        lis_sa_level *l=&h->level[k],*c=l+1;
+        lis_sa_bsr AP;
+        int ok=lis_sa_stranded(l,l->theta);
+        if(ok<0 || ok>l->stranded+(k?l->A.nr/20:0) || !lis_sa_diagonal(l) || !((l->rho=lis_sa_spectrum(l))>0) ||
+           !lis_sa_multiply_values(&l->A,&l->T,&l->P)) return 0;
+        lis_sa_smooth_prolongator(l);
+        AP.nr=l->A.nr;AP.nc=l->P.nc;AP.br=l->A.br;AP.bc=l->P.bc;
+        AP.ptr=l->ap_ptr;AP.idx=l->ap_idx;
+        AP.val=lis_sa_malloc((size_t)AP.ptr[AP.nr]*AP.br*AP.bc*sizeof(double));
+        ok=AP.val && lis_sa_transpose(&l->P,&l->R) &&
+           lis_sa_multiply_values(&l->A,&l->P,&AP) && lis_sa_multiply_values(&l->R,&AP,&c->A);
+        lis_sa_free(AP.val);
+        if(!ok) return 0;
+        lis_sa_pin_dead(c);
+    }
+    return lis_sa_coarse_inverse(h,&why);
 }
 
 /* degree steps on l->x; r must hold b-A*x on entry, and is stale on return. */
