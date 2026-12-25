@@ -193,6 +193,10 @@ lis_solver_set_option_replace(
     solver->ilutp_threshold = fresh->ilutp_threshold;
     solver->ilutp_full = fresh->ilutp_full;
     solver->ilutp_full_limit = fresh->ilutp_full_limit;
+    solver->ilutp_symbolic = fresh->ilutp_symbolic;
+    solver->ilutp_md = fresh->ilutp_md;
+    solver->ilutp_reuse = fresh->ilutp_reuse;
+    solver->mfamg_terminal_spai = fresh->mfamg_terminal_spai;
     solver->ilut_equil = fresh->ilut_equil;
 
     /* GCRO-DR configuration is stored outside options[] / params[]. */
@@ -304,6 +308,10 @@ lis_solver_set_option_replace_if_changed(
         different = LIS_TRUE;
     if(!different && solver->mfamg_smoothed_aggregation!=fresh->mfamg_smoothed_aggregation)
         different = LIS_TRUE;
+    if(!different && (solver->mfamg_sa_refresh!=fresh->mfamg_sa_refresh ||
+                      solver->mfamg_terminal_spai!=fresh->mfamg_terminal_spai ||
+                      solver->projected_maxiter!=fresh->projected_maxiter))
+        different = LIS_TRUE;
     if(!different && solver->mfamg_deep_sibling_merge!=fresh->mfamg_deep_sibling_merge)
         different = LIS_TRUE;
     if(!different && solver->mfamg_galerkin_cache_mib!=fresh->mfamg_galerkin_cache_mib)
@@ -320,6 +328,9 @@ lis_solver_set_option_replace_if_changed(
                       solver->ilutp_threshold!=fresh->ilutp_threshold ||
                       solver->ilutp_full!=fresh->ilutp_full ||
                       solver->ilutp_full_limit!=fresh->ilutp_full_limit ||
+                      solver->ilutp_symbolic!=fresh->ilutp_symbolic ||
+                      solver->ilutp_md!=fresh->ilutp_md ||
+                      solver->ilutp_reuse!=fresh->ilutp_reuse ||
                       solver->ilut_equil!=fresh->ilut_equil))
         different = LIS_TRUE;
 
