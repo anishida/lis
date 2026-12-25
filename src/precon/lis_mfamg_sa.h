@@ -9,6 +9,15 @@ typedef struct {
     int *ptr,*idx;
     double *val;
 } lis_sa_bsr;
+/* Nodes joined by stiff springs, such as penalty contact, and the block
+ * factorization L D L^T of their submatrix. Lists use the elimination order. */
+typedef struct {
+    int n,bs;
+    int *node;             /* level node of every zone node */
+    int *at;               /* level node -> zone node, -1 outside */
+    int *ptr,*idx;         /* columns of L below the diagonal */
+    double *val,*dinv,*w;  /* blocks of L, inverse blocks of D, work vector */
+} lis_sa_zone;
 typedef struct {
     lis_sa_bsr A,P,R;      /* R is the transpose of P */
     lis_sa_bsr T;          /* unsmoothed P: one block per aggregated node */
@@ -18,6 +27,7 @@ typedef struct {
     int *ap_ptr,*ap_idx;   /* pattern of A*P */
     double theta;          /* strength threshold of the aggregates */
     int stranded;          /* nodes without a strong coupling in their aggregate */
+    lis_sa_zone *zone;     /* level 0 only; NULL without stiff springs */
     char *dead;            /* unknowns of modes that vanished; NULL on level 0 */
 } lis_sa_level;
 typedef struct {

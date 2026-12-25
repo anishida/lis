@@ -25,6 +25,7 @@ static void lis_sa_bsr_free(lis_sa_bsr *m)
     lis_sa_free(m->ptr);lis_sa_free(m->idx);lis_sa_free(m->val);
     memset(m,0,sizeof(*m));
 }
+static void lis_sa_zone_free(lis_sa_zone *z);
 static void lis_mfamg_sa_free(lis_mfamg_sa *h)
 {
     int k;
@@ -35,6 +36,7 @@ static void lis_mfamg_sa_free(lis_mfamg_sa *h)
         lis_sa_bsr_free(&l->T);lis_sa_free(l->dinv);lis_sa_free(l->b);lis_sa_free(l->x);
         lis_sa_free(l->r);lis_sa_free(l->z);
         lis_sa_free(l->ap_ptr);lis_sa_free(l->ap_idx);lis_sa_free(l->dead);
+        lis_sa_zone_free(l->zone);
     }
     lis_sa_free(h->inv);lis_sa_free(h->pos);
     lis_free(h);
@@ -421,6 +423,220 @@ static int lis_sa_diagonal(lis_sa_level *l)
     }
     return !bad;
 }
+/* Contact zone. A penalty spring adds a stiff block of low rank to two nodes.
+ * Pointwise smoothers then need many steps for the motion that leaves the
+ * springs unstrained, so the nodes joined by them are smoothed together, with
+ * an exact solve on their submatrix. Couplings within a material stay below
+ * the stiffness of their nodes unless the elements are very thin; the
+ * threshold rises until at most a quarter of the nodes is in the zone. */
+#define LIS_SA_STIFF 1.     /* coupling over the softest stiffness of its nodes */
+static void lis_sa_zone_free(lis_sa_zone *z)
+{
+    if(!z) return;
+    lis_sa_free(z->node);lis_sa_free(z->at);lis_sa_free(z->ptr);lis_sa_free(z->idx);
+    lis_sa_free(z->val);lis_sa_free(z->dinv);lis_sa_free(z->w);lis_free(z);
+}
+
+/* Minimum degree elimination of the zone graph. The neighbours left at the
+ * elimination of a node are its column of L. 0: no memory or too much fill. */
+static int lis_sa_zone_order(const lis_sa_bsr *A,lis_sa_zone *z,const int *list,long long limit)
+{
+    int n=z->n,i,j,k,v,low=0,count=0,ok=0,*work=NULL,*head=NULL,*next=NULL,*prev=NULL,*rank=NULL;
+    int *len=NULL,*mark=NULL,**adj=NULL,*size=NULL;
+    long long fill=0;
+    adj=lis_sa_malloc((size_t)n*sizeof(*adj));
+    if(!adj) return 0;
+    for(i=0;i<n;++i) adj[i]=NULL;
+    work=lis_sa_malloc((size_t)n*7*sizeof(int));
+    if(!work) goto done;
+    head=work;next=head+n;prev=next+n;rank=prev+n;len=rank+n;mark=len+n;size=mark+n;
+    for(i=0;i<n;++i) { head[i]=-1;rank[i]=-1;mark[i]=-1; }
+#define UNLINK(v) do { if(prev[v]>=0) next[prev[v]]=next[v];else head[len[v]]=next[v]; \
+    if(next[v]>=0) prev[next[v]]=prev[v]; } while(0)
+#define LINK(v) do { prev[v]=-1;next[v]=head[len[v]];if(next[v]>=0) prev[next[v]]=v;head[len[v]]=v; } while(0)
+    for(i=0;i<n;++i) {
+        int row=list[i];
+        size[i]=A->ptr[row+1]-A->ptr[row];len[i]=0;
+        adj[i]=lis_sa_malloc((size_t)size[i]*sizeof(int));
+        if(!adj[i]) goto done;
+        for(k=A->ptr[row];k<A->ptr[row+1];++k) {
+            j=z->at[A->idx[k]];
+            if(j>=0 && j!=i) adj[i][len[i]++]=j;
+        }
+        LINK(i);
+    }
+    while(count<n) {
+        int *c;
+        while(low<n && head[low]<0) ++low;
+        v=head[low];c=adj[v];UNLINK(v);
+        rank[v]=count;z->node[count++]=v;fill+=len[v];
+        if(fill>limit) goto done;
+        for(i=0;i<len[v];++i) {     /* the neighbours become a clique */
+            int u=c[i],m=0;
+            UNLINK(u);
+            for(j=0;j<len[u];++j) if(adj[u][j]!=v) { adj[u][m]=adj[u][j];mark[adj[u][m++]]=u; }
+            mark[u]=u;
+            if(m+len[v]>size[u]) {
+                int *t=lis_sa_malloc((size_t)(m+len[v])*2*sizeof(int));
+                if(!t) goto done;
+                memcpy(t,adj[u],(size_t)m*sizeof(int));lis_sa_free(adj[u]);
+                adj[u]=t;size[u]=2*(m+len[v]);
+            }
+            for(j=0;j<len[v];++j) if(mark[c[j]]!=u) { mark[c[j]]=u;adj[u][m++]=c[j]; }
+            len[u]=m;
+            LINK(u);
+            if(m<low) low=m;
+        }
+        for(i=0;i<len[v];++i) mark[c[i]]=-1;
+    }
+#undef LINK
+#undef UNLINK
+    if(!(z->idx=lis_sa_malloc((size_t)fill*sizeof(int)))) goto done;
+    z->ptr[0]=0;
+    for(i=0;i<n;++i) {
+        v=z->node[i];
+        for(j=0;j<len[v];++j) z->idx[z->ptr[i]+j]=rank[adj[v][j]];
+        z->ptr[i+1]=z->ptr[i]+len[v];
+        qsort(z->idx+z->ptr[i],(size_t)len[v],sizeof(int),lis_sa_int_compare);
+    }
+    for(i=0;i<n;++i) z->node[i]=list[z->node[i]];
+    for(i=0;i<n;++i) z->at[z->node[i]]=i;
+    ok=1;
+done:
+    for(i=0;i<n;++i) lis_sa_free(adj[i]);
+    lis_sa_free(adj);lis_sa_free(work);
+    return ok;
+}
+
+static int lis_sa_zone_factor(const lis_sa_bsr *A,lis_sa_zone *z)
+{
+    int n=z->n,bs=z->bs,s2=bs*bs,i,j,k,p,q,e,ok=0;
+    int *seen=lis_sa_malloc((size_t)n*sizeof(int));
+    double *d=z->dinv,t[256],*u=NULL;
+    if(!seen) return 0;
+    for(i=0,j=1;i<n;++i) if(z->ptr[i+1]-z->ptr[i]>j) j=z->ptr[i+1]-z->ptr[i];
+    if(!(u=lis_sa_malloc((size_t)j*s2*sizeof(double)))) goto done;
+    memset(z->val,0,(size_t)z->ptr[n]*s2*sizeof(double));
+    for(k=0;k<n;++k) {              /* column k of the submatrix */
+        int row=z->node[k];
+        for(j=z->ptr[k];j<z->ptr[k+1];++j) seen[z->idx[j]]=j;
+        for(e=A->ptr[row];e<A->ptr[row+1];++e) {
+            const double *v=A->val+(size_t)e*s2;
+            i=z->at[A->idx[e]];
+            if(i==k) memcpy(d+(size_t)k*s2,v,(size_t)s2*sizeof(double));
+            else if(i>k) {
+                double *w=z->val+(size_t)seen[i]*s2;
+                for(p=0;p<bs;++p) for(q=0;q<bs;++q) w[p*bs+q]=v[q*bs+p];
+            }
+        }
+    }
+    for(k=0;k<n;++k) {
+        memcpy(t,d+(size_t)k*s2,(size_t)s2*sizeof(double));
+        if(!lis_sa_invert(t,d+(size_t)k*s2,bs)) goto done;
+        for(p=0;p<bs;++p) if(!(d[(size_t)k*s2+p*bs+p]>0)) goto done;
+        for(i=z->ptr[k];i<z->ptr[k+1];++i) {    /* L = B dinv, u = B */
+            double *w=z->val+(size_t)i*s2,*b=u+(size_t)(i-z->ptr[k])*s2;
+            memcpy(b,w,(size_t)s2*sizeof(double));
+            for(p=0;p<bs;++p) for(q=0;q<bs;++q) {
+                double s=0;
+                for(e=0;e<bs;++e) s+=b[p*bs+e]*d[(size_t)k*s2+e*bs+q];
+                w[p*bs+q]=s;
+            }
+        }
+        for(j=z->ptr[k];j<z->ptr[k+1];++j) {    /* column c -= L(.,k) B(c,k)^T */
+            int c=z->idx[j];
+            const double *b=u+(size_t)(j-z->ptr[k])*s2;
+            for(i=z->ptr[c];i<z->ptr[c+1];++i) seen[z->idx[i]]=i;
+            for(i=j;i<z->ptr[k+1];++i) {
+                const double *a=z->val+(size_t)i*s2;
+                double *w=i==j?d+(size_t)c*s2:z->val+(size_t)seen[z->idx[i]]*s2;
+                for(p=0;p<bs;++p) for(q=0;q<bs;++q) {
+                    double s=0;
+                    for(e=0;e<bs;++e) s+=a[p*bs+e]*b[q*bs+e];
+                    w[p*bs+q]-=s;
+                }
+            }
+        }
+    }
+    ok=1;
+done:
+    lis_sa_free(seen);lis_sa_free(u);
+    return ok;
+}
+
+/* w = inverse of the submatrix times r */
+static void lis_sa_zone_solve(const lis_sa_zone *z,const double *r)
+{
+    int n=z->n,bs=z->bs,s2=bs*bs,i,j,p,q;
+    double *w=z->w,t[16];
+    for(i=0;i<n;++i) memcpy(w+(size_t)i*bs,r+(size_t)z->node[i]*bs,(size_t)bs*sizeof(double));
+    for(i=0;i<n;++i) for(j=z->ptr[i];j<z->ptr[i+1];++j) {
+        const double *v=z->val+(size_t)j*s2,*a=w+(size_t)i*bs;
+        double *b=w+(size_t)z->idx[j]*bs;
+        for(p=0;p<bs;++p) for(q=0;q<bs;++q) b[p]-=v[p*bs+q]*a[q];
+    }
+    for(i=n-1;i>=0;--i) {
+        double *a=w+(size_t)i*bs;
+        for(p=0;p<bs;++p) { t[p]=0;for(q=0;q<bs;++q) t[p]+=z->dinv[(size_t)i*s2+p*bs+q]*a[q]; }
+        for(j=z->ptr[i];j<z->ptr[i+1];++j) {
+            const double *v=z->val+(size_t)j*s2,*b=w+(size_t)z->idx[j]*bs;
+            for(p=0;p<bs;++p) for(q=0;q<bs;++q) t[q]-=v[p*bs+q]*b[p];
+        }
+        memcpy(a,t,(size_t)bs*sizeof(double));
+    }
+}
+
+/* Finds and factors the zone of l; dinv must be current. Without stiff
+ * springs, with too many of them, or without memory there is no zone and the
+ * block diagonal smooths alone. */
+static void lis_sa_zone_setup(const lis_mfamg_sa *h,lis_sa_level *l)
+{
+    const lis_sa_bsr *A=&l->A;
+    lis_sa_zone *z;
+    int n=A->nr,bs=A->br,s2=bs*bs,i,k,m=0,*list=NULL,*from=NULL,ok=0;
+    double *soft,limit;
+    lis_sa_zone_free(l->zone);l->zone=NULL;
+    if(bs==1) return;
+    soft=lis_sa_malloc((size_t)n*sizeof(double));
+    z=lis_sa_malloc(sizeof(*z));
+    if(z) { memset(z,0,sizeof(*z));z->bs=bs;z->at=lis_sa_malloc((size_t)n*sizeof(int)); }
+    if(!soft || !z || !z->at || (h->pos && !(from=lis_sa_inverse_slots(h->n,n*bs,h->pos)))) goto done;
+#ifdef _OPENMP
+#pragma omp parallel for private(k) schedule(static)
+#endif
+    for(i=0;i<n;++i) {  /* about the smallest eigenvalue of the diagonal block */
+        double s=0;
+        for(k=0;k<s2;++k) if(!from || from[i*bs+k/bs]>=0)  /* not the unit rows of empty slots */
+            s+=l->dinv[(size_t)i*s2+k]*l->dinv[(size_t)i*s2+k];
+        soft[i]=1/sqrt(s);
+    }
+    for(limit=LIS_SA_STIFF;limit<1e6;limit*=10) {
+        m=0;
+#ifdef _OPENMP
+#pragma omp parallel for private(k) schedule(static) reduction(+:m)
+#endif
+        for(i=0;i<n;++i) for(z->at[i]=-1,k=A->ptr[i];k<A->ptr[i+1];++k) if(A->idx[k]!=i) {
+            const double *v=A->val+(size_t)k*s2;
+            double s=0;
+            int e;
+            for(e=0;e<s2;++e) s+=v[e]*v[e];
+            if(s>limit*limit*soft[i]*soft[A->idx[k]]) { z->at[i]=0;++m;break; }
+        }
+        if(m<=n/4) break;
+    }
+    if(!m || m>n/4 || !(list=lis_sa_malloc((size_t)m*sizeof(int)))) goto done;
+    for(i=0,k=0;i<n;++i) if(!z->at[i]) { z->at[i]=k;list[k++]=i; }
+    z->n=m;
+    z->node=lis_sa_malloc((size_t)m*sizeof(int));z->ptr=lis_sa_malloc(((size_t)m+1)*sizeof(int));
+    if(!z->node || !z->ptr || !lis_sa_zone_order(A,z,list,A->ptr[n])) goto done;
+    z->val=lis_sa_malloc((size_t)z->ptr[m]*s2*sizeof(double));
+    z->dinv=lis_sa_malloc((size_t)m*s2*sizeof(double));z->w=lis_sa_malloc((size_t)m*bs*sizeof(double));
+    ok=z->val && z->dinv && z->w && lis_sa_zone_factor(A,z);
+done:
+    lis_sa_free(soft);lis_sa_free(list);lis_sa_free(from);
+    if(ok) l->zone=z;else lis_sa_zone_free(z);
+}
+
 /* z = dinv*r */
 static void lis_sa_scale(const lis_sa_level *l,const double *r,double *z)
 {
@@ -433,6 +649,11 @@ static void lis_sa_scale(const lis_sa_level *l,const double *r,double *z)
         double *v=z+(size_t)i*bs;
         int p,q;
         for(p=0;p<bs;++p) { double s=0;for(q=0;q<bs;++q) s+=d[p*bs+q]*u[q];v[p]=s; }
+    }
+    if(l->zone) {
+        lis_sa_zone_solve(l->zone,r);
+        for(i=0;i<l->zone->n;++i)
+            memcpy(z+(size_t)l->zone->node[i]*bs,l->zone->w+(size_t)i*bs,(size_t)bs*sizeof(double));
     }
 }
 static double lis_sa_dot(const double *a,const double *b,int n)
@@ -738,6 +959,7 @@ static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *inde
             *why="coarsening stalled";goto fail;
         }
         if(!lis_sa_diagonal(l)) { *why="singular diagonal block";goto fail; }
+        if(!k) lis_sa_zone_setup(h,l);
         l->rho=lis_sa_spectrum(l);
         if(!(l->rho>0)) { *why="matrix is not positive definite";goto fail; }
         next=lis_sa_malloc((size_t)na*m*m*sizeof(double));
@@ -783,7 +1005,9 @@ static int lis_mfamg_sa_refresh(lis_mfamg_sa *h,const int *ptr,const int *index,
         lis_sa_level *l=&h->level[k],*c=l+1;
         lis_sa_bsr AP;
         int ok=lis_sa_stranded(l,l->theta);
-        if(ok<0 || ok>l->stranded+(k?l->A.nr/20:0) || !lis_sa_diagonal(l) || !((l->rho=lis_sa_spectrum(l))>0) ||
+        if(ok<0 || ok>l->stranded+(k?l->A.nr/20:0) || !lis_sa_diagonal(l)) return 0;
+        if(!k) lis_sa_zone_setup(h,l);
+        if(!((l->rho=lis_sa_spectrum(l))>0) ||
            !lis_sa_multiply_values(&l->A,&l->T,&l->P)) return 0;
         lis_sa_smooth_prolongator(l);
         AP.nr=l->A.nr;AP.nc=l->P.nc;AP.br=l->A.br;AP.bc=l->P.bc;
@@ -805,16 +1029,18 @@ static void lis_sa_smooth(const lis_mfamg_sa *h,lis_sa_level *l,int zero)
     for(i=1;i<=h->degree;++i) {
         double c1,c2,beta;
         lis_sa_chebyshev(h->degree,i,l->rho,&c1,&c2,&beta);
+        if(l->zone) lis_sa_zone_solve(l->zone,l->r);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(n>4096)
 #endif
         for(e=0;e<l->A.nr;++e) {
             const double *d=l->dinv+(size_t)e*bs*bs,*r=l->r+(size_t)e*bs;
             double *z=l->z+(size_t)e*bs,*x=l->x+(size_t)e*bs;
+            const double *w=l->zone && l->zone->at[e]>=0?l->zone->w+(size_t)l->zone->at[e]*bs:NULL;
             int p,q;
             for(p=0;p<bs;++p) {
                 double s=0;
-                for(q=0;q<bs;++q) s+=d[p*bs+q]*r[q];
+                if(w) s=w[p];else for(q=0;q<bs;++q) s+=d[p*bs+q]*r[q];
                 z[p]=i==1?c2*s:c1*z[p]+c2*s;
                 x[p]=zero && i==1?beta*z[p]:x[p]+beta*z[p];
             }

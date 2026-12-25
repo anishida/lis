@@ -330,6 +330,85 @@ done:
     return ok;
 }
 
+/* Penalty contact without friction: every node of one layer is tied along an
+ * inclined normal to four nodes of the next. Closes, stiffens and opens within
+ * one pattern. With map, some unknowns are removed and nodes are labelled. */
+static int contact(int map)
+{
+    enum { M=12 };
+    static const double stiff[]={0,1e2,1e4,1e6,0},weight[5]={1,-.3,-.3,-.2,-.2},normal[3]={.36,.48,.8};
+    LIS_MATRIX F=grid(M,0,0),A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,z[3]={NULL};
+    LIS_SOLVER s=NULL;
+    LIS_PRECON fresh=NULL;
+    LIS_INT iter,status,*node=NULL;
+    double *base=NULL,*spring=NULL;
+    int *to=malloc(F->n*sizeof(int)),i,j,p,q,c,d,step,n=0,ok=0;
+    CHECK(to && (node=malloc(F->n*sizeof(*node))));
+    for(i=0;i<F->n;++i) if(map && i/3%7==0 && i%3==1) to[i]=-1;else { node[n]=i/3;to[i]=n++; }
+    lis_matrix_create(LIS_COMM_WORLD,&A);lis_matrix_set_size(A,0,n);
+    /* the pattern, with values that never cancel; then the two parts */
+    for(step=0;step<3;++step) {
+        if(step) for(i=0;i<A->nnz;++i) A->value[i]=0;
+#define ADD(r,c,v) do { int r_=to[r],c_=to[c]; if(r_>=0 && c_>=0) { \
+        if(!step) lis_matrix_set_value(LIS_INS_VALUE,r_,c_,1.,A); \
+        else { for(q=A->ptr[r_];A->index[q]!=c_;++q);A->value[q]+=(v); } } } while(0)
+        if(step<2) for(i=0;i<F->n;++i) for(j=F->ptr[i];j<F->ptr[i+1];++j) ADD(i,F->index[j],F->value[j]);
+        if(step!=1) for(i=0;i<M-1;++i) for(j=0;j<M-1;++j) {
+            int e[5],l=M*M*(M/2);
+            e[0]=l+i*M+j;e[1]=l-M*M+i*M+j;e[2]=e[1]+1;e[3]=e[1]+M;e[4]=e[3]+1;
+            for(p=0;p<25;++p) for(c=0;c<3;++c) for(d=0;d<3;++d)
+                ADD(3*e[p/5]+c,3*e[p%5]+d,weight[p/5]*weight[p%5]*normal[c]*normal[d]);
+        }
+#undef ADD
+        if(!step) {
+            lis_matrix_set_type(A,LIS_MATRIX_CSR);CHECK(!lis_matrix_assemble(A));
+            CHECK((base=malloc(A->nnz*sizeof(double))) && (spring=malloc(A->nnz*sizeof(double))));
+        } else memcpy(step==1?base:spring,A->value,A->nnz*sizeof(double));
+    }
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 3 -mfamg_smoothed_aggregation 2 "
+                                 "-tol 1e-8 -maxiter 300",s));
+    for(q=0;q<3;++q) {
+        CHECK(!lis_vector_duplicate(A,&z[q]));
+        for(i=0;i<F->n;++i) if(to[i]>=0) z[q]->value[to[i]]=i%3==q;
+    }
+    CHECK(!lis_solver_set_near_nullspace(s,3,z));
+    if(map) CHECK(!lis_solver_set_mfamg_node_map(s,n,node));
+    for(i=0;i<n;++i) b->value[i]=1.+(i*7)%5;
+    for(step=0;step<5;++step) {
+        double r=0,bn=0;
+        for(i=0;i<A->nnz;++i) A->value[i]=base[i]+stiff[step]*spring[i];
+        CHECK(!lis_matrix_mark_values_changed(A));
+        lis_vector_set_all(0.,x);
+        CHECK(!lis_solve_sequence(A,b,x,s));
+        lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
+        printf("contact map=%d stiffness=%g: %d iterations\n",map,stiff[step],(int)iter);
+        CHECK(status==0 && iter<=20);
+        for(i=0;i<n;++i) {
+            double t=b->value[i];
+            for(q=A->ptr[i];q<A->ptr[i+1];++q) t-=A->value[q]*x->value[A->index[q]];
+            r=hypot(r,t);bn=hypot(bn,b->value[i]);
+        }
+        CHECK(r<=1e-6*bn);
+        CHECK(!lis_precon_create(s,&fresh));  /* refreshed or not, close to a new one */
+        CHECK(cycle_gap(s,s->sequence_precon,fresh,A)<=.5);
+        lis_precon_destroy(fresh);fresh=NULL;
+    }
+    ok=1;
+done:
+    if(fresh) lis_precon_destroy(fresh);
+    if(s) lis_solver_destroy(s);
+    for(q=0;q<3;++q) if(z[q]) lis_vector_destroy(z[q]);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    if(A) lis_matrix_destroy(A);
+    lis_matrix_destroy(F);
+    free(to);free(node);free(base);free(spring);
+    return ok;
+}
+
 /* A solve projected past the limit ends early with LIS_MAXITER; one that is
  * within it, or has the check switched off, converges as before. */
 static int slow(void)
@@ -388,6 +467,7 @@ int main(int argc,char **argv)
     ok&=refresh(4,0,3,0);   /* dependent mode */
     ok&=refresh(3,1,3,0);   /* isolated node, then another pattern */
     ok&=refresh(3,0,3,1);   /* node map with empty slots */
+    ok&=contact(0) & contact(1);
     ok&=slow();
     ok&=refusals();
     puts(ok?"PASS: smoothed-aggregation MFAMG":"FAIL: smoothed-aggregation MFAMG");
