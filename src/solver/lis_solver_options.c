@@ -173,6 +173,9 @@ lis_solver_set_option_replace(
     solver->mfamg_block_size = fresh->mfamg_block_size;
     solver->mfamg_fine_agg_factor = fresh->mfamg_fine_agg_factor;
     solver->mfamg_vcycle_smooth_steps = fresh->mfamg_vcycle_smooth_steps;
+    solver->mfamg_smoothed_aggregation = fresh->mfamg_smoothed_aggregation;
+    solver->projected_maxiter = fresh->projected_maxiter;
+    solver->mfamg_sa_refresh = fresh->mfamg_sa_refresh;
     solver->mfamg_deep_sibling_merge = fresh->mfamg_deep_sibling_merge;
     solver->mfamg_contact_aware = fresh->mfamg_contact_aware;
     solver->ilut_rcm = fresh->ilut_rcm;
@@ -182,6 +185,10 @@ lis_solver_set_option_replace(
     solver->ilut_ras_view = fresh->ilut_ras_view;
     solver->mfamg_galerkin_cache_mib = fresh->mfamg_galerkin_cache_mib;
     solver->ilut_schur = fresh->ilut_schur;
+    solver->ilutp_memory = fresh->ilutp_memory;
+    solver->krylov_lazy = fresh->krylov_lazy;
+    solver->opencl_krylov_lazy_max_bytes=fresh->opencl_krylov_lazy_max_bytes;
+    solver->opencl_krylov_lazy_cap_configured=fresh->opencl_krylov_lazy_cap_configured;
     solver->ilutp_enabled = fresh->ilutp_enabled;
     solver->ilutp_threshold = fresh->ilutp_threshold;
     solver->ilutp_full = fresh->ilutp_full;
@@ -295,6 +302,8 @@ lis_solver_set_option_replace_if_changed(
         different = LIS_TRUE;
     if(!different && solver->mfamg_vcycle_smooth_steps!=fresh->mfamg_vcycle_smooth_steps)
         different = LIS_TRUE;
+    if(!different && solver->mfamg_smoothed_aggregation!=fresh->mfamg_smoothed_aggregation)
+        different = LIS_TRUE;
     if(!different && solver->mfamg_deep_sibling_merge!=fresh->mfamg_deep_sibling_merge)
         different = LIS_TRUE;
     if(!different && solver->mfamg_galerkin_cache_mib!=fresh->mfamg_galerkin_cache_mib)
@@ -312,6 +321,13 @@ lis_solver_set_option_replace_if_changed(
                       solver->ilutp_full!=fresh->ilutp_full ||
                       solver->ilutp_full_limit!=fresh->ilutp_full_limit ||
                       solver->ilut_equil!=fresh->ilut_equil))
+        different = LIS_TRUE;
+
+    if(!different && (!lis_solver_ilutp_memory_equal(&solver->ilutp_memory,
+                                                     &fresh->ilutp_memory) ||
+                      solver->krylov_lazy!=fresh->krylov_lazy ||
+                      solver->opencl_krylov_lazy_max_bytes!=fresh->opencl_krylov_lazy_max_bytes ||
+                      solver->opencl_krylov_lazy_cap_configured!=fresh->opencl_krylov_lazy_cap_configured))
         different = LIS_TRUE;
 
     /* Include solver-specific GCRO-DR profile fields in comparisons. */

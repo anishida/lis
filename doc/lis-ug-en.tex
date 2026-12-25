@@ -44,7 +44,7 @@
 \vspace*{4cm}
 \begin{flushleft}
 {\Large Lis User Guide}\\
-Version 2.2.0
+Version 2.2.1
 \end{flushleft}
 
 \vspace*{2cm}
@@ -396,7 +396,9 @@ Installing Lis requires a C compiler. If you wish to use the Fortran interface,
 a Fortran compiler is needed, and the
 algebraic multigrid preconditioner requires a Fortran 90 compiler.
 For parallel computing environments, an OpenMP\cite{OpenMP} or 
-MPI-1\cite{MPI} library is necessary\cite{kota1,kota2}.
+MPI-1\cite{MPI} library is necessary\cite{kota1,kota2}. 
+In addition, GPU/accelerator support via OpenCL\cite{OpenCL} is
+available when built with an OpenCL library.
 Lis supports both the Harwell-Boeing\cite{duff92} and 
 Matrix Market\cite{matrixmarket} formats for importing and
 exporting user data. 
@@ -504,6 +506,7 @@ by \verb+TARGET+.
 \hline
 \verb+--enable-omp+      & Build with OpenMP library\\ \hline
 \verb+--enable-mpi+      & Build with MPI library\\ \hline
+\verb+--enable-opencl+   & Build with OpenCL library\\ \hline
 \verb+--enable-fortran+  & Enable FORTRAN 77 compatible interface\\ \hline
 \verb+--enable-f90+      & Enable Fortran 90 compatible interface\\ \hline
 \verb+--enable-saamg+    & Enable SA-AMG preconditioner\\ \hline
@@ -4650,7 +4653,12 @@ The statuses of the solvers are defined as follows:
 \item[\tt LIS\_MAXITER(4)] ~~~~~Maximum number of iterations
 \item[\tt LIS\_NOT\_IMPLEMENTED(5)] ~~~~~Not implemented
 \item[\tt LIS\_ERR\_FILE\_IO(6)] ~~~~~File I/O error
+\item[\tt LIS\_ERR\_ILUTP\_BUDGET(7)] ~~~~~Experimental ILUTP retained-slot limit exceeded
 \end{namelist}
+
+The additional status 7 is used by opt-in bounded ILUTP; it is not an allocation failure.
+Existing status values are unchanged. Applications using exhaustive status switches
+or fixed status tables must account for the additional nonzero return value.
 
 \newpage
 \subsection{Operating Vector Elements}
@@ -4942,6 +4950,236 @@ where $i=0,1,...,count-1$.
 For the multiprocessing environment, the $start+i$-th row of the global vector
 must be specified.
 
+\newpage
+\subsubsection{lis\_vector\_get\_values\_indexed}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_get_values_indexed(LIS_VECTOR v, LIS_INT count,|\\
+\verb|         LIS_INT index[], LIS_SCALAR value[])|\\
+\verb|Fortran subroutine lis_vector_get_values_indexed(LIS_VECTOR v, LIS_INTEGER count,|\\
+\verb|         LIS_INTEGER index(), LIS_SCALAR value(), LIS_INTEGER ierr)|
+\end{screen}
+{\bf Description}\\
+\indent
+Get scalar $value[i]$ of the $index[i]$-th row of vector $v$,
+where $i=0,1,...,count-1$.
+\\ \\
+\noindent
+{\bf Input}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt count] The number of values to get
+\item[\tt index] The array that stores the row numbers
+\item[\tt v] The source vector
+\end{namelist}
+{\bf Output}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt value] The array to store the scalar values
+\item[\tt ierr] The return code
+\end{namelist}
+{\bf Note}\\
+\indent
+For the multiprocessing environment, the row numbers of the global vector must be specified,
+and the rows must be owned by the calling process. If an error occurs, $value$ is not modified.
+
+\newpage
+\subsubsection{lis\_vector\_get\_values\_strided}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_get_values_strided(LIS_VECTOR v, LIS_INT start,|\\
+\verb|         LIS_INT stride, LIS_INT count, LIS_SCALAR value[],|\\
+\verb|         LIS_INT value_start, LIS_INT value_stride)|\\
+\verb|Fortran subroutine lis_vector_get_values_strided(LIS_VECTOR v, LIS_INTEGER start,|\\
+\verb|         LIS_INTEGER stride, LIS_INTEGER count, LIS_SCALAR value(),|\\
+\verb|         LIS_INTEGER value_start, LIS_INTEGER value_stride, LIS_INTEGER ierr)|
+\end{screen}
+{\bf Description}\\
+\indent
+Get scalar $value[value\_start+i*value\_stride]$ of the
+$start+i*stride$-th row of vector $v$, where $i=0,1,...,count-1$.
+\\ \\
+\noindent
+{\bf Input}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt start] The first row to get
+\item[\tt stride] The distance between two rows
+\item[\tt count] The number of values to get
+\item[\tt value\_start] The first location in $value$
+\item[\tt value\_stride] The distance between two locations in $value$
+\item[\tt v] The source vector
+\end{namelist}
+{\bf Output}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt value] The array to store the scalar values
+\item[\tt ierr] The return code
+\end{namelist}
+{\bf Note}\\
+\indent
+For the multiprocessing environment, $start$ must be specified as the row number of the global vector,
+and the rows must be owned by the calling process. The origin of $value\_start$ is the same as that
+of $start$: 0 for C and 1 for Fortran by default. If an error occurs, $value$ is not modified.
+
+\newpage
+\subsubsection{lis\_vector\_set\_values\_strided}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_set_values_strided(LIS_INT flag, LIS_INT start,|\\
+\verb|         LIS_INT stride, LIS_INT count, LIS_SCALAR value[], LIS_VECTOR v,|\\
+\verb|         LIS_SCALAR scale, LIS_INT value_start, LIS_INT value_stride)|\\
+\verb|Fortran subroutine lis_vector_set_values_strided(LIS_INTEGER flag,|\\
+\verb|         LIS_INTEGER start, LIS_INTEGER stride, LIS_INTEGER count,|\\
+\verb|         LIS_SCALAR value(), LIS_VECTOR v, LIS_SCALAR scale,|\\
+\verb|         LIS_INTEGER value_start, LIS_INTEGER value_stride, LIS_INTEGER ierr)|
+\end{screen}
+{\bf Description}\\
+\indent
+Insert or add $scale*value[value\_start+i*value\_stride]$ to the
+$start+i*stride$-th row of vector $v$, where $i=0,1,...,count-1$.
+\\ \\
+\noindent
+{\bf Input}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt flag] \begin{description}
+\item[\tt LIS\_INS\_VALUE]: insert
+\item[\tt LIS\_ADD\_VALUE]: add
+\end{description}
+\item[\tt start] The first row to set
+\item[\tt stride] The distance between two rows
+\item[\tt count] The number of rows to set
+\item[\tt value] The array that stores the scalar values
+\item[\tt scale] The factor to multiply the values by
+\item[\tt value\_start] The first location in $value$
+\item[\tt value\_stride] The distance between two locations in $value$
+\item[\tt v] The target vector
+\end{namelist}
+{\bf Output}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt v] The vector with the scalar values inserted or added
+\item[\tt ierr] The return code
+\end{namelist}
+{\bf Note}\\
+\indent
+For the multiprocessing environment, the row numbers of the global vector must be specified,
+and the rows must be owned by the calling process. The origin of $value\_start$ is the same as
+that of $start$: 0 for C and 1 for Fortran by default. If an error occurs, the values of $v$
+are not modified.
+
+\newpage
+\subsubsection{lis\_vector\_set\_values\_indexed}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_set_values_indexed(LIS_INT flag, LIS_INT count,|\\
+\verb|         LIS_INT index[], LIS_SCALAR value[], LIS_VECTOR v, LIS_SCALAR scale)|\\
+\verb|Fortran subroutine lis_vector_set_values_indexed(LIS_INTEGER flag,|\\
+\verb|         LIS_INTEGER count, LIS_INTEGER index(), LIS_SCALAR value(),|\\
+\verb|         LIS_VECTOR v, LIS_SCALAR scale, LIS_INTEGER ierr)|
+\end{screen}
+{\bf Description}\\
+\indent
+Insert or add $scale*value[i]$ to the $index[i]$-th row of vector $v$,
+where $i=0,1,...,count-1$.
+\\ \\
+\noindent
+{\bf Input}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt flag] \begin{description}
+\item[\tt LIS\_INS\_VALUE]: insert
+\item[\tt LIS\_ADD\_VALUE]: add
+\end{description}
+\item[\tt count] The number of rows to set
+\item[\tt index] The array that stores the row numbers
+\item[\tt value] The array that stores the scalar values
+\item[\tt scale] The factor to multiply the values by
+\item[\tt v] The target vector
+\end{namelist}
+{\bf Output}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt v] The vector with the scalar values inserted or added
+\item[\tt ierr] The return code
+\end{namelist}
+{\bf Note}\\
+\indent
+For the multiprocessing environment, the row numbers of the global vector must be specified,
+and the rows must be owned by the calling process. If an error occurs, the values of $v$
+are not modified.
+
+\newpage
+\subsubsection{lis\_vector\_set\_value\_strided}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_set_value_strided(LIS_INT flag, LIS_INT start,|\\
+\verb|         LIS_INT stride, LIS_INT count, LIS_SCALAR alpha, LIS_VECTOR v)|\\
+\verb|Fortran subroutine lis_vector_set_value_strided(LIS_INTEGER flag,|\\
+\verb|         LIS_INTEGER start, LIS_INTEGER stride, LIS_INTEGER count,|\\
+\verb|         LIS_SCALAR alpha, LIS_VECTOR v, LIS_INTEGER ierr)|
+\end{screen}
+{\bf Description}\\
+\indent
+Insert or add scalar $alpha$ to the $start+i*stride$-th row of vector $v$,
+where $i=0,1,...,count-1$.
+\\ \\
+\noindent
+{\bf Input}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt flag] \begin{description}
+\item[\tt LIS\_INS\_VALUE]: insert
+\item[\tt LIS\_ADD\_VALUE]: add
+\end{description}
+\item[\tt start] The first row to set
+\item[\tt stride] The distance between two rows
+\item[\tt count] The number of rows to set
+\item[\tt alpha] The scalar value
+\item[\tt v] The target vector
+\end{namelist}
+{\bf Output}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt v] The vector with the scalar value inserted or added
+\item[\tt ierr] The return code
+\end{namelist}
+{\bf Note}\\
+\indent
+For the multiprocessing environment, the row numbers of the global vector must be specified,
+and the rows must be owned by the calling process. If an error occurs, the values of $v$
+are not modified.
+
+\newpage
+\subsubsection{lis\_vector\_set\_values\_from\_vector}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_set_values_from_vector(LIS_INT flag, LIS_INT start,|\\
+\verb|         LIS_INT stride, LIS_INT count, LIS_VECTOR src, LIS_VECTOR v,|\\
+\verb|         LIS_SCALAR scale, LIS_INT src_start, LIS_INT src_stride)|\\
+\verb|Fortran subroutine lis_vector_set_values_from_vector(LIS_INTEGER flag,|\\
+\verb|         LIS_INTEGER start, LIS_INTEGER stride, LIS_INTEGER count,|\\
+\verb|         LIS_VECTOR src, LIS_VECTOR v, LIS_SCALAR scale,|\\
+\verb|         LIS_INTEGER src_start, LIS_INTEGER src_stride, LIS_INTEGER ierr)|
+\end{screen}
+{\bf Description}\\
+\indent
+Insert or add $scale$ times the $src\_start+i*src\_stride$-th row of vector $src$
+to the $start+i*stride$-th row of vector $v$, where $i=0,1,...,count-1$.
+\\ \\
+\noindent
+{\bf Input}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt flag] \begin{description}
+\item[\tt LIS\_INS\_VALUE]: insert
+\item[\tt LIS\_ADD\_VALUE]: add
+\end{description}
+\item[\tt start] The first row to set
+\item[\tt stride] The distance between two rows
+\item[\tt count] The number of rows to set
+\item[\tt src] The source vector
+\item[\tt scale] The factor to multiply the values by
+\item[\tt src\_start] The first row of $src$
+\item[\tt src\_stride] The distance between two rows of $src$
+\item[\tt v] The target vector
+\end{namelist}
+{\bf Output}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt v] The vector with the scalar values inserted or added
+\item[\tt ierr] The return code
+\end{namelist}
+{\bf Note}\\
+\indent
+For the multiprocessing environment, the row numbers of the global vector must be specified,
+and the rows must be owned by the calling process. If $src$ and $v$ are the same vector,
+the two sets of rows must not overlap. If an error occurs, the values of $v$ are not modified.
+
+\newpage
 \subsubsection{lis\_vector\_scatter}
 \begin{screen}
 \verb|C       LIS_INT lis_vector_scatter(LIS_SCALAR value[], LIS_VECTOR v)|\\
@@ -6067,8 +6305,8 @@ Calculate the non-Hermitian inner product $x^{T}y$.
 \newpage
 \subsubsection{lis\_vector\_nrm1}
 \begin{screen}
-\verb|C       LIS_INT lis_vector_nrm1(LIS_VECTOR x, LIS_SCALAR *value)|\\
-\verb|Fortran subroutine lis_vector_nrm1(LIS_VECTOR x, LIS_SCALAR value, LIS_INTEGER ierr)|
+\verb|C       LIS_INT lis_vector_nrm1(LIS_VECTOR x, LIS_REAL *value)|\\
+\verb|Fortran subroutine lis_vector_nrm1(LIS_VECTOR x, LIS_REAL value, LIS_INTEGER ierr)|
 \end{screen}
 {\bf Description}\\
 \indent
@@ -6108,8 +6346,8 @@ Calculate the 2-norm of vector $x$.
 \newpage
 \subsubsection{lis\_vector\_nrmi}
 \begin{screen}
-\verb|C       LIS_INT lis_vector_nrmi(LIS_VECTOR x, LIS_SCALAR *value)|\\
-\verb|Fortran subroutine lis_vector_nrmi(LIS_VECTOR x, LIS_SCALAR value, LIS_INTEGER ierr)|
+\verb|C       LIS_INT lis_vector_nrmi(LIS_VECTOR x, LIS_REAL *value)|\\
+\verb|Fortran subroutine lis_vector_nrmi(LIS_VECTOR x, LIS_REAL value, LIS_INTEGER ierr)|
 \end{screen}
 {\bf Description}\\
 \indent
@@ -9324,6 +9562,10 @@ R. D. Falgout, J. E. Jones, and U. M. Yang.
 B. Chapman, G. Jost, and R. van der Pas.
 \newblock Using OpenMP: Portable Shared Memory Parallel Programming.
 \newblock MIT Press, 2007.
+
+\bibitem{OpenCL}
+\newblock Khronos Group.   
+\newblock Khronos OpenCL Registry.
 
 \bibitem{HPCG}
 J. Dongarra and M. Heroux.

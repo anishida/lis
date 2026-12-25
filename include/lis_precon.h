@@ -144,8 +144,12 @@ extern void lis_precon_operator_row_source_destroy(
 	/* Internal: caller owns cleanup on partial refresh failure.
 	 * Decision codes are defined in lis_matrix_materialize.h. */
 	extern LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,LIS_MATRIX old,LIS_INT *decision);
+	extern LIS_INT lis_precon_mfamg_sa_refreshes(LIS_PRECON precon); /* internal diagnostic */
 	extern LIS_INT lis_precon_destroy_mfamg(LIS_PRECON precon);
 	extern LIS_INT lis_psolve_mfamg(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x);
+	/* Internal regression diagnostic; not part of the installed public API. */
+	extern LIS_INT lis_mfamg_terminal_spai_info_for_test(LIS_PRECON precon,
+		int *active, unsigned long *attempts, unsigned long *accepted);
 	extern LIS_INT lis_precon_create_none(LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_INT lis_psolve_none(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x);
 	extern LIS_INT lis_psolveh_none(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x);
@@ -176,6 +180,7 @@ extern void lis_precon_operator_row_source_destroy(
 	extern LIS_INT lis_psolve_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern LIS_INT lis_psolveh_iluk_bsr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
+	extern LIS_INT lis_psolveh_iluk_vbr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 
 /*******************/
 /* SSOR            */
@@ -238,6 +243,19 @@ extern void lis_precon_operator_row_source_destroy(
 /* ILUT            */
 /*******************/
 
+    /* Private bounded-profile capability and failure arbitration.
+     * The capability uses the LINKED library's build configuration and
+     * is callable before any LIS_INT/LIS_SCALAR-dependent entry point. */
+    extern int lis_ilutp_bounded_profile_supported_internal(void);
+    extern int lis_ilutp_bounded_preferred_error_internal(int prior,int rc);
+    /* Private native ordering adapter for in-tree real FEA examples.
+     * Caller supplies assembled sorted local CSR, validated permutation
+     * and inverse, weights, and an empty destination CSR of the same size.
+     * Not part of the stable public API. */
+    extern LIS_INT lis_ilut_order_select_internal(LIS_MATRIX A, LIS_INT *perm, uint64_t limit);
+    extern LIS_INT lis_ilut_permute_internal(LIS_MATRIX A, LIS_MATRIX P,
+        const LIS_INT *perm, const LIS_INT *inv, const LIS_SCALAR *weights,
+        const LIS_SCALAR *colweights);
 	extern LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_INT lis_precon_ilut_factor_stats(LIS_PRECON precon, LIS_INT *nnz_l,
 		LIS_INT *nnz_u, LIS_REAL *min_pivot, LIS_REAL *max_pivot);

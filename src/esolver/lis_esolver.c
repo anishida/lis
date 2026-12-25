@@ -1800,6 +1800,14 @@ LIS_INT lis_gesolve(
                 return LIS_ERR_ILL_ARG;
         }
 
+        if(lis_omp_block_size>0)
+        {
+                LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+                    "-omp_block_size: eigensolvers are not qualified");
+                esolver->retcode=LIS_ERR_NOT_IMPLEMENTED;
+                return LIS_ERR_NOT_IMPLEMENTED;
+        }
+
         lis_callback_scope_begin(&callback_scope);
         original_ss = esolver->options[LIS_EOPTIONS_SUBSPACE];
         result = LIS_SUCCESS;

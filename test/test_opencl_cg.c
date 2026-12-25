@@ -8,6 +8,7 @@
 #include "lis_config.h"
 #endif
 #include "lis.h"
+#include "lis_solver_options.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -630,9 +631,93 @@ done:
     return rc;
 }
 
+/* Smoothed-aggregation MFAMG inside CG and FGMRES on a 48x48 Laplacian. */
+static int smoothed_mfamg_case(int strict,int flexible)
+{
+    enum { M=48, N=M*M };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,one=NULL;
+    LIS_SOLVER solver=NULL;
+    double rn=0,bn=0;
+    int i,j,rc=1;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    unsigned long before=lis_opencl_certified_count();
+#else
+    (void)strict;
+#endif
+    if(lis_solver_create(&solver) ||
+       lis_solver_set_option(flexible?"-i fgmres -p mfamg -mfamg_smoothed_aggregation 2 -tol 1e-10 -maxiter 60":
+                                      "-i cg -p mfamg -mfamg_smoothed_aggregation 2 -tol 1e-10 -maxiter 60",solver) ||
+       lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;++i) {
+        int at[4]={i>=M?i-M:-1,i%M?i-1:-1,i%M<M-1?i+1:-1,i<N-M?i+M:-1};
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A)) goto done;
+        for(j=0;j<4;++j) if(at[j]>=0 && lis_matrix_set_value(LIS_INS_VALUE,i,at[j],-1.0,A)) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&one) ||
+       lis_vector_set_all(1.0,one) || lis_vector_set_all(0.0,x) ||
+       lis_solver_set_amg_coarse_basis(solver,1,&one)) goto done;
+    for(i=0;i<N;++i) if(lis_vector_set_value(LIS_INS_VALUE,i,1.0+i%7,b)) goto done;
+    if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS || solver->iter>25) goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    if(strict && lis_opencl_certified_count()-before!=1ul) goto done;
+#endif
+    for(i=0;i<N;++i) {
+        double t=b->value[i];
+        for(j=A->ptr[i];j<A->ptr[i+1];++j) t-=A->value[j]*x->value[A->index[j]];
+        rn=hypot(rn,t);bn=hypot(bn,b->value[i]);
+    }
+    if(!(rn<=1e-9*bn)) goto done;
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(one) lis_vector_destroy(one);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    fprintf(rc?stderr:stdout,"%s: %s smoothed-aggregation MFAMG\n",rc?"FAIL":"PASS",flexible?"FGMRES":"CG");
+    return rc;
+}
+
+/* A hopeless CG ends with LIS_MAXITER wherever it runs, and is not repeated
+ * on the CPU. */
+static int slow_cg_case(void)
+{
+    enum { M=64, N=M*M };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_INT status=-1;
+    int i,j,rc=1;
+    if(lis_solver_create(&solver) ||
+       lis_solver_set_option("-i cg -p jacobi -tol 1e-10 -maxiter 1000 -projected_maxiter 50",solver) ||
+       lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;++i) {
+        int at[4]={i>=M?i-M:-1,i%M?i-1:-1,i%M<M-1?i+1:-1,i<N-M?i+M:-1};
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A)) goto done;
+        for(j=0;j<4;++j) if(at[j]>=0 && lis_matrix_set_value(LIS_INS_VALUE,i,at[j],-1.0,A)) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_vector_set_all(0.0,x)) goto done;
+    for(i=0;i<N;++i) if(lis_vector_set_value(LIS_INS_VALUE,i,1.0+i%7,b)) goto done;
+    if(lis_solve(A,b,x,solver) || lis_solver_get_status(solver,&status) ||
+       status!=LIS_MAXITER || solver->iter<20 || solver->iter>60) goto done;
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    fprintf(rc?stderr:stdout,"%s: CG given up as too slow\n",rc?"FAIL":"PASS");
+    return rc;
+}
+
 /* Qualified scalar/block MFAMG V-cycles with a physical recycle basis.
- * Explicit constant AMG basis is not a nullspace constraint. */
-static int recycle_mfamg_sequence(int strict,int flexible,int block)
+ * Explicit constant AMG basis is not a nullspace constraint.  With near set
+ * the same vector arrives as a near-nullspace, which MFAMG consumes itself
+ * and which leaves the CPU only with LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1. */
+static int recycle_mfamg_sequence(int strict,int flexible,int block,int near)
 {
     enum { N=96 };
     LIS_MATRIX A=NULL;
@@ -651,8 +736,8 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
     snprintf(options,sizeof(options),"-i %s -p mfamg -restart 8 %s "
         "-maxiter 150 -maxiter_noimp 0 -tol 1e-12 -scale none -print none "
         "-mfamg_block_size %d -mfamg_vcycle_smooth_steps 2",
-        flexible?"fgcrodr":"gcrodr",
-        flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",block);
+        flexible==3?"cg":flexible==2?"fgmres":flexible?"fgcrodr":"gcrodr",
+        flexible>=2?"":flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",block);
     if(lis_solver_create(&solver) || lis_solver_set_option(options,solver) ||
        lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
     for(i=0;i<N;++i) {
@@ -663,7 +748,8 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
        lis_vector_duplicate(A,&basis) || lis_vector_set_all(1.0,basis) ||
-       lis_solver_set_amg_coarse_basis(solver,1,&basis)) goto done;
+       (near?lis_solver_set_near_nullspace(solver,1,&basis):
+             lis_solver_set_amg_coarse_basis(solver,1,&basis))) goto done;
     for(step=0;step<2;++step) {
         if(step) {
             for(i=0;i<N;++i) for(j=A->ptr[i];j<A->ptr[i+1];++j)
@@ -693,6 +779,7 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
             rn=hypot(rn,b->value[i]-ax);bn=hypot(bn,b->value[i]);
         }
         if(!isfinite(rn) || !(bn>0) || rn/bn>1e-10) goto done;
+        if(flexible>=2)continue; /* Ordinary FGMRES and CG have no recycle invariants. */
         if(flexible) {
             if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
                lis_fgcrodr_get_policy_stats(solver,&cross,NULL,NULL,NULL) ||
@@ -718,8 +805,9 @@ done:
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);
     if(A) lis_matrix_destroy(A);
-    fprintf(rc?stderr:stdout,"%s: %s recycle MFAMG block=%d\n",rc?"FAIL":"PASS",
-        flexible?"FGCRO-DR":"GCRO-DR",block);
+    fprintf(rc?stderr:stdout,"%s: %s MFAMG block=%d%s\n",rc?"FAIL":"PASS",
+        flexible==3?"ordinary CG":flexible==2?"ordinary FGMRES":flexible?"FGCRO-DR recycle":"GCRO-DR recycle",block,
+        near?" near-nullspace":"");
     return rc;
 }
 
@@ -868,11 +956,82 @@ done:
 }
 #endif
 
+/* Exercise the public profile with and without a resident runtime. Two
+ * live solvers use opposite policies in the same process, then a cap
+ * rejects after allocating V[0] and Z[0]. */
+static int unified_lazy_case(int strict)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SOLVER sol[2]={NULL,NULL};
+    LIS_INT i,changed=0;
+    int method=-1,policy=-1,rc=1,status;
+    char opts[256];
+    const char *names[]={"gmres","fgmres"};
+    const char *caps[]={"0","0","128","0"};
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,8))goto done;
+    for(i=0;i<8;i++)if(lis_matrix_set_value(LIS_INS_VALUE,i,i,2.0,A))goto done;
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
+       lis_solver_create(&sol[0]) || lis_solver_create(&sol[1]))goto done;
+    for(i=0;i<8;i++)if(lis_vector_set_value(LIS_INS_VALUE,i,2.0*(i+1),b))goto done;
+    for(method=0;method<2;method++)for(policy=0;policy<4;policy++) {
+        LIS_SOLVER s=sol[policy==1];
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        unsigned long before=lis_opencl_certified_count();
+#endif
+        snprintf(opts,sizeof(opts),"-i %s -p none -scale none -print %s "
+            "-restart 8 -maxiter 40 -maxiter_noimp 0 -tol 1e-12 -initx_zeros false "
+            "-krylov_lazy %d -opencl_krylov_lazy_max_bytes %s",
+            names[method],policy==3?"none":"all",policy!=1,caps[policy]);
+        if(lis_solver_set_option_replace(opts,s) ||
+           lis_solver_set_option_replace_if_changed(opts,s,&changed) || changed ||
+           lis_vector_set_all(0.25,x))goto done;
+        status=lis_solve(A,b,x,s);
+#ifndef LIS_TEST_RESIDENT_AVAILABLE
+        if(policy==2) {
+            if(status!=LIS_ERR_NOT_IMPLEMENTED)goto done;
+            continue;
+        }
+#endif
+        if(status || s->retcode || !isfinite(s->resid) || s->resid>1e-12 ||
+           s->iter!=1)goto done;
+        for(i=0;i<8;i++)if(fabs(x->value[i]-(double)(i+1))>1e-10)goto done;
+        if(policy!=3 && (!s->rhistory || !isfinite(s->rhistory[s->iter]) ||
+           fabs(s->rhistory[s->iter]-s->resid)>1e-12))goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        if(strict && lis_opencl_certified_count()-before!=(policy==2?0ul:1ul))goto done;
+#else
+        (void)strict;
+#endif
+    }
+    if(lis_solver_set_option("-opencl_krylov_lazy_max_bytes 18446744073709551615",sol[0]) ||
+       sol[0]->opencl_krylov_lazy_max_bytes!=UINT64_MAX ||
+       lis_solver_set_option_replace("-opencl_krylov_lazy_max_bytes 18446744073709551616",sol[0])!=LIS_ERR_ILL_ARG ||
+       sol[0]->opencl_krylov_lazy_max_bytes!=UINT64_MAX ||
+       lis_solver_set_option_replace("-i cg -p none -scale none -krylov_lazy 1 -opencl_krylov_lazy_max_bytes 128",sol[0]) ||
+       lis_solve(A,b,x,sol[0])!=LIS_ERR_NOT_IMPLEMENTED ||
+       lis_solver_set_option_replace("-i gmres -p none -scale none -krylov_lazy 0 -opencl_krylov_lazy_max_bytes 128",sol[0]) ||
+       lis_solve(A,b,x,sol[0])!=LIS_ERR_NOT_IMPLEMENTED ||
+       lis_solver_set_option_replace("-i gmres",sol[0]) ||
+       sol[0]->opencl_krylov_lazy_cap_configured || sol[0]->opencl_krylov_lazy_max_bytes ||
+       sol[0]->krylov_lazy!=-1)goto done;
+    puts("PASS: unified Krylov lazy solver policy, byte cap and fallback");
+    rc=0;
+done:
+    for(i=0;i<2;i++)if(sol[i])lis_solver_destroy(sol[i]);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    if(rc)fprintf(stderr,"FAIL: unified lazy policy (method=%d policy=%d)\n",method,policy);
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0,factors=0,cache=0,amg=0,precision=0,ras_view=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0,factors=0,cache=0,amg=0,precision=0,ras_view=0,lazy_basis=0,unified_lazy=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--sell-tune-layout-cache") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed") || !strcmp(argv[1],"--ras-view"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--sell-tune-layout-cache") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") || !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed") || !strcmp(argv[1],"--ras-view") || !strcmp(argv[1],"--lazy-basis") || !strcmp(argv[1],"--unified-lazy"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
         else if(!strcmp(argv[1],"--sell-cache")) sell_cache=1;
@@ -889,6 +1048,8 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[1],"--recycle-fp32")) precision=1;
         else if(!strcmp(argv[1],"--recycle-mixed")) precision=2;
         else if(!strcmp(argv[1],"--ras-view")) ras_view=1;
+        else if(!strcmp(argv[1],"--lazy-basis")) lazy_basis=1;
+        else if(!strcmp(argv[1],"--unified-lazy")) unified_lazy=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -911,6 +1072,33 @@ int main(int argc,char **argv)
         lis_finalize();return 1;
     }
 #endif
+    if(unified_lazy) {rc=unified_lazy_case(strict);lis_finalize();return rc;}
+    if(lazy_basis) {
+        /* Direct GMRES/FGMRES with none, Jacobi, ILU and ILUT.
+         * Strict mode requires device certification; non-strict mode
+         * requires NO device certification (CPU fallback). */
+        for(method=2;method<=3;++method)for(pc=0;pc<4;++pc) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            unsigned long before=lis_opencl_certified_count();
+#endif
+            int result=solve_case(method,pc);
+            rc|=result;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            if(!result && lis_opencl_certified_count()-before==1ul)++certified;
+#endif
+        }
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        unsigned long before_mfamg=lis_opencl_certified_count();
+#endif
+        rc|=recycle_mfamg_sequence(strict,2,1,0);
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        certified+=(unsigned int)(lis_opencl_certified_count()-before_mfamg);
+#endif
+        if(certified!=(strict?10u:0u))rc=1;
+        printf("Resident lazy-basis certifications: %u/10\n",certified);
+        lis_finalize();
+        return rc;
+    }
     if(precision) {
         for(method=0;method<2;++method)for(pc=0;pc<2;++pc)
             rc|=recycle_precision_sequence(strict,method,pc,precision==2);
@@ -918,7 +1106,22 @@ int main(int argc,char **argv)
     }
     if(amg) {
         for(method=0;method<2;++method) for(pc=1;pc<=2;++pc)
-            rc|=recycle_mfamg_sequence(strict,method,pc==1?1:4);
+            rc|=recycle_mfamg_sequence(strict,method,pc==1?1:4,0);
+        {
+            /* Ordinary FGMRES is resident only with its own opt-in, and a
+             * near-nullspace only with the MFAMG one. */
+            const char *gmres=getenv("LIS_OPENCL_GMRES"),*cg=getenv("LIS_OPENCL_CG");
+            const char *near=getenv("LIS_OPENCL_MFAMG_NEAR_NULLSPACE");
+            int on=near && !strcmp(near,"1");
+            for(method=0;method<2;++method)
+                rc|=recycle_mfamg_sequence(strict && on,method,1,1);
+            rc|=recycle_mfamg_sequence(strict && on && gmres && !strcmp(gmres,"1"),2,1,1);
+            rc|=smoothed_mfamg_case(strict && cg && !strcmp(cg,"1"),0);
+            rc|=slow_cg_case();
+            rc|=smoothed_mfamg_case(strict && gmres && !strcmp(gmres,"1"),1);
+            for(pc=0;pc<2;++pc) /* scalar and block smoothing, both bases */
+                rc|=recycle_mfamg_sequence(strict && (on || !pc) && cg && !strcmp(cg,"1"),3,pc?4:1,pc);
+        }
         lis_finalize();return rc;
     }
     if(cache) {rc=recycle_cache_sequence(strict);lis_finalize();return rc;}

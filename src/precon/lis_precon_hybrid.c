@@ -211,6 +211,11 @@ LIS_INT lis_precon_create_hybrid(LIS_SOLVER solver, LIS_PRECON precon)
 	psolver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		solver->options[LIS_OPTIONS_INITGUESS_ZEROS];
 	psolver->options[LIS_OPTIONS_PRECISION] = solver->options[LIS_OPTIONS_PRECISION];
+	/* Copy current policy, not the parent's sequence-preconditioner
+	 * snapshot: the newly created child owns its own cached factors. */
+	psolver->ilutp_memory=solver->ilutp_memory;
+	psolver->krylov_lazy=solver->krylov_lazy;
+    /* The outer OpenCL byte cap does not constrain a child solver. */
 	psolver->A = solver->A;
 	psolver->Ah = NULL;
 	psolver->precision = solver->precision;
@@ -272,6 +277,7 @@ LIS_INT lis_precon_create_hybrid(LIS_SOLVER solver, LIS_PRECON precon)
 	psolver->mfamg_block_size = solver->mfamg_block_size;
 	psolver->mfamg_fine_agg_factor = solver->mfamg_fine_agg_factor;
 	psolver->mfamg_vcycle_smooth_steps = solver->mfamg_vcycle_smooth_steps;
+	psolver->mfamg_smoothed_aggregation = solver->mfamg_smoothed_aggregation;
 	psolver->mfamg_deep_sibling_merge = solver->mfamg_deep_sibling_merge;
 	psolver->mfamg_galerkin_cache_mib = solver->mfamg_galerkin_cache_mib;
 

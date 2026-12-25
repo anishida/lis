@@ -41,6 +41,7 @@
 #include <stdarg.h>
 #include <ctype.h>
 #include <limits.h>
+#include <errno.h>
 #include <stdint.h>
 #ifdef USE_SSE2
 	#include <emmintrin.h>
@@ -68,6 +69,7 @@ int lis_mpi_management = LIS_TRUE;
 LIS_SCALAR *lis_vec_tmp = NULL;
 
 LIS_INT lis_omp_thread_capacity = 1;
+LIS_INT lis_omp_block_size = 0;
 #ifdef USE_QUAD_PRECISION
 	#define LIS_QUAD_SCALAR_SIZE 128
 	double *lis_quad_scalar_tmp = NULL;
@@ -124,11 +126,40 @@ void lis_version(void)
 LIS_INT lis_initialize(int* argc, char** argv[])
 {
 	LIS_ARGS p;
-	LIS_INT	i,nprocs,err;
+	LIS_INT	i,nprocs,err,block_size=0;
+	int block_size_seen=0;
 
 	LIS_DEBUG_FUNC_IN;
 
 /*	lis_memory_init();*/
+
+	/* Parse the initialization-only option before allocating any resources.
+	 * Use the same non-negative decimal syntax for both LIS_INT widths. */
+	for(i=1;i<*argc;i++)
+	{
+		if((*argv)[i] && strcmp((*argv)[i],"-omp_block_size")==0)
+		{
+			char *end;
+			const char *arg;
+			unsigned long long value,limit=sizeof(LIS_INT)==4 ? INT32_MAX : INT64_MAX;
+			if(block_size_seen || i+1>=*argc || !(arg=(*argv)[i+1]) || arg[0]<'0' || arg[0]>'9')
+				return LIS_ERR_ILL_ARG;
+			errno=0;
+			value=strtoull(arg,&end,10);
+			if(errno || *end || value>limit) return LIS_ERR_ILL_ARG;
+			block_size_seen=1;
+			block_size=(LIS_INT)value;
+			i++;
+		}
+	}
+#if !defined(_OPENMP) || defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+	if(block_size>0)
+	{
+		/* MPI is not initialized yet in this error path. */
+		fprintf(stderr,"-omp_block_size requires a real double, non-MPI OpenMP build\n");
+		return LIS_ERR_NOT_IMPLEMENTED;
+	}
+#endif
 
 	#ifdef USE_MPI
 		if (lis_mpi_management)
@@ -211,6 +242,7 @@ LIS_INT lis_initialize(int* argc, char** argv[])
 		lis_quad_x87_fpu_init(&lis_x87_fpu_cw);
 	#endif
 
+	lis_omp_block_size=block_size;
 	for(i=1;i<*argc;i++)
 	{
 		if( strncmp(argv[0][i], "-help", 5)==0 )
@@ -256,6 +288,7 @@ LIS_INT lis_finalize(void)
 		lis_quad_x87_fpu_finalize(lis_x87_fpu_cw);
 	#endif
 
+	lis_omp_block_size=0;
 	lis_free_all();
 	
 	#ifdef USE_MPI

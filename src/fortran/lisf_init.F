@@ -31,20 +31,26 @@ C   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "lisf.h"
 
-      LIS_INTEGER        ierr,i
+      LIS_INTEGER        ierr,i,cleanup_err
       LIS_INTEGER        argc
       character*512  argv
       
       argc = iargc()
       call lis_set_comm_world_f(LIS_COMM_WORLD)
       call lis_set_argv_begin(argc,ierr)
+      if (ierr.ne.0) return
       do i=0,argc
         call getarg(int(i),argv)
         call lis_set_argv(i,argv,ierr)
+        if (ierr.ne.0) then
+          call lis_set_argv_end(cleanup_err)
+          return
+        endif
       enddo
       call lis_finitialize_f(ierr)
 !      call lis_arg2args(ierr)
-      call lis_set_argv_end(ierr)
+      call lis_set_argv_end(cleanup_err)
+      if (ierr.eq.0) ierr=cleanup_err
       
       return
       end

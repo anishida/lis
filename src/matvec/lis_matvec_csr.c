@@ -94,10 +94,18 @@ unsigned long lis_opencl_certified_count(void)
 static _Thread_local size_t lis_opencl_suspended;
 static _Thread_local char lis_opencl_suspended_token;
 
+/* Paired with lis_opencl_solve_end on the same thread. */
+void *lis_opencl_cpu_begin_internal(void)
+{
+    if(lis_opencl_suspended==SIZE_MAX)return NULL;
+    ++lis_opencl_suspended;
+    return &lis_opencl_suspended_token;
+}
+
 static int lis_opencl_requested(void)
 {
     const char *enabled = getenv("LIS_OPENCL");
-    return !lis_opencl_suspended && ((enabled && strcmp(enabled, "1") == 0) || lis_opencl_performance_auto());
+    return lis_omp_block_size==0 && !lis_opencl_suspended && ((enabled && strcmp(enabled, "1") == 0) || lis_opencl_performance_auto());
 }
 
 void *lis_opencl_solve_begin(void)
@@ -154,6 +162,9 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
         fprintf(stderr,"LIS OpenCL: SELL launches=%zu builds=%zu refreshes=%zu fallback=%zu C=%d sigma=%d slots=%d cache_hits=%zu\n",
             state->sell_calls,state->sell_builds,state->sell_refreshes,state->sell_fallbacks,
             state->sell_c,state->sell_sigma,state->sell_slots,state->sell_cache_hits);
+    if(lis_opencl_verbose() && state->amg.sa_outer_calls)
+        fprintf(stderr,"LIS OpenCL: resident SpMV from the finest MFAMG level launches=%zu\n",
+            state->amg.sa_outer_calls);
     if(lis_opencl_verbose() && (state->amg.coarse_gpu_calls || state->amg.coarse_cpu_calls))
         fprintf(stderr,"LIS OpenCL: MFAMG coarse launches gpu=%zu cpu=%zu\n",
             state->amg.coarse_gpu_calls,state->amg.coarse_cpu_calls);
@@ -403,6 +414,47 @@ static const char *lis_opencl_block_spd_rejection(LIS_MATRIX A,const double *d)
 #include "lis_opencl_adaptive.inc"
 
 /* Called only after the native initial-residual helper succeeded. */
+/* MFAMG consumes the near-nullspace as its interpolation basis and no outer
+ * two-level correction is built for it, so the exported hierarchy is the whole
+ * preconditioner.  The device V-cycle is opt-in because on a small GPU it is
+ * several times slower than the CPU one.  Any other owner of a near-nullspace
+ * stays on the CPU. */
+static int lis_opencl_near_nullspace_requested(void)
+{
+    const char *e=getenv("LIS_OPENCL_MFAMG_NEAR_NULLSPACE");
+    return e && !strcmp(e,"1");
+}
+
+static int lis_opencl_near_nullspace_blocks(LIS_SOLVER solver)
+{
+    return solver->near_nullspace_dim &&
+        (solver->near_nullspace_balanced ||
+         solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+         !lis_opencl_near_nullspace_requested());
+}
+
+/* Why a requested resident Krylov trial cannot take this solve, or NULL. */
+static const char *lis_opencl_krylov_blocker(LIS_SOLVER solver,LIS_VECTOR r,int method,int basis_output)
+{
+    LIS_MATRIX A=solver->A;
+    int conv=solver->options[LIS_OPTIONS_CONV_COND];
+    if(!A || !r || !solver->x || !solver->b || !solver->precon) return "incomplete solver state";
+    if(solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE) return "matrix scaling (-scale)";
+    if(solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE && !basis_output) return "residual printing (-print)";
+    if(solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0) return "-maxiter_no_imp";
+    if(conv!=LIS_CONV_COND_NRM2_R && conv!=LIS_CONV_COND_NRM2_B) return "convergence condition (-conv_cond)";
+    if(method==1 && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID]==LIS_RANDOM) return "random shadow residual";
+    if(solver->monitor || solver->convergence) return "monitor or convergence callback";
+    if(solver->nullspace_dim || solver->left_nullspace_dim) return "nullspace projection";
+    if(lis_opencl_near_nullspace_blocks(solver))
+        return "near-nullspace (offload needs -p mfamg and LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1)";
+    if(solver->precision!=LIS_PRECISION_DOUBLE) return "extended precision (-f)";
+    if(A->matrix_type!=LIS_MATRIX_CSR) return "non-CSR matrix";
+    if(A->is_splited || A->np!=A->n) return "split or distributed matrix";
+    if(solver->x->n!=A->n || solver->b->n!=A->n || r->n!=A->n) return "vector size mismatch";
+    return NULL;
+}
+
 static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
 {
     LIS_MATRIX A = solver->A;
@@ -418,22 +470,22 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     double resid,profile_started;
+    int output=solver->options[LIS_OPTIONS_OUTPUT];
+    int basis_explicit=method>=2 && (solver->krylov_lazy>=0 || solver->opencl_krylov_lazy_cap_configured);
+    lis_opencl_gmres_options basis_options;
+    const lis_opencl_gmres_options *basis=NULL;
+    /* Legacy output eligibility is unchanged. For explicit FP64 policy,
+     * the ordinary trial can publish its accepted residual history. */
+    int basis_output=basis_explicit && solver->rhistory && (output==LIS_PRINT_OUT || output==LIS_PRINT_ALL);
     if(auto_precon && !strcmp(auto_precon,"0"))auto_precon=NULL;
-    if (!lis_opencl_krylov_requested(method) ||
-        !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
-        !solver->precon ||
-        solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE ||
-        solver->options[LIS_OPTIONS_OUTPUT] != LIS_PRINT_NONE ||
-        solver->options[LIS_OPTIONS_MAXITER_NO_IMP] != 0 ||
-        (solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_R &&
-         solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_B) ||
-        (method == 1 && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID] == LIS_RANDOM) ||
-        solver->monitor || solver->convergence || solver->nullspace_dim ||
-        solver->left_nullspace_dim || solver->near_nullspace_dim ||
-        solver->precision != LIS_PRECISION_DOUBLE ||
-        A->matrix_type != LIS_MATRIX_CSR || A->is_splited || A->np != A->n ||
-        solver->x->n != A->n || solver->b->n != A->n || r->n != A->n)
-        return 0;
+    if (!lis_opencl_krylov_requested(method) || !lis_opencl_current_scope) return 0;
+    {
+        const char *why=lis_opencl_krylov_blocker(solver,r,method,basis_output);
+        if(why) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: not offloaded: %s\n",why);
+            return 0;
+        }
+    }
     budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
     if(!budget) {
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid trial budget; using CPU\n");
@@ -480,10 +532,22 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
              lis_opencl_mfamg_ilutp_children(solver,&amg_solver,&ilu_solver))) return 0;
         composite=ilu=amg=1;
     }
-    if (precon != solver->precon->precon_type ||
-        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI && !ilu && !amg) ||
-        (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) ||
-        (ilu && method == 0) || (amg && method != 3)) return 0;
+    {
+        const char *why=NULL;
+        if(precon!=solver->precon->precon_type) why="preconditioner options changed after setup";
+        else if(precon!=LIS_PRECON_TYPE_NONE && precon!=LIS_PRECON_TYPE_JACOBI && !ilu && !amg)
+            why="preconditioner has no device implementation";
+        else if(precon!=LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) why="additive Schwarz (-adds)";
+        else if(ilu && method==0) why="ILU with CG";
+        /* The V-cycle is symmetric (equal pre- and post-smoothing), so CG may
+         * use it; the ILUTP composite and the binary32 solvers may not. */
+        else if(amg && method!=3 && (method!=0 || composite || lis_opencl_current_scope->precision))
+            why="MFAMG needs -i fgmres, or -i cg with FP64";
+        if(why) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: not offloaded: %s\n",why);
+            return 0;
+        }
+    }
     if (precon == LIS_PRECON_TYPE_JACOBI) {
         if (!solver->precon->D || solver->precon->D->n != A->n ||
             !solver->precon->D->value) return 0;
@@ -551,6 +615,10 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     auto_fsai=auto_precon && (!strcmp(auto_precon,"fsai") || !strcmp(auto_precon,"fsai-cache"));
     auto_multi=auto_precon && (!strcmp(auto_precon,"multi") || !strcmp(auto_precon,"multi-cache"));
+    /* Full-solve timing oracles do not publish per-candidate histories.
+     * Keep their existing print eligibility; with output or a positive
+     * explicit cap use CPU. Both adaptive flags are resolved above. */
+    if((basis_output || solver->opencl_krylov_lazy_max_bytes) && (auto_fsai || auto_multi))return 0;
     if(auto_precon){
         if(!strcmp(auto_precon,"block3"))block_size=3;
         else if(!strcmp(auto_precon,"block6"))block_size=6;
@@ -646,6 +714,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     if(lis_opencl_current_scope->precision>0) {
         int mode=lis_opencl_current_scope->precision;
+        if(basis_output || solver->opencl_krylov_lazy_max_bytes)return 0;
         accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
         if(!accepted) {
             state->disabled=1;
@@ -755,8 +824,11 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     if (amg) {
         lis_opencl_mfamg_view view;
-        if (!lis_opencl_mfamg_export(amg_solver,&view) || (composite && view.star_core)) {
+        if (!lis_opencl_mfamg_export(amg_solver,&view) || (composite && (view.star_core || view.sa))) {
             if(composite) {lis_opencl_state_destroy(state);state->disabled=1;}
+            if(lis_opencl_verbose())
+                fprintf(stderr,"LIS OpenCL: not offloaded: MFAMG hierarchy has no device form "
+                        "(grouped smoothing, dense coarse level above 64 rows, or unsupported storage)\n");
             return 0;
         }
         lis_opencl_profile_begin(&state->profile);
@@ -773,6 +845,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         }
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if (!accepted) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: MFAMG device setup failed; using CPU\n");
             lis_opencl_state_destroy(state);
             state->disabled=1;
             return 0;
@@ -780,20 +853,43 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     lis_opencl_profile_begin(&state->profile);
     profile_started=lis_opencl_profile_now(&state->profile);
+    if(basis_explicit) {
+        basis_options.lazy=solver->krylov_lazy;
+        basis_options.cap_configured=solver->opencl_krylov_lazy_cap_configured;
+        basis_options.max_bytes=solver->opencl_krylov_lazy_max_bytes;
+        basis_options.print=!!(output&LIS_PRINT_OUT);
+        basis_options.history_out=basis_output?solver->rhistory:NULL;
+        basis=&basis_options;
+    }
     if(auto_fsai)
-        accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,!strcmp(auto_precon,"fsai-cache"),&iter,&resid);
+        accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,!strcmp(auto_precon,"fsai-cache"),&iter,&resid,basis);
     else if(auto_multi)
-        accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,!strcmp(auto_precon,"multi-cache"),&iter,&resid);
-    else if (method >= 2)
-        accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
+        accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,!strcmp(auto_precon,"multi-cache"),&iter,&resid,basis);
+    else if (method >= 2) {
+        accepted = lis_opencl_gmres_trial_with_policy(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,
-            solver->options[LIS_OPTIONS_RESTART],&iter,&resid);
-    else
+            solver->options[LIS_OPTIONS_RESTART],&iter,&resid,basis);
+        if(accepted && basis_output && solver->rhistory) {
+            int k;
+            for(k=1;k<=iter;++k)lis_print_rhistory(A->comm,k,solver->rhistory[k]);
+        }
+    }
+    else {
+        state->slow_limit=method==0?(int)(solver->projected_maxiter>=0?solver->projected_maxiter:
+            amg && solver->mfamg_smoothed_aggregation?300:0):0;
         accepted = lis_opencl_krylov_trial(state,method,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,&iter,&resid);
+    }
     lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_TRIAL,profile_started);
+    if(!accepted && method==0 && state->slow_iter) {
+        /* Not a device failure: the CPU would converge just as slowly. */
+        if(lis_opencl_verbose())fprintf(stderr,
+            "LIS OpenCL: CG given up after %d iterations, projected count exceeds %d\n",iter,state->slow_limit);
+        solver->retcode=LIS_MAXITER;solver->iter=iter;solver->resid=resid;solver->ptime=0.;
+        return 1;
+    }
     if(accepted==LIS_OPENCL_ADAPTIVE_RECOVERED){
         /* A correct resident baseline is not a successful comparison.
          * Do not publish profile/tuning/decision cache or the ordinary
@@ -1038,7 +1134,7 @@ static int lis_opencl_recycle_setup_composite(lis_opencl_state *state,LIS_SOLVER
 #endif
     if(!lis_opencl_recycle_composite_requested(solver) || solver->A->is_scaled ||
        !lis_opencl_mfamg_ilutp_children(solver,&amg,&ilu) ||
-       !lis_opencl_mfamg_export(amg,&view) || view.star_core)return 0;
+       !lis_opencl_mfamg_export(amg,&view) || view.star_core || view.sa)return 0;
     pc=ilu->precon;
     if(!pc || !pc->L || !pc->U || !pc->D || !pc->D->value ||
        pc->L->n!=n || pc->U->n!=n || pc->D->n!=n ||
@@ -1103,7 +1199,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
        solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
        solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
        solver->monitor || solver->convergence || solver->nullspace_dim ||
-       solver->left_nullspace_dim || solver->near_nullspace_dim ||
+       solver->left_nullspace_dim || lis_opencl_near_nullspace_blocks(solver) ||
        solver->precision!=LIS_PRECISION_DOUBLE ||
        A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->np!=A->n ||
        r->n!=A->n || solver->x->n!=A->n || solver->b->n!=A->n ||
@@ -1199,7 +1295,7 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
        solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
        solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
        solver->monitor || solver->convergence || solver->nullspace_dim ||
-       solver->left_nullspace_dim || solver->near_nullspace_dim ||
+       solver->left_nullspace_dim || lis_opencl_near_nullspace_blocks(solver) ||
        solver->precision!=LIS_PRECISION_DOUBLE || A->matrix_type!=LIS_MATRIX_CSR ||
        A->is_splited || A->np!=A->n || r->n!=A->n ||
        solver->x->n!=A->n || solver->b->n!=A->n ||
@@ -2113,7 +2209,8 @@ lis_matvech_csr_serial_fallback(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
     LIS_SCALAR t;
     if(A->is_splited)
     {
-        for(i=0;i<np;i++) y[i]=conj(A->D->value[i])*x[i];
+        for(i=0;i<n;i++) y[i]=conj(A->D->value[i])*x[i];
+        for(i=n;i<np;i++) y[i]=0.0;
         for(i=0;i<n;i++)
         {
             t=x[i];
@@ -2180,10 +2277,11 @@ void lis_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	n    = A->n;
 	np   = A->np;
 #ifdef _OPENMP
-	/* With one worker, unsplit CSR can use the existing serial scatter
-	 * order without scratch allocation, memset or a parallel region.
-	 * Split CSR intentionally keeps its established OpenMP path. */
-	if(!A->is_splited && omp_get_max_threads()==1)
+	/* Fixed-block mode uses the serial scatter order for both storage
+	 * forms: the helper reads D/L/U for split CSR and ptr/index/value
+	 * otherwise. In legacy mode only unsplit one-worker CSR uses this
+	 * fast path; split CSR retains its established OpenMP path. */
+	if(lis_omp_block_size>0 || (!A->is_splited && omp_get_max_threads()==1))
 	{
 		lis_matvech_csr_serial_fallback(A,x,y);
 		return;
@@ -2235,14 +2333,18 @@ void lis_matvech_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 					{
 						t += w[j*np+i];
 					}
-					y[i] = conj(A->D->value[i]) * x[i] + t;
+					y[i] = i<n ? conj(A->D->value[i]) * x[i] + t : t;
 				}
 			}
 			lis_free(w);
 		#else
-			for(i=0; i<np; i++)
+			for(i=0; i<n; i++)
 			{
 				y[i] = conj(A->D->value[i]) * x[i];
+			}
+			for(i=n; i<np; i++)
+			{
+				y[i] = 0.0;
 			}
 			for(i=0; i<n; i++)
 			{

@@ -303,6 +303,9 @@ lis_ilut_ras_make_subdomain(LIS_SOLVER outer, struct LIS_ILUT_RAS_STRUCT *s,
      * and bounded full-fill controls; otherwise -ilutp 1 on the outer
      * solver would silently select plain local ILUT.
      */
+    p->solver->ilutp_memory=outer->ilutp_memory;
+    p->solver->krylov_lazy=outer->krylov_lazy;
+    /* The outer OpenCL byte cap does not constrain a child solver. */
     p->solver->ilutp_enabled=outer->ilutp_enabled;
     p->solver->ilutp_threshold=outer->ilutp_threshold;
     p->solver->ilutp_full=outer->ilutp_full;

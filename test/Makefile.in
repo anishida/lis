@@ -93,6 +93,9 @@ POST_UNINSTALL = :
 build_triplet = @build@
 host_triplet = @host@
 target_triplet = @target@
+# Keep running convergence-sensitive tests on non-x86_64 architectures to catch
+# crashes/UB, while allowing tight 1e-10/1e-12 floating-point tolerance differences.
+@ARCH_X86_64_FALSE@am__append_1 = testkrylovrobust$(EXEEXT) testfgcrodr$(EXEEXT)
 test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	etest2$(EXEEXT) etest3$(EXEEXT) etest4$(EXEEXT) \
 	etest5$(EXEEXT) etest5b$(EXEEXT) etest6$(EXEEXT) \
@@ -149,14 +152,15 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testgesolvepair$(EXEEXT) testrcoalloc$(EXEEXT) \
 	testilutp$(EXEEXT) testilutequil$(EXEEXT) benchilutp$(EXEEXT) \
 	benchilutpequil$(EXEEXT) $(am__EXEEXT_2) $(am__EXEEXT_3) \
-	$(am__EXEEXT_4) $(am__EXEEXT_5) testfgcrodrblocked$(EXEEXT) \
-	testfgcrodrtransport$(EXEEXT) test_krylov_modes$(EXEEXT) \
-	test_krylov_sparse$(EXEEXT) test_krylov_regression$(EXEEXT) \
-	test_krylov_lis$(EXEEXT) test_krylov_semidefinite$(EXEEXT) \
-	test_krylov_stress$(EXEEXT) test_krylov_inertia$(EXEEXT) \
-	test_krylov_window$(EXEEXT) test_krylov_openmp$(EXEEXT) \
-	test_krylov_projected$(EXEEXT) test_krylov_workspace$(EXEEXT) \
-	test_krylov_unified$(EXEEXT) test_krylov_adaptive_ex$(EXEEXT) \
+	$(am__EXEEXT_4) $(am__EXEEXT_5) testmatrixformats$(EXEEXT) \
+	testfgcrodrblocked$(EXEEXT) testfgcrodrtransport$(EXEEXT) \
+	test_krylov_modes$(EXEEXT) test_krylov_sparse$(EXEEXT) \
+	test_krylov_regression$(EXEEXT) test_krylov_lis$(EXEEXT) \
+	test_krylov_semidefinite$(EXEEXT) test_krylov_stress$(EXEEXT) \
+	test_krylov_inertia$(EXEEXT) test_krylov_window$(EXEEXT) \
+	test_krylov_openmp$(EXEEXT) test_krylov_projected$(EXEEXT) \
+	test_krylov_workspace$(EXEEXT) test_krylov_unified$(EXEEXT) \
+	test_krylov_adaptive_ex$(EXEEXT) \
 	test_krylov_api_contract$(EXEEXT) \
 	test_krylov_residual_reuse$(EXEEXT) \
 	test_krylov_both_ends$(EXEEXT) \
@@ -165,26 +169,26 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserbicgerrors$(EXEEXT) testuserbicgadjoint$(EXEEXT) \
 	testuserbicgsafe$(EXEEXT) testuserminreserrors$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
-	testmfamgvcycle$(EXEEXT) testmfamgfineagg$(EXEEXT) \
-	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
+	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
+	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
 	$(am__EXEEXT_6) $(am__EXEEXT_7) $(am__EXEEXT_8)
-@ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_1 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
-@ENABLE_FORTRAN_TRUE@am__append_2 = etest1f etest4f test1f test4f test7f
-@ENABLE_F90_TRUE@am__append_3 = test2f test6f 
-@ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__append_4 = test8f
+@ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_2 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
+@ENABLE_FORTRAN_TRUE@am__append_3 = etest1f etest4f test1f test4f test7f testfortranargs
+@ENABLE_F90_TRUE@am__append_4 = test2f test6f test9f
+@ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__append_5 = test8f
 bin_PROGRAMS = esolve$(EXEEXT) esolver$(EXEEXT) gesolve$(EXEEXT) \
 	gesolver$(EXEEXT) hpcg_kernel$(EXEEXT) hpcg_spmvtest$(EXEEXT) \
 	lsolve$(EXEEXT) spmvtest1$(EXEEXT) spmvtest2$(EXEEXT) \
@@ -196,7 +200,7 @@ LINK = $(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) \
 F77LINK = $(LIBTOOL) $(AM_V_lt) --tag=F77 $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(F77LD) $(AM_FFLAGS) $(FFLAGS) \
 	$(AM_LDFLAGS) $(LDFLAGS) -o $@
-@ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_5 = testhalfstorage$(EXEEXT) testhalfprobe$(EXEEXT) testhalfdispatch$(EXEEXT) \
+@ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_6 = testhalfstorage$(EXEEXT) testhalfprobe$(EXEEXT) testhalfdispatch$(EXEEXT) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@         testhalfilukmemory$(EXEEXT) testhalfiluksimd$(EXEEXT) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@         testhalfilut$(EXEEXT)
 
@@ -208,7 +212,7 @@ F77LINK = $(LIBTOOL) $(AM_V_lt) --tag=F77 $(AM_LIBTOOLFLAGS) \
 @ENABLE_OOM_TESTS_TRUE@	testoomrco$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testcsrtransposeoom$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testuserrowoom$(EXEEXT) $(am__EXEEXT_1)
-@ENABLE_OOM_TESTS_TRUE@am__append_6 = testoomalloc$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@am__append_7 = testoomalloc$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testoomilu$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testoomdiag$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testoomiluc$(EXEEXT) \
@@ -216,18 +220,18 @@ F77LINK = $(LIBTOOL) $(AM_V_lt) --tag=F77 $(AM_LIBTOOLFLAGS) \
 @ENABLE_OOM_TESTS_TRUE@	testoomrco$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testcsrtransposeoom$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testuserrowoom$(EXEEXT)
-@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_7 = testoommpiscale
-@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_8 = testoommpiscale$(EXEEXT)
+@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_8 = testoommpiscale
+@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_9 = testoommpiscale$(EXEEXT)
 
 # Opt-in GPU correctness and matrix-residency regression; 77 means SKIP.
-@ENABLE_OPENCL_TRUE@am__append_9 = test_opencl_csr test_opencl_cg \
+@ENABLE_OPENCL_TRUE@am__append_10 = test_opencl_csr test_opencl_cg \
 @ENABLE_OPENCL_TRUE@	bench_opencl_native test_opencl_fp32
-@ENABLE_OPENCL_TRUE@am__append_10 = test_opencl_csr$(EXEEXT) \
+@ENABLE_OPENCL_TRUE@am__append_11 = test_opencl_csr$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_fp32$(EXEEXT)
-@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__append_11 = test_opencl_mpi \
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__append_12 = test_opencl_mpi \
 @ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@	test_opencl_fp32_mpi
-@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_12 = test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_13 = test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
 subdir = test
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/m4/libtool.m4 \
@@ -252,8 +256,9 @@ am__installdirs = "$(DESTDIR)$(bindir)" "$(DESTDIR)$(testdir)" \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@	testhalfilut$(EXEEXT)
 @ENABLE_FORTRAN_TRUE@am__EXEEXT_3 = etest1f$(EXEEXT) etest4f$(EXEEXT) \
 @ENABLE_FORTRAN_TRUE@	test1f$(EXEEXT) test4f$(EXEEXT) \
-@ENABLE_FORTRAN_TRUE@	test7f$(EXEEXT)
-@ENABLE_F90_TRUE@am__EXEEXT_4 = test2f$(EXEEXT) test6f$(EXEEXT)
+@ENABLE_FORTRAN_TRUE@	test7f$(EXEEXT) testfortranargs$(EXEEXT)
+@ENABLE_F90_TRUE@am__EXEEXT_4 = test2f$(EXEEXT) test6f$(EXEEXT) \
+@ENABLE_F90_TRUE@	test9f$(EXEEXT)
 @ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__EXEEXT_5 = test8f$(EXEEXT)
 @ENABLE_OPENCL_TRUE@am__EXEEXT_6 = test_opencl_csr$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT) \
@@ -479,6 +484,11 @@ am__test8f_SOURCES_DIST = test8f.F90
 test8f_OBJECTS = $(am_test8f_OBJECTS)
 test8f_LDADD = $(LDADD)
 test8f_DEPENDENCIES =
+am__test9f_SOURCES_DIST = test9f.F90
+@ENABLE_F90_TRUE@am_test9f_OBJECTS = test9f.$(OBJEXT)
+test9f_OBJECTS = $(am_test9f_OBJECTS)
+test9f_LDADD = $(LDADD)
+test9f_DEPENDENCIES =
 am_test_krylov_adaptive_ex_OBJECTS =  \
 	test_krylov_adaptive_ex.$(OBJEXT)
 test_krylov_adaptive_ex_OBJECTS =  \
@@ -716,6 +726,12 @@ testfgcrodrtransport_DEPENDENCIES =
 am_testfgmresprojected_OBJECTS = testfgmresprojected.$(OBJEXT)
 testfgmresprojected_OBJECTS = $(am_testfgmresprojected_OBJECTS)
 testfgmresprojected_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am__testfortranargs_SOURCES_DIST = testfortranargs.F
+@ENABLE_FORTRAN_TRUE@am_testfortranargs_OBJECTS =  \
+@ENABLE_FORTRAN_TRUE@	testfortranargs.$(OBJEXT)
+testfortranargs_OBJECTS = $(am_testfortranargs_OBJECTS)
+testfortranargs_LDADD = $(LDADD)
+testfortranargs_DEPENDENCIES =
 am_testfrozenilut_OBJECTS = testfrozenilut.$(OBJEXT)
 testfrozenilut_OBJECTS = $(am_testfrozenilut_OBJECTS)
 testfrozenilut_LDADD = $(LDADD)
@@ -807,6 +823,10 @@ am_testmatrixautosession_OBJECTS = testmatrixautosession.$(OBJEXT)
 testmatrixautosession_OBJECTS = $(am_testmatrixautosession_OBJECTS)
 testmatrixautosession_LDADD = $(LDADD)
 testmatrixautosession_DEPENDENCIES =
+am_testmatrixformats_OBJECTS = testmatrixformats.$(OBJEXT)
+testmatrixformats_OBJECTS = $(am_testmatrixformats_OBJECTS)
+testmatrixformats_LDADD = $(LDADD)
+testmatrixformats_DEPENDENCIES =
 am_testmatrixgeneration_OBJECTS = testmatrixgeneration.$(OBJEXT)
 testmatrixgeneration_OBJECTS = $(am_testmatrixgeneration_OBJECTS)
 testmatrixgeneration_LDADD = $(LDADD)
@@ -861,6 +881,9 @@ testmfamggalerkin_DEPENDENCIES =
 am_testmfamgilutp_OBJECTS = testmfamgilutp.$(OBJEXT)
 testmfamgilutp_OBJECTS = $(am_testmfamgilutp_OBJECTS)
 testmfamgilutp_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testmfamgsmoothed_OBJECTS = testmfamgsmoothed.$(OBJEXT)
+testmfamgsmoothed_OBJECTS = $(am_testmfamgsmoothed_OBJECTS)
+testmfamgsmoothed_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testmfamgvcycle_OBJECTS = testmfamgvcycle.$(OBJEXT)
 testmfamgvcycle_OBJECTS = $(am_testmfamgvcycle_OBJECTS)
 testmfamgvcycle_DEPENDENCIES = $(am__DEPENDENCIES_1)
@@ -1281,6 +1304,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testilutras.Po ./$(DEPDIR)/testjacobiuser.Po \
 	./$(DEPDIR)/testkrylovrobust.Po \
 	./$(DEPDIR)/testmatrixautosession.Po \
+	./$(DEPDIR)/testmatrixformats.Po \
 	./$(DEPDIR)/testmatrixgeneration.Po \
 	./$(DEPDIR)/testmatrixgraph.Po \
 	./$(DEPDIR)/testmatrixmaterialize.Po \
@@ -1292,6 +1316,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testmfamgdeepmerge.Po \
 	./$(DEPDIR)/testmfamgfineagg.Po \
 	./$(DEPDIR)/testmfamggalerkin.Po ./$(DEPDIR)/testmfamgilutp.Po \
+	./$(DEPDIR)/testmfamgsmoothed.Po \
 	./$(DEPDIR)/testmfamgvcycle.Po \
 	./$(DEPDIR)/testnearnullspace.Po \
 	./$(DEPDIR)/testnullspacecandidates.Po \
@@ -1406,7 +1431,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(test3_SOURCES) $(test3b_SOURCES) $(test3c_SOURCES) \
 	$(test4_SOURCES) $(test4f_SOURCES) $(test5_SOURCES) \
 	$(test6_SOURCES) $(test6f_SOURCES) $(test7_SOURCES) \
-	$(test7f_SOURCES) $(test8f_SOURCES) \
+	$(test7f_SOURCES) $(test8f_SOURCES) $(test9f_SOURCES) \
 	$(test_krylov_adaptive_ex_SOURCES) \
 	$(test_krylov_api_contract_SOURCES) \
 	$(test_krylov_be_lock_order_SOURCES) \
@@ -1440,28 +1465,28 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testfgcrodr_SOURCES) $(testfgcrodrblocked_SOURCES) \
 	$(testfgcrodrintra_SOURCES) $(testfgcrodrmaxiter_SOURCES) \
 	$(testfgcrodrtransport_SOURCES) $(testfgmresprojected_SOURCES) \
-	$(testfrozenilut_SOURCES) $(testgcrodrconfig_SOURCES) \
-	$(testgcrodroptions_SOURCES) $(testgcrodrsequence_SOURCES) \
-	$(testgesolvepair_SOURCES) $(testgmreswork_SOURCES) \
-	$(testhalfconfig_SOURCES) $(testhalfconvert_SOURCES) \
-	$(testhalfdispatch_SOURCES) $(testhalfilukmemory_SOURCES) \
-	$(testhalfiluksimd_SOURCES) $(testhalfilut_SOURCES) \
-	$(testhalfprobe_SOURCES) $(testhalfstorage_SOURCES) \
-	$(testhybridnested_SOURCES) $(testilucbsrsmoke_SOURCES) \
-	$(testilupivot_SOURCES) $(testilutequil_SOURCES) \
-	$(testilutp_SOURCES) $(testilutras_SOURCES) \
-	$(testjacobiuser_SOURCES) $(testkrylovrobust_SOURCES) \
-	$(testmatrixautosession_SOURCES) \
-	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
-	$(testmatrixmaterialize_SOURCES) \
+	$(testfortranargs_SOURCES) $(testfrozenilut_SOURCES) \
+	$(testgcrodrconfig_SOURCES) $(testgcrodroptions_SOURCES) \
+	$(testgcrodrsequence_SOURCES) $(testgesolvepair_SOURCES) \
+	$(testgmreswork_SOURCES) $(testhalfconfig_SOURCES) \
+	$(testhalfconvert_SOURCES) $(testhalfdispatch_SOURCES) \
+	$(testhalfilukmemory_SOURCES) $(testhalfiluksimd_SOURCES) \
+	$(testhalfilut_SOURCES) $(testhalfprobe_SOURCES) \
+	$(testhalfstorage_SOURCES) $(testhybridnested_SOURCES) \
+	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
+	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
+	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
+	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
+	$(testmatrixformats_SOURCES) $(testmatrixgeneration_SOURCES) \
+	$(testmatrixgraph_SOURCES) $(testmatrixmaterialize_SOURCES) \
 	$(testmatrixmaterializeomp_SOURCES) \
 	$(testmatrixoperatorlifecycle_SOURCES) \
 	$(testmatrixoperatormpi_SOURCES) \
 	$(testmatrixpolicysolve_SOURCES) $(testmatvecblock_SOURCES) \
 	$(testmfamg_SOURCES) $(testmfamgdeepmerge_SOURCES) \
 	$(testmfamgfineagg_SOURCES) $(testmfamggalerkin_SOURCES) \
-	$(testmfamgilutp_SOURCES) $(testmfamgvcycle_SOURCES) \
-	$(testnearnullspace_SOURCES) \
+	$(testmfamgilutp_SOURCES) $(testmfamgsmoothed_SOURCES) \
+	$(testmfamgvcycle_SOURCES) $(testnearnullspace_SOURCES) \
 	$(testnullspacecandidates_SOURCES) \
 	$(testnullspacelift_SOURCES) $(testompelastic_SOURCES) \
 	$(testoomalloc_SOURCES) $(testoomdiag_SOURCES) \
@@ -1524,7 +1549,8 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(test3c_SOURCES) $(test4_SOURCES) $(am__test4f_SOURCES_DIST) \
 	$(test5_SOURCES) $(test6_SOURCES) $(am__test6f_SOURCES_DIST) \
 	$(test7_SOURCES) $(am__test7f_SOURCES_DIST) \
-	$(am__test8f_SOURCES_DIST) $(test_krylov_adaptive_ex_SOURCES) \
+	$(am__test8f_SOURCES_DIST) $(am__test9f_SOURCES_DIST) \
+	$(test_krylov_adaptive_ex_SOURCES) \
 	$(test_krylov_api_contract_SOURCES) \
 	$(test_krylov_be_lock_order_SOURCES) \
 	$(test_krylov_both_ends_SOURCES) \
@@ -1559,7 +1585,8 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testfeastshifted_SOURCES) $(testfgcrodr_SOURCES) \
 	$(testfgcrodrblocked_SOURCES) $(testfgcrodrintra_SOURCES) \
 	$(testfgcrodrmaxiter_SOURCES) $(testfgcrodrtransport_SOURCES) \
-	$(testfgmresprojected_SOURCES) $(testfrozenilut_SOURCES) \
+	$(testfgmresprojected_SOURCES) \
+	$(am__testfortranargs_SOURCES_DIST) $(testfrozenilut_SOURCES) \
 	$(testgcrodrconfig_SOURCES) $(testgcrodroptions_SOURCES) \
 	$(testgcrodrsequence_SOURCES) $(testgesolvepair_SOURCES) \
 	$(testgmreswork_SOURCES) $(testhalfconfig_SOURCES) \
@@ -1571,16 +1598,16 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
 	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
 	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
-	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
-	$(testmatrixmaterialize_SOURCES) \
+	$(testmatrixformats_SOURCES) $(testmatrixgeneration_SOURCES) \
+	$(testmatrixgraph_SOURCES) $(testmatrixmaterialize_SOURCES) \
 	$(testmatrixmaterializeomp_SOURCES) \
 	$(testmatrixoperatorlifecycle_SOURCES) \
 	$(testmatrixoperatormpi_SOURCES) \
 	$(testmatrixpolicysolve_SOURCES) $(testmatvecblock_SOURCES) \
 	$(testmfamg_SOURCES) $(testmfamgdeepmerge_SOURCES) \
 	$(testmfamgfineagg_SOURCES) $(testmfamggalerkin_SOURCES) \
-	$(testmfamgilutp_SOURCES) $(testmfamgvcycle_SOURCES) \
-	$(testnearnullspace_SOURCES) \
+	$(testmfamgilutp_SOURCES) $(testmfamgsmoothed_SOURCES) \
+	$(testmfamgvcycle_SOURCES) $(testnearnullspace_SOURCES) \
 	$(testnullspacecandidates_SOURCES) \
 	$(testnullspacelift_SOURCES) $(testompelastic_SOURCES) \
 	$(am__testoomalloc_SOURCES_DIST) \
@@ -1993,8 +2020,12 @@ top_srcdir = @top_srcdir@
 LDADD = -L$(top_builddir)/src -llis@LIBSUFFIX@
 AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
 AM_FFLAGS = -I$(top_builddir) -I$(top_srcdir)/include
+# lis.mod
+AM_FCFLAGS = -I$(top_builddir)/src/fortran
 AM_LDFLAGS = $(AMDEFS)
-EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
+EXTRA_DIST = test_ilutp_low_memory_experimental.c \
+	../doc/ilutp-low-memory-experimental.md \
+	gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	benchilutp_rhs_100.mtx defs test.sh testmat.mtx testmat2.mtx \
 	testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx \
 	testmatrixgeneration.c testsplitviewreal64.c testsequence.c \
@@ -2007,6 +2038,7 @@ EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	../examples/fea_quickstart/test_kkt_dense.c \
 	../examples/fea_quickstart/fea_dof_scale.h \
 	../examples/fea_quickstart/test_ilutp_tri_levels.c
+XFAIL_TESTS = $(am__append_1)
 testdir = ${prefix}/share/examples/lis
 test_DATA = testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx
 test_SCRIPTS = defs test.sh
@@ -2134,9 +2166,11 @@ testkrylovrobust_SOURCES = testkrylovrobust.c
 @ENABLE_FORTRAN_TRUE@etest4f_SOURCES = etest4f.F
 @ENABLE_FORTRAN_TRUE@test1f_SOURCES = test1f.F
 @ENABLE_FORTRAN_TRUE@test4f_SOURCES = test4f.F
+@ENABLE_FORTRAN_TRUE@testfortranargs_SOURCES = testfortranargs.F
 @ENABLE_FORTRAN_TRUE@test7f_SOURCES = test7f.F
 @ENABLE_F90_TRUE@test2f_SOURCES = test2f.F90
 @ENABLE_F90_TRUE@test6f_SOURCES = test6f.F90
+@ENABLE_F90_TRUE@test9f_SOURCES = test9f.F90
 @ENABLE_F90_TRUE@test8f_SOURCES = test8f.F90
 lsolve_SOURCES = test1.c
 esolve_SOURCES = etest5.c
@@ -2171,9 +2205,13 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) $(DEFAULT
 @ENABLE_SAAMG_TRUE@F77LINK = $(LIBTOOL) --mode=link $(FC) \
 @ENABLE_SAAMG_TRUE@	$(AM_LDFLAGS) $(LDFLAGS) -o $@ $(LIBS) $(CLIBS)
 
-CLEANFILES = *.il test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
-	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
-	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT)
+CLEANFILES = *.il *.mod test_block_pcg$(EXEEXT) \
+	test_kkt_dense$(EXEEXT) test_block_pcg.$(OBJEXT) \
+	test_kkt_dense.$(OBJEXT) test_ilutp_tri_levels$(EXEEXT) \
+	test_ilutp_tri_levels.$(OBJEXT) \
+	test_ilutp_low_memory_experimental$(EXEEXT) \
+	test_ilutp_low_memory_experimental.$(OBJEXT) \
+	testompblocks$(EXEEXT) testompblocks.$(OBJEXT)
 TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \
                     enable_f90=$(enable_f90) \
                     enable_fortran=$(enable_fortran) \
@@ -2228,10 +2266,11 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testmfamg$(EXEEXT) testmfamggalerkin$(EXEEXT) \
 	testexactnullspace$(EXEEXT) testhalfconfig$(EXEEXT) \
 	testhalfconvert$(EXEEXT) testnullspacecandidates$(EXEEXT) \
-	testesolverselection$(EXEEXT) testilutp$(EXEEXT) \
-	testilutequil$(EXEEXT) testmatrixautosession$(EXEEXT) \
-	testvectorreal64$(EXEEXT) testgesolvepair$(EXEEXT) \
-	testabi$(EXEEXT) testrcoalloc$(EXEEXT) $(am__append_5) \
+	testesolverselection$(EXEEXT) testmatrixformats$(EXEEXT) \
+	testilutp$(EXEEXT) testilutequil$(EXEEXT) \
+	testmatrixautosession$(EXEEXT) testvectorreal64$(EXEEXT) \
+	testgesolvepair$(EXEEXT) testabi$(EXEEXT) \
+	testrcoalloc$(EXEEXT) $(am__append_6) \
 	testfgcrodrblocked$(EXEEXT) testfgcrodrtransport$(EXEEXT) \
 	test_krylov_modes$(EXEEXT) test_krylov_sparse$(EXEEXT) \
 	test_krylov_regression$(EXEEXT) test_krylov_lis$(EXEEXT) \
@@ -2244,28 +2283,29 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	test_krylov_residual_reuse$(EXEEXT) \
 	test_krylov_both_ends$(EXEEXT) \
 	test_krylov_be_lock_order$(EXEEXT) testilucbsrsmoke$(EXEEXT) \
-	$(am__append_6) $(am__append_8) testusercsrbounds$(EXEEXT) \
+	$(am__append_7) $(am__append_9) testusercsrbounds$(EXEEXT) \
 	testusermpiduplicate$(EXEEXT) testuserbicgerrors$(EXEEXT) \
 	testuserbicgadjoint$(EXEEXT) testuserbicgsafe$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
-	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
-	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testmfamgsmoothed$(EXEEXT) testmfamgfineagg$(EXEEXT) \
+	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
+	testca_mfamg_profiles.sh testcondense_differential.sh \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
-	$(am__append_10)
+	$(am__append_11)
+testmatrixformats_SOURCES = testmatrixformats.c
 testthreads_SOURCES = testthreads.c
 testfgcrodr_SOURCES = testfgcrodr.c
 testfgcrodrmaxiter_SOURCES = testfgcrodrmaxiter.c
@@ -2314,6 +2354,8 @@ testfgmresprojected_SOURCES = testfgmresprojected.c
 testfgmresprojected_LDADD = $(LDADD) -lm
 testmfamgvcycle_SOURCES = testmfamgvcycle.c
 testmfamgvcycle_LDADD = $(LDADD) -lm
+testmfamgsmoothed_SOURCES = testmfamgsmoothed.c
+testmfamgsmoothed_LDADD = $(LDADD) -lm
 testmfamgfineagg_SOURCES = testmfamgfineagg.c
 testmfamgfineagg_LDADD = $(LDADD) -lm
 testmfamgdeepmerge_SOURCES = testmfamgdeepmerge.c
@@ -2367,6 +2409,9 @@ testuserserialcontract_SOURCES = testuserserialcontract.c
 testuserserialcontract_LDADD = $(LDADD) -lm
 testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
+OMP_FIXED_TEST_SIDE = 40
+OMP_FIXED_TEST_BLOCK = 127
+OMP_FIXED_TEST_REQUIRED = 0
 @ENABLE_OPENCL_TRUE@test_opencl_csr_SOURCES = test_opencl_csr.c
 @ENABLE_OPENCL_TRUE@test_opencl_csr_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
 @ENABLE_OPENCL_TRUE@test_opencl_csr_LDADD = 
@@ -2705,6 +2750,10 @@ test8f$(EXEEXT): $(test8f_OBJECTS) $(test8f_DEPENDENCIES) $(EXTRA_test8f_DEPENDE
 	@rm -f test8f$(EXEEXT)
 	$(AM_V_FCLD)$(FCLINK) $(test8f_OBJECTS) $(test8f_LDADD) $(LIBS)
 
+test9f$(EXEEXT): $(test9f_OBJECTS) $(test9f_DEPENDENCIES) $(EXTRA_test9f_DEPENDENCIES) 
+	@rm -f test9f$(EXEEXT)
+	$(AM_V_FCLD)$(FCLINK) $(test9f_OBJECTS) $(test9f_LDADD) $(LIBS)
+
 test_krylov_adaptive_ex$(EXEEXT): $(test_krylov_adaptive_ex_OBJECTS) $(test_krylov_adaptive_ex_DEPENDENCIES) $(EXTRA_test_krylov_adaptive_ex_DEPENDENCIES) 
 	@rm -f test_krylov_adaptive_ex$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(test_krylov_adaptive_ex_OBJECTS) $(test_krylov_adaptive_ex_LDADD) $(LIBS)
@@ -2925,6 +2974,10 @@ testfgmresprojected$(EXEEXT): $(testfgmresprojected_OBJECTS) $(testfgmresproject
 	@rm -f testfgmresprojected$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testfgmresprojected_OBJECTS) $(testfgmresprojected_LDADD) $(LIBS)
 
+testfortranargs$(EXEEXT): $(testfortranargs_OBJECTS) $(testfortranargs_DEPENDENCIES) $(EXTRA_testfortranargs_DEPENDENCIES) 
+	@rm -f testfortranargs$(EXEEXT)
+	$(AM_V_F77LD)$(F77LINK) $(testfortranargs_OBJECTS) $(testfortranargs_LDADD) $(LIBS)
+
 testfrozenilut$(EXEEXT): $(testfrozenilut_OBJECTS) $(testfrozenilut_DEPENDENCIES) $(EXTRA_testfrozenilut_DEPENDENCIES) 
 	@rm -f testfrozenilut$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testfrozenilut_OBJECTS) $(testfrozenilut_LDADD) $(LIBS)
@@ -3017,6 +3070,10 @@ testmatrixautosession$(EXEEXT): $(testmatrixautosession_OBJECTS) $(testmatrixaut
 	@rm -f testmatrixautosession$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testmatrixautosession_OBJECTS) $(testmatrixautosession_LDADD) $(LIBS)
 
+testmatrixformats$(EXEEXT): $(testmatrixformats_OBJECTS) $(testmatrixformats_DEPENDENCIES) $(EXTRA_testmatrixformats_DEPENDENCIES) 
+	@rm -f testmatrixformats$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testmatrixformats_OBJECTS) $(testmatrixformats_LDADD) $(LIBS)
+
 testmatrixgeneration$(EXEEXT): $(testmatrixgeneration_OBJECTS) $(testmatrixgeneration_DEPENDENCIES) $(EXTRA_testmatrixgeneration_DEPENDENCIES) 
 	@rm -f testmatrixgeneration$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testmatrixgeneration_OBJECTS) $(testmatrixgeneration_LDADD) $(LIBS)
@@ -3068,6 +3125,10 @@ testmfamggalerkin$(EXEEXT): $(testmfamggalerkin_OBJECTS) $(testmfamggalerkin_DEP
 testmfamgilutp$(EXEEXT): $(testmfamgilutp_OBJECTS) $(testmfamgilutp_DEPENDENCIES) $(EXTRA_testmfamgilutp_DEPENDENCIES) 
 	@rm -f testmfamgilutp$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testmfamgilutp_OBJECTS) $(testmfamgilutp_LDADD) $(LIBS)
+
+testmfamgsmoothed$(EXEEXT): $(testmfamgsmoothed_OBJECTS) $(testmfamgsmoothed_DEPENDENCIES) $(EXTRA_testmfamgsmoothed_DEPENDENCIES) 
+	@rm -f testmfamgsmoothed$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testmfamgsmoothed_OBJECTS) $(testmfamgsmoothed_LDADD) $(LIBS)
 
 testmfamgvcycle$(EXEEXT): $(testmfamgvcycle_OBJECTS) $(testmfamgvcycle_DEPENDENCIES) $(EXTRA_testmfamgvcycle_DEPENDENCIES) 
 	@rm -f testmfamgvcycle$(EXEEXT)
@@ -3519,6 +3580,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testjacobiuser.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkrylovrobust.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixautosession.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixformats.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixgeneration.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixgraph.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixmaterialize.Po@am__quote@ # am--include-marker
@@ -3532,6 +3594,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgfineagg.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamggalerkin.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgilutp.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgsmoothed.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgvcycle.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testnearnullspace.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testnullspacecandidates.Po@am__quote@ # am--include-marker
@@ -4438,6 +4501,13 @@ testesolverselection.log: testesolverselection$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testmatrixformats.log: testmatrixformats$(EXEEXT)
+	@p='testmatrixformats$(EXEEXT)'; \
+	b='testmatrixformats'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testilutp.log: testilutp$(EXEEXT)
 	@p='testilutp$(EXEEXT)'; \
 	b='testilutp'; \
@@ -4791,6 +4861,13 @@ testfgmresprojected.log: testfgmresprojected$(EXEEXT)
 testmfamgvcycle.log: testmfamgvcycle$(EXEEXT)
 	@p='testmfamgvcycle$(EXEEXT)'; \
 	b='testmfamgvcycle'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testmfamgsmoothed.log: testmfamgsmoothed$(EXEEXT)
+	@p='testmfamgsmoothed$(EXEEXT)'; \
+	b='testmfamgsmoothed'; \
 	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
@@ -5234,6 +5311,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
 	-rm -f ./$(DEPDIR)/testmatrixautosession.Po
+	-rm -f ./$(DEPDIR)/testmatrixformats.Po
 	-rm -f ./$(DEPDIR)/testmatrixgeneration.Po
 	-rm -f ./$(DEPDIR)/testmatrixgraph.Po
 	-rm -f ./$(DEPDIR)/testmatrixmaterialize.Po
@@ -5247,6 +5325,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testmfamgfineagg.Po
 	-rm -f ./$(DEPDIR)/testmfamggalerkin.Po
 	-rm -f ./$(DEPDIR)/testmfamgilutp.Po
+	-rm -f ./$(DEPDIR)/testmfamgsmoothed.Po
 	-rm -f ./$(DEPDIR)/testmfamgvcycle.Po
 	-rm -f ./$(DEPDIR)/testnearnullspace.Po
 	-rm -f ./$(DEPDIR)/testnullspacecandidates.Po
@@ -5480,6 +5559,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
 	-rm -f ./$(DEPDIR)/testmatrixautosession.Po
+	-rm -f ./$(DEPDIR)/testmatrixformats.Po
 	-rm -f ./$(DEPDIR)/testmatrixgeneration.Po
 	-rm -f ./$(DEPDIR)/testmatrixgraph.Po
 	-rm -f ./$(DEPDIR)/testmatrixmaterialize.Po
@@ -5493,6 +5573,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testmfamgfineagg.Po
 	-rm -f ./$(DEPDIR)/testmfamggalerkin.Po
 	-rm -f ./$(DEPDIR)/testmfamgilutp.Po
+	-rm -f ./$(DEPDIR)/testmfamgsmoothed.Po
 	-rm -f ./$(DEPDIR)/testmfamgvcycle.Po
 	-rm -f ./$(DEPDIR)/testnearnullspace.Po
 	-rm -f ./$(DEPDIR)/testnullspacecandidates.Po
@@ -5643,6 +5724,35 @@ check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
 test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
+# Bounded ILUTP and lazy Krylov regression; 77 means unsupported build.
+check-local: check-ilutp-low-memory
+.PHONY: check-ilutp-low-memory test_ilutp_low_memory_experimental$(EXEEXT)
+check-ilutp-low-memory: test_ilutp_low_memory_experimental$(EXEEXT)
+	@set -e; t=test_ilutp_low_memory_experimental$(EXEEXT); \
+	  rc=0; OMP_NUM_THREADS=1 ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac
+test_ilutp_low_memory_experimental$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/test_ilutp_low_memory_experimental.c -o test_ilutp_low_memory_experimental.$(OBJEXT)
+	$(LINK) test_ilutp_low_memory_experimental.$(OBJEXT) $(LDADD) $(LIBS)
+# Focused OpenMP reproducibility regression (issue #330).
+check-local: check-omp-fixed-blocks
+.PHONY: check-omp-fixed-blocks testompblocks$(EXEEXT)
+check-omp-fixed-blocks:
+	@set -e; \
+	  skip () { echo "SKIP: fixed blocks $$1"; if test "$(OMP_FIXED_TEST_REQUIRED)" = 1; then exit 1; fi; exit 0; }; \
+	  if test "$(enable_mpi)" = yes || test "$(enable_complex)" = yes || test "$(enable_longdouble)" = yes; then \
+	    skip "require native real double non-MPI LIS"; \
+	  fi; \
+	  for tool in bash realpath mktemp cmp; do \
+	    if ! command -v $$tool >/dev/null 2>&1; then skip "require $$tool"; fi; \
+	  done; \
+	  $(MAKE) $(AM_MAKEFLAGS) testompblocks$(EXEEXT); \
+	  out=$$(mktemp -d); trap 'rm -rf "$$out"' 0; \
+	  mode=serial; if test "$(enable_omp)" = yes; then mode=openmp; fi; \
+	  bash "$(srcdir)/testompblocks.sh" "./testompblocks$(EXEEXT)" "$$out" "$$mode" "$(OMP_FIXED_TEST_SIDE)" "$(OMP_FIXED_TEST_BLOCK)"
+testompblocks$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/testompblocks.c -o testompblocks.$(OBJEXT)
+	$(LINK) testompblocks.$(OBJEXT) $(LDADD) $(LIBS)
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.

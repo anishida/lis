@@ -73,7 +73,7 @@ void lis_matvec_vbr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 				t = 0.0;
 				for(j=0;j<bn;j++)
 				{
-					t += A->D->v_value[bi][i*bn+j] * x[k+j];
+					t += A->D->v_value[bi][j*bn+i] * x[k+j];
 				}
 				y[k+i] = t;
 			}
@@ -185,7 +185,7 @@ void lis_matvech_vbr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 						t = 0.0;
 						for(j=0;j<bn;j++)
 						{
-							t += conj(A->D->v_value[bi][j*bn+i]) * x[k+j];
+							t += conj(A->D->v_value[bi][i*bn+j]) * x[k+j];
 						}
 						w[my_rank*np + k+i] += t;
 					}
@@ -234,7 +234,11 @@ void lis_matvech_vbr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 			{
 				bn = A->D->bns[i];
 				k  = A->L->row[i];
-				lis_array_matvec(bn,A->D->v_value[i],&x[k],&y[k],LIS_INS_VALUE);
+				lis_array_matvech(bn,A->D->v_value[i],&x[k],&y[k],LIS_INS_VALUE);
+			}
+			for(i=n; i<np; i++)
+			{
+				y[i] = 0.0;
 			}
 			for(bi=0;bi<nr;bi++)
 			{
@@ -272,7 +276,7 @@ void lis_matvech_vbr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 		#ifdef _OPENMP
 			nprocs = omp_get_max_threads();
 			w = (LIS_SCALAR *)lis_malloc( nprocs*np*sizeof(LIS_SCALAR),"lis_matvech_vbr::w" );
-			#pragma omp parallel private(bi,bc,bj,i,j,k,my_rank)
+			#pragma omp parallel private(bi,bc,bj,i,j,k,my_rank,t)
 			{
 				my_rank = omp_get_thread_num();
 
@@ -312,7 +316,7 @@ void lis_matvech_vbr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 			}
 			lis_free(w);
 		#else
-			for(i=0; i<n; i++)
+			for(i=0; i<np; i++)
 			{
 				y[i] = 0.0;
 			}

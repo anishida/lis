@@ -1,8 +1,25 @@
 /* GPU correctness and transfer-reuse regression. Exit 77 = no FP64 GPU. */
+/* setenv, unsetenv and strdup under -std=c11. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "../src/matvec/lis_matvec_opencl.h"
 #include "../src/matvec/lis_opencl_multigpu.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
+
+#ifndef LIS_SA_COARSE
+/* The native smoothed-aggregation cycle, as the reference for the device. */
+#undef lis_malloc
+#undef lis_free
+#define lis_malloc(n,tag) malloc(n)
+#define lis_free(p) free(p)
+#include "../src/precon/lis_mfamg_sa.h"
+#include "../src/precon/lis_mfamg_sa.inc"
+#undef lis_malloc
+#undef lis_free
+#endif
 
 static int matches(const double *y, const double *expected, int n)
 {
@@ -193,6 +210,89 @@ done:
     if(s->queue) s->cl.clFinish(s->queue);
     if(dy) s->cl.clReleaseMemObject(dy);
     if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* FP64 DOT/NRM2 uses a two-entry tree below 32768 entries and a 32-entry
+ * kernel from there. Cover block tails, several passes, several
+ * work-group widths and values that naive squaring cannot handle. */
+static int test_wide_reduction(lis_opencl_state *s)
+{
+    enum { N=131073, KINDS=11 };
+    const int lengths[]={1,31,33,4097,8193,32767,32768,32769,N};
+    const int nl=(int)(sizeof(lengths)/sizeof(lengths[0]));
+    double *x=NULL,*y=NULL,dot,norm;
+    cl_mem dx=NULL,dy=NULL;
+    cl_int err;
+    size_t widths[3],saved=0,saved_wide=0;
+    int i,j,k,w,n,ok=0;
+    x=malloc(N*sizeof(*x)); y=malloc(N*sizeof(*y));
+    if(!x || !y) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,N*sizeof(*x),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    dy=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,N*sizeof(*y),NULL,&err);
+    if(err!=CL_SUCCESS || !dy) goto done;
+    CHECK(lis_opencl_vec_nrm2(s,1,dx,&norm)); /* initialize the reduction */
+    saved=s->reduction_local;
+    saved_wide=s->reduction_wide_local;
+    CHECK(saved>0 && saved_wide>0);
+    widths[0]=saved; widths[1]=saved<2?saved:2; widths[2]=saved<16?saved:16;
+    for(k=0;k<KINDS;++k) {
+        for(j=0;j<nl;++j) {
+            long double ref=0.0L,ref_dot=0.0L,ref_abs=0.0L;
+            n=lengths[j];
+            for(i=0;i<N;++i) {
+                double v=(double)(i%23-11)+0.25;
+                y[i]=(double)(i%7-3);
+                switch(k) {
+                case 0: x[i]=v; break;
+                case 1: x[i]=v*1e300; break;
+                case 2: x[i]=v*1e-300; break;
+                case 3: x[i]=v*1e-310; break;                /* subnormal */
+                case 4: x[i]=v*(i%3==0?1e200:i%3==1?1e-200:1.0); break;
+                case 5: x[i]=i==n-1?1e307:v; break;         /* large tail */
+                case 6: x[i]=0.0; break;
+                case 7: x[i]=DBL_MAX; break;
+                case 8: x[i]=i==n-1?NAN:v; break;
+                case 9: x[i]=i==n/2?INFINITY:v; break;
+                default: x[i]=i==0?NAN:i==n-1?INFINITY:v; break;
+                }
+            }
+            for(i=0;i<n;++i) {
+                ref=hypotl(ref,(long double)x[i]);
+                if(k==0) { ref_dot+=(long double)x[i]*y[i]; ref_abs+=fabsl((long double)x[i]*y[i]); }
+            }
+            CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,n*sizeof(*x),x,0,NULL,NULL)==CL_SUCCESS);
+            CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,n*sizeof(*y),y,0,NULL,NULL)==CL_SUCCESS);
+            for(w=0;w<3;++w) {
+                s->reduction_local=widths[w];
+                s->reduction_wide_local=widths[w]<saved_wide?widths[w]:saved_wide;
+                CHECK(lis_opencl_vec_nrm2(s,n,dx,&norm));
+                /* Inf with NaN may give either; it must not look finite. */
+                if(k==10) CHECK(!isfinite(norm));
+                else if(isnan(ref)) CHECK(isnan(norm));
+                else if(isinf(ref) || ref>(long double)DBL_MAX) CHECK(isinf(norm) && norm>0);
+                else if(ref==0) CHECK(norm==0);
+                else CHECK(isfinite(norm) && fabsl((long double)norm/ref-1.0L)<=1e-11L);
+                if(k==0) {
+                    CHECK(lis_opencl_vec_dot(s,n,dx,dy,&dot));
+                    CHECK(isfinite(dot) && fabsl((long double)dot-ref_dot)<=1e-12L*(1.0L+ref_abs));
+                }
+            }
+            s->reduction_local=saved;
+            s->reduction_wide_local=saved_wide;
+        }
+    }
+    ok=1;
+    puts("PASS: wide FP64 DOT/NRM2 reductions, tails, passes, widths and extreme values");
+done:
+    if(saved) s->reduction_local=saved;
+    if(saved_wide) s->reduction_wide_local=saved_wide;
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(dy) s->cl.clReleaseMemObject(dy);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    free(y); free(x);
+    if(!ok) fprintf(stderr,"FAIL: wide FP64 reductions\n");
     return ok;
 }
 
@@ -1171,6 +1271,175 @@ done:
     return ok;
 }
 
+/* Smoothed aggregation: one device cycle against the native one, for scalar
+ * and 3x3 node blocks, every smoother degree and both storage forms. */
+static int test_amg_smoothed(lis_opencl_state *s)
+{
+    enum { M=13 };
+    const int nodes=M*M*M;
+    const double *basis[3];
+    char *old=getenv("LIS_OPENCL_MFAMG_STORAGE");
+    lis_mfamg_sa *h=NULL;
+    double *data=NULL,*b,*ref,*got,*val;
+    int *ints=NULL,*ptr,*idx,*node,bs,degree,fp32,mapped,i,j,k,c,d,ok=0;
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    if(old) old=strdup(old);
+    data=malloc((size_t)nodes*3*(6+9)*sizeof(double));ints=malloc(((size_t)nodes*3*11+1)*sizeof(int));
+    if(!data || !ints) goto done;
+    b=data;ref=b+3*nodes;got=ref+3*nodes;val=got+4*3*nodes;ptr=ints;idx=ptr+3*nodes+1;node=idx+27*nodes;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)nodes*3*sizeof(double),NULL,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)nodes*3*sizeof(double),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(bs=1;bs<=3;bs+=2) {
+        int n=nodes*bs,nnz=0;
+        for(k=0;k<M;++k) for(j=0;j<M;++j) for(i=0;i<M;++i) for(c=0;c<bs;++c) {
+            int node=(k*M+j)*M+i,at[7]={k?node-M*M:-1,j?node-M:-1,i?node-1:-1,node,
+                i<M-1?node+1:-1,j<M-1?node+M:-1,k<M-1?node+M*M:-1};
+            ptr[node*bs+c]=nnz;
+            for(d=0;d<7;++d) if(at[d]>=0) {
+                if(d!=3) { idx[nnz]=at[d]*bs+c;val[nnz++]=-1.-(node%3==at[d]%3)*.5; }
+                else { int q;for(q=0;q<bs;++q) { idx[nnz]=node*bs+q;val[nnz++]=q==c?9.1:.05; } }
+            }
+        }
+        ptr[n]=nnz;
+        for(c=0;c<bs;++c) {
+            double *mode=got+(size_t)(1+c)*3*nodes;
+            for(i=0;i<n;++i) mode[i]=i%bs==c;
+            basis[c]=mode;
+        }
+        for(i=0;i<n;++i) b[i]=(double)((i*29)%23-11)/7.;
+        /* mapped: some unknowns form nodes of their own, so slots stay empty */
+        for(i=0;i<n;++i) node[i]=i%7==0?-1:i/bs;
+        for(mapped=0;mapped<(bs>1?2:1);++mapped)
+        for(degree=1;degree<=LIS_MFAMG_SA_MAX_DEGREE;++degree) {
+            const char *why=NULL;
+            lis_opencl_mfamg_view v={0};
+            h=lis_mfamg_sa_create(n,ptr,idx,val,bs,mapped?node:NULL,bs,basis,degree,&why);
+            CHECK(h && h->nlevels>1 && !h->pos==!mapped);
+            lis_mfamg_sa_apply(h,b,ref);
+            v.sa=h;
+            if(!mapped) {
+            CHECK(lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));
+            val[nnz/2]+=1;CHECK(!lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));val[nnz/2]-=1;
+            CHECK(!lis_sa_matches_csr(&h->level[0].A,n-1,ptr,idx,val));
+            { /* a dropped entry must be noticed too */
+                int extra=0;
+                while(extra<n && h->level[0].A.val[extra]!=0) ++extra;
+                if(bs>1 && extra<n) {
+                    h->level[0].A.val[extra]=1;
+                    CHECK(!lis_sa_matches_csr(&h->level[0].A,n,ptr,idx,val));
+                    h->level[0].A.val[extra]=0;
+                }
+            }
+            }
+            for(fp32=0;fp32<2;++fp32) {
+                double worst=0,top=0;
+                CHECK(!setenv("LIS_OPENCL_MFAMG_STORAGE",fp32?"fp32":"fp64",1));
+                CHECK(lis_opencl_amg_setup(s,&v));
+                CHECK(s->amg.sa_level[0].A.fp32==fp32);
+                CHECK(s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,(size_t)n*sizeof(double),b,0,NULL,NULL)==CL_SUCCESS);
+                CHECK(lis_opencl_amg_apply(s,n,db,dx) && lis_opencl_amg_coarse_ok(s));
+                CHECK(!lis_opencl_amg_apply(s,n-1,db,dx) && !lis_opencl_amg_apply(s,n,db,db));
+                CHECK(s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,(size_t)n*sizeof(double),got,0,NULL,NULL)==CL_SUCCESS);
+                for(i=0;i<n;++i) {
+                    if(fabs(ref[i])>top) top=fabs(ref[i]);
+                    if(!(fabs(got[i]-ref[i])<=worst)) worst=fabs(got[i]-ref[i]);
+                }
+                CHECK(top>0 && worst<=(fp32?1e-5:1e-11)*top);
+                lis_opencl_amg_destroy(s);
+            }
+            lis_mfamg_sa_free(h);h=NULL;
+        }
+    }
+    puts("PASS: MFAMG smoothed aggregation on the device against the native cycle");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    lis_mfamg_sa_free(h);
+    if(old) setenv("LIS_OPENCL_MFAMG_STORAGE",old,1); else unsetenv("LIS_OPENCL_MFAMG_STORAGE");
+    free(old);free(data);free(ints);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* One V-cycle with SELL levels against the scalar CSR levels. Rows have
+ * different lengths; padding is present and one matrix is out of binary32. */
+static int test_amg_sell_levels(lis_opencl_state *s)
+{
+    enum { N=1500, NC=60 };
+    static int ptr[N+1],idx[N*9],agg[N];
+    static double val[N*9],d[N],p[N],b[N],ref[N],got[N],lu[NC*NC];
+    static int pivots[NC];
+    static const char *const spmv[]={"scalar","sell","sell","sell"};
+    static const char *const storage[]={"fp64","fp64","fp32","fp32"};
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    char *old_spmv=getenv("LIS_OPENCL_MFAMG_SPMV"),*old_storage=getenv("LIS_OPENCL_MFAMG_STORAGE");
+    const char *fr=getenv("LIS_OPENCL_MFAMG_FUSED_RESTRICT"),*fs=getenv("LIS_OPENCL_MFAMG_FUSED_SMOOTH");
+    int i,e,mode,nnz=0,ok=0,fused=(fr && !strcmp(fr,"1")) || (fs && !strcmp(fs,"1"));
+    if(old_spmv) old_spmv=strdup(old_spmv);
+    if(old_storage) old_storage=strdup(old_storage);
+    for(i=0;i<N;++i) {
+        int len=6+(i*7)%4;
+        ptr[i]=nnz;
+        for(e=0;e<len;++e,++nnz) {
+            idx[nnz]=e?(i+e*e*13)%N:i;
+            val[nnz]=e?-(1.0+(double)((i+e)%5))/3.0:20.0+i%3;
+        }
+        d[i]=20.0+i%3;agg[i]=i*NC/N;p[i]=0.2;b[i]=(double)(i%19-9)/7.0;
+    }
+    ptr[N]=nnz;
+    for(i=0;i<NC;++i) { lu[i*NC+i]=3.0+i%2;pivots[i]=i; }
+    v.nlevels=2;v.smooth_steps=2;v.coarse_lu=lu;v.coarse_pivots=pivots;v.context=lu;v.coarse=test_amg_coarse;
+    v.level[0].n=N;v.level[0].nc=NC;v.level[0].nnz=nnz;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].diagonal=d;v.level[0].aggregate=agg;v.level[0].prolong=p;v.level[0].omega=0.6;
+    v.level[1].n=NC;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(mode=0;mode<4;++mode) {
+        double worst=0.,top=0.;
+        CHECK(!setenv("LIS_OPENCL_MFAMG_SPMV",spmv[mode],1));
+        CHECK(!setenv("LIS_OPENCL_MFAMG_STORAGE",storage[mode],1));
+        if(mode==3) { /* exceeds binary32: FP64 values must be kept */
+            for(i=0;i<nnz;++i) val[i]*=1e200;
+            for(i=0;i<N;++i) { d[i]*=1e200;p[i]*=1e-100; }
+        }
+        CHECK(lis_opencl_amg_setup(s,&v));
+        CHECK(!s->amg.level[0].sell_c==!mode);
+        CHECK(s->amg.level[0].sell_fp32==(mode==2));
+        CHECK(!mode || fused || !s->amg.level[0].ptr);
+        CHECK(lis_opencl_amg_apply(s,N,db,dx) && lis_opencl_amg_coarse_ok(s));
+        CHECK(fused || !mode || s->amg.sell_calls>0);
+        CHECK(s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+        lis_opencl_amg_destroy(s);
+        if(!mode) { memcpy(ref,got,sizeof(ref));continue; }
+        for(i=0;i<N;++i) {
+            CHECK(isfinite(got[i]));
+            if(fabs(ref[i])>top) top=fabs(ref[i]);
+            if(fabs(got[i]-ref[i])>worst) worst=fabs(got[i]-ref[i]);
+        }
+        if(mode<3) CHECK(worst<=(mode==2?1e-6:1e-13)*top);
+    }
+    puts("PASS: MFAMG SELL levels, binary32 coefficients and range fallback");
+    ok=1;
+done:
+    lis_opencl_amg_destroy(s);
+    if(old_spmv) setenv("LIS_OPENCL_MFAMG_SPMV",old_spmv,1); else unsetenv("LIS_OPENCL_MFAMG_SPMV");
+    if(old_storage) setenv("LIS_OPENCL_MFAMG_STORAGE",old_storage,1); else unsetenv("LIS_OPENCL_MFAMG_STORAGE");
+    free(old_spmv);free(old_storage);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
 /* CPU reference for a deliberately nonsymmetric three-level cycle. */
 static void test_smooth_cpu(const lis_opencl_mfamg_level_view *l,
                             const double *b,double *x,int steps,int initial)
@@ -1880,6 +2149,409 @@ static cl_int CL_API_CALL test_cmd_wait_event(cl_uint count,const cl_event *ev)
     ++test_cmd_waits;test_cmd_status=CL_COMPLETE;return CL_SUCCESS;
 }
 
+/* Host-only integration probe for the shared CSR uploader. Track distinct
+ * event and mapping lifetimes, rather than only counting releases. */
+enum {
+    UP_OK, UP_NO_ENTRY, UP_ALLOC_FAIL, UP_MAP_FAIL, UP_UNMAP_FAIL,
+    UP_UNMAP_REJECTED, UP_UNMAP_NO_EVENT, UP_COPY_FAIL, UP_COPY_NO_EVENT,
+    UP_FLUSH_FAIL, UP_WAIT_READY, UP_WAIT_COPY, UP_STATUS_READY, UP_STATUS_COPY,
+    UP_WRITE_FAIL
+};
+static double upload_stage[4],upload_dst[4],upload_shadow[4];
+static int upload_ready_token,upload_copy_token;
+static size_t upload_capacity;
+static cl_mem upload_mapped;
+static int upload_fault,upload_allocs,upload_frees,upload_writes,upload_maps;
+static int upload_unmaps,upload_recoveries,upload_flushes,upload_finishes;
+static int upload_events,upload_released,upload_waited,upload_bad;
+
+static int upload_event_bit(cl_event ev)
+{
+    return ev==(cl_event)&upload_ready_token?1:ev==(cl_event)&upload_copy_token?2:0;
+}
+static cl_mem CL_API_CALL upload_alloc(cl_context c,cl_mem_flags f,size_t n,void *p,cl_int *err)
+{
+    (void)c;
+    ++upload_allocs;
+    *err=CL_OUT_OF_RESOURCES;
+    if(upload_fault==UP_ALLOC_FAIL)return NULL;
+    if(!n || n>sizeof(upload_stage) || upload_capacity || p ||
+       f!=(CL_MEM_ALLOC_HOST_PTR|CL_MEM_READ_ONLY)) {
+        upload_bad=1;return NULL;
+    }
+    upload_capacity=n;
+    *err=CL_SUCCESS;
+    return (cl_mem)upload_stage;
+}
+static cl_int CL_API_CALL upload_free(cl_mem m)
+{
+    if(m!=(cl_mem)upload_stage || !upload_capacity || upload_mapped==m) {
+        upload_bad=1;return CL_INVALID_MEM_OBJECT;
+    }
+    ++upload_frees;upload_capacity=0;
+    return CL_SUCCESS;
+}
+static void *CL_API_CALL upload_map(cl_command_queue q,cl_mem m,cl_bool block,
+    cl_map_flags flags,size_t off,size_t n,cl_uint count,const cl_event *wait,
+    cl_event *ev,cl_int *err)
+{
+    (void)q;
+    ++upload_maps;
+    *err=CL_MAP_FAILURE;
+    if(upload_fault==UP_MAP_FAIL)return NULL;
+    if(upload_mapped || !block || flags!=CL_MAP_WRITE_INVALIDATE_REGION ||
+       off || !n || count || wait || ev ||
+       (m==(cl_mem)upload_stage?n>upload_capacity:
+        m!=(cl_mem)upload_dst || n>sizeof(upload_dst))) {
+        upload_bad=1;return NULL;
+    }
+    upload_mapped=m;*err=CL_SUCCESS;
+    return (void *)m;
+}
+static cl_int CL_API_CALL upload_unmap(cl_command_queue q,cl_mem m,void *p,
+    cl_uint count,const cl_event *wait,cl_event *ev)
+{
+    (void)q;
+    ++upload_unmaps;
+    if(!ev)++upload_recoveries;
+    if(!upload_mapped || m!=upload_mapped || p!=(void *)m || count || wait) {
+        upload_bad=1;return CL_INVALID_VALUE;
+    }
+    if(upload_fault==UP_UNMAP_REJECTED || (upload_fault==UP_UNMAP_FAIL && ev))
+        return CL_OUT_OF_RESOURCES;
+    upload_mapped=NULL;
+    if(ev && upload_fault!=UP_UNMAP_NO_EVENT) {
+        *ev=(cl_event)&upload_ready_token;upload_events|=1;
+    }
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_copy(cl_command_queue q,cl_mem src,cl_mem dst,
+    size_t a,size_t b,size_t n,cl_uint count,const cl_event *wait,cl_event *ev)
+{
+    (void)q;
+    if(upload_mapped || src!=(cl_mem)upload_stage || dst!=(cl_mem)upload_dst ||
+       a || b || !n || n>upload_capacity || count!=1 ||
+       !wait || upload_event_bit(*wait)!=1 || !(upload_events&1) ||
+       (upload_released&1) || !ev) {
+        upload_bad=1;return CL_INVALID_VALUE;
+    }
+    if(upload_fault==UP_COPY_FAIL)return CL_OUT_OF_RESOURCES;
+    memcpy((void *)dst,(void *)src,n);
+    if(upload_fault!=UP_COPY_NO_EVENT) {
+        *ev=(cl_event)&upload_copy_token;upload_events|=2;
+    }
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_write(cl_command_queue q,cl_mem dst,cl_bool block,
+    size_t off,size_t n,const void *src,cl_uint count,const cl_event *wait,cl_event *ev)
+{
+    (void)q;
+    ++upload_writes;
+    if(upload_mapped || dst!=(cl_mem)upload_dst || !block || off ||
+       !n || n>sizeof(upload_dst) || !src || count || wait || ev) {
+        upload_bad=1;return CL_INVALID_VALUE;
+    }
+    if(upload_fault==UP_WRITE_FAIL)return CL_OUT_OF_RESOURCES;
+    memcpy((void *)dst,src,n);
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_flush(cl_command_queue q)
+{
+    (void)q;
+    ++upload_flushes;
+    return upload_fault==UP_FLUSH_FAIL?CL_OUT_OF_RESOURCES:CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_finish(cl_command_queue q)
+{
+    (void)q;
+    ++upload_finishes;return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_queue_release(cl_command_queue q)
+{
+    (void)q;return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_wait(cl_uint n,const cl_event *ev)
+{
+    int bit=ev?upload_event_bit(*ev):0;
+    if(n!=1 || !bit || !(upload_events&bit) || (upload_released&bit)) {
+        upload_bad=1;return CL_INVALID_EVENT;
+    }
+    if((bit==1 && upload_fault==UP_WAIT_READY) ||
+       (bit==2 && upload_fault==UP_WAIT_COPY))
+        return CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+    upload_waited|=bit;
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_status(cl_event ev,cl_event_info info,
+    size_t size,void *out,size_t *ret)
+{
+    int bit=upload_event_bit(ev);
+    if(!bit || !(upload_waited&bit) || (upload_released&bit) ||
+       info!=CL_EVENT_COMMAND_EXECUTION_STATUS || size!=sizeof(cl_int) || !out) {
+        upload_bad=1;return CL_INVALID_VALUE;
+    }
+    *(cl_int *)out=((bit==1 && upload_fault==UP_STATUS_READY) ||
+                   (bit==2 && upload_fault==UP_STATUS_COPY))?-1:CL_COMPLETE;
+    if(ret)*ret=sizeof(cl_int);
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL upload_release(cl_event ev)
+{
+    int bit=upload_event_bit(ev);
+    if(!bit || !(upload_events&bit) || (upload_released&bit)) {
+        upload_bad=1;return CL_INVALID_EVENT;
+    }
+    upload_released|=bit;
+    return CL_SUCCESS;
+}
+static void upload_setup(lis_opencl_state *s,int mode,int fault)
+{
+    memset(s,0,sizeof(*s));
+    memset(upload_shadow,0,sizeof(upload_shadow));
+    memset(upload_dst,0,sizeof(upload_dst));
+    upload_fault=fault;upload_capacity=0;upload_mapped=NULL;
+    upload_allocs=upload_frees=upload_writes=upload_maps=0;
+    upload_unmaps=upload_recoveries=upload_flushes=upload_finishes=0;
+    upload_events=upload_released=upload_waited=upload_bad=0;
+    s->csr_upload_mode=mode;
+    /* Non-NULL identity token for mock teardown, never a real OpenCL queue. */
+    s->queue=(cl_command_queue)s;
+    s->sizes[2]=sizeof(double);
+    s->buffers[2]=(cl_mem)upload_dst;
+    s->shadow[2]=(unsigned char *)upload_shadow;
+    s->cl.clCreateBuffer=upload_alloc;
+    s->cl.clReleaseMemObject=upload_free;
+    s->cl.clEnqueueMapBuffer=fault==UP_NO_ENTRY?NULL:upload_map;
+    s->cl.clEnqueueUnmapMemObject=upload_unmap;
+    s->cl.clEnqueueCopyBuffer=upload_copy;
+    s->cl.clEnqueueWriteBuffer=upload_write;
+    s->cl.clFlush=upload_flush;
+    s->cl.clFinish=upload_finish;
+    s->cl.clReleaseCommandQueue=upload_queue_release;
+    s->cl.clWaitForEvents=upload_wait;
+    s->cl.clGetEventInfo=upload_status;
+    s->cl.clReleaseEvent=upload_release;
+}
+
+/* Preserve the one-allocation memory bound on a rejected growth, and do
+ * not repeatedly allocate/map for the same or a larger rejected size.
+ * A smaller request can still succeed, and remains usable after a larger
+ * request is routed directly to the blocking-write fallback. */
+static int test_upload_staging_rejections(void)
+{
+    const double input[]={42.,43.,44.,45.};
+    const size_t rejected=2*sizeof(double);
+    for(int scenario=0;scenario<3;++scenario) {
+        lis_opencl_state s;
+        int allocs,frees,maps;
+        /* Allocation failure on growth, map failure on growth, and map
+         * failure while reusing an existing staging allocation. */
+        upload_setup(&s,LIS_CL_CSR_UPLOAD_STAGE,UP_OK);
+        if(scenario==2)s.sizes[2]=rejected;
+        if(!lis_opencl_upload_matrix(&s,2,input) || upload_allocs!=1 ||
+           upload_maps!=1 || s.csr_staging_rejected_bytes)return 0;
+        upload_events=upload_released=upload_waited=0;
+        s.sizes[2]=rejected;s.valid[2]=0;
+        upload_fault=scenario==0?UP_ALLOC_FAIL:UP_MAP_FAIL;
+        allocs=scenario==2?1:2;
+        frees=scenario==1?2:1;
+        maps=scenario==0?1:2;
+        if(!lis_opencl_upload_matrix(&s,2,input+1) || !s.valid[2] ||
+           s.disabled || s.csr_staging || s.csr_staging_capacity ||
+           s.csr_staging_rejected_bytes!=rejected || upload_allocs!=allocs ||
+           upload_frees!=frees || upload_maps!=maps || upload_writes!=1 ||
+           memcmp(upload_dst,input+1,rejected) ||
+           memcmp(upload_shadow,input+1,rejected) || upload_bad)return 0;
+
+        /* Even if the driver recovers, the same and larger sizes must
+         * use write without extra allocation or map attempts. */
+        upload_fault=UP_OK;
+        if(!lis_opencl_upload_matrix(&s,2,input) || upload_writes!=2 ||
+           upload_allocs!=allocs || upload_maps!=maps)return 0;
+        s.sizes[2]=sizeof(input);s.valid[2]=0;
+        if(!lis_opencl_upload_matrix(&s,2,input) || upload_writes!=3 ||
+           upload_allocs!=allocs || upload_maps!=maps ||
+           memcmp(upload_dst,input,sizeof(input)))return 0;
+
+        s.sizes[2]=sizeof(double);s.valid[2]=0;
+        if(!lis_opencl_upload_matrix(&s,2,input+2) || upload_writes!=3 ||
+           upload_allocs!=allocs+1 || upload_maps!=maps+1 ||
+           s.csr_staging_capacity!=sizeof(double) ||
+           upload_dst[0]!=input[2] || upload_shadow[0]!=input[2] ||
+           upload_released!=3 || upload_bad)return 0;
+        s.sizes[2]=rejected;s.valid[2]=0;
+        if(!lis_opencl_upload_matrix(&s,2,input+1) || upload_writes!=4 ||
+           upload_allocs!=allocs+1 || upload_maps!=maps+1 ||
+           upload_frees!=frees || s.csr_staging_capacity!=sizeof(double) ||
+           s.csr_staging_rejected_bytes!=rejected || s.matrix_uploads!=6 ||
+           memcmp(upload_dst,input+1,rejected) ||
+           memcmp(upload_shadow,input+1,rejected))return 0;
+        /* The mock borrows destination/shadow arrays; teardown owns staging. */
+        s.buffers[2]=NULL;s.shadow[2]=NULL;
+        lis_opencl_state_destroy(&s);
+        if(upload_frees!=frees+1 || upload_capacity || upload_bad ||
+           s.csr_staging || s.csr_staging_capacity ||
+           s.csr_staging_rejected_bytes)return 0;
+    }
+    return 1;
+}
+
+static int test_upload_modes(void)
+{
+    lis_opencl_state s;
+    const double input[]={42.,43.,44.,45.};
+    double row_shadow=0;
+    if(lis_opencl_csr_upload_policy(NULL)!=LIS_CL_CSR_UPLOAD_WRITE ||
+       lis_opencl_csr_upload_policy("")!=LIS_CL_CSR_UPLOAD_WRITE ||
+       lis_opencl_csr_upload_policy("garbage")!=LIS_CL_CSR_UPLOAD_WRITE ||
+       lis_opencl_csr_upload_policy("write")!=LIS_CL_CSR_UPLOAD_WRITE ||
+       lis_opencl_csr_upload_policy("map")!=LIS_CL_CSR_UPLOAD_MAP ||
+       lis_opencl_csr_upload_policy("stage")!=LIS_CL_CSR_UPLOAD_STAGE)return 0;
+    for(int mode=LIS_CL_CSR_UPLOAD_WRITE;mode<=LIS_CL_CSR_UPLOAD_STAGE;++mode) {
+        int stage=mode==LIS_CL_CSR_UPLOAD_STAGE;
+        for(int fault=UP_OK;fault<=UP_WRITE_FAIL;++fault) {
+            int success,write,late,expect_events;
+            /* A blocking write has no map, unmap, copy or wait failure. */
+            if(mode==LIS_CL_CSR_UPLOAD_WRITE && fault!=UP_OK && fault!=UP_WRITE_FAIL)continue;
+            if(mode!=LIS_CL_CSR_UPLOAD_WRITE && fault==UP_WRITE_FAIL)continue;
+            /* Allocation and copy failures only apply to staging. */
+            if(!stage && (fault==UP_ALLOC_FAIL || fault==UP_COPY_FAIL ||
+                fault==UP_COPY_NO_EVENT || fault==UP_WAIT_COPY || fault==UP_STATUS_COPY))continue;
+            upload_setup(&s,mode,fault);
+            /* Start with a valid old snapshot, and require invalidation on a failure. */
+            s.valid[2]=1;
+            late=fault>=UP_UNMAP_FAIL && fault<=UP_STATUS_COPY;
+            success=!late && fault!=UP_WRITE_FAIL;
+            write=mode==LIS_CL_CSR_UPLOAD_WRITE || fault==UP_NO_ENTRY ||
+                  fault==UP_ALLOC_FAIL || fault==UP_MAP_FAIL;
+            expect_events=write || fault==UP_UNMAP_FAIL || fault==UP_UNMAP_REJECTED ||
+                          fault==UP_UNMAP_NO_EVENT?0:
+                          stage && fault!=UP_COPY_FAIL && fault!=UP_COPY_NO_EVENT?3:1;
+            if(lis_opencl_upload_matrix(&s,2,input)!=success ||
+               s.valid[2]!=success || s.matrix_uploads!=(size_t)success ||
+               s.disabled!=late || upload_writes!=write ||
+               upload_events!=expect_events || upload_released!=expect_events ||
+               upload_finishes!=late || upload_bad)return 0;
+            if(success && (upload_shadow[0]!=input[0] || upload_dst[0]!=input[0]))return 0;
+            if(s.csr_staging_rejected_bytes!=
+               (stage && (fault==UP_ALLOC_FAIL || fault==UP_MAP_FAIL)?sizeof(double):0))return 0;
+            if(fault==UP_UNMAP_FAIL &&
+               (upload_unmaps!=2 || upload_recoveries!=1 || upload_mapped))return 0;
+            if(fault==UP_UNMAP_NO_EVENT && (upload_unmaps!=1 || upload_recoveries))return 0;
+            if(late && lis_opencl_upload_matrix(&s,2,input))return 0;
+            if(fault==UP_UNMAP_REJECTED) {
+                if(upload_unmaps!=2 || upload_recoveries!=1 ||
+                   !upload_mapped || s.csr_mapped_ptr!=(void *)upload_mapped ||
+                   s.csr_mapped_buffer!=upload_mapped)return 0;
+                /* Simulate the runtime recovering at the real teardown
+                 * retry. The destination and shadow are borrowed test
+                 * arrays and must not be released by the destructor. */
+                upload_fault=UP_OK;
+                s.buffers[2]=NULL;s.shadow[2]=NULL;
+                lis_opencl_state_destroy(&s);
+                if(upload_unmaps!=3 || upload_recoveries!=2 ||
+                   upload_finishes!=2 || upload_mapped || s.csr_mapped_ptr ||
+                   upload_capacity || upload_bad || upload_frees!=stage)return 0;
+                continue;
+            }else if(fault!=UP_UNMAP_FAIL && upload_recoveries)return 0;
+            if(upload_mapped || s.csr_mapped_ptr || upload_bad)return 0;
+            lis_opencl_csr_staging_release(&s);
+            if(upload_capacity || upload_bad ||
+               upload_frees!=upload_allocs-(fault==UP_ALLOC_FAIL))return 0;
+        }
+    }
+    /* A valid identical snapshot skips the upload; changed values reuse the
+     * staging buffer, then a larger transfer grows it exactly once. */
+    upload_setup(&s,LIS_CL_CSR_UPLOAD_STAGE,UP_OK);
+    if(!lis_opencl_upload_matrix(&s,2,input) || !lis_opencl_upload_matrix(&s,2,input) ||
+       s.matrix_uploads!=1 || upload_allocs!=1 || upload_maps!=1)return 0;
+    upload_events=upload_released=upload_waited=0;
+    if(!lis_opencl_upload_matrix(&s,2,input+1) || s.matrix_uploads!=2 ||
+       upload_allocs!=1 || upload_maps!=2 || upload_dst[0]!=input[1])return 0;
+    upload_events=upload_released=upload_waited=0;
+    s.sizes[2]=sizeof(input);s.valid[2]=0;
+    if(!lis_opencl_upload_matrix(&s,2,input) || s.matrix_uploads!=3 ||
+       upload_allocs!=2 || upload_frees!=1 ||
+       memcmp(upload_dst,input,sizeof(input)) || memcmp(upload_shadow,input,sizeof(input)))return 0;
+    upload_events=upload_released=upload_waited=0;
+    s.sizes[0]=sizeof(row_shadow);s.buffers[0]=(cl_mem)upload_dst;
+    s.shadow[0]=(unsigned char *)&row_shadow;
+    s.staged_structure_valid=1;s.spmv_vector_rows=1;
+    if(!lis_opencl_upload_matrix(&s,0,input+1) || s.matrix_uploads!=4 ||
+       upload_allocs!=2 || upload_frees!=1 || row_shadow!=input[1] ||
+       s.staged_structure_valid || s.spmv_vector_rows)return 0;
+    lis_opencl_csr_staging_release(&s);
+    if(upload_frees!=2 || upload_capacity || upload_bad)return 0;
+    /* The default mode cannot revive a disabled device, even for an
+     * identical snapshot. With a healthy state, write is unchanged. */
+    upload_setup(&s,LIS_CL_CSR_UPLOAD_WRITE,UP_OK);
+    if(!lis_opencl_upload_matrix(&s,2,input) || upload_writes!=1 ||
+       !s.valid[2] || s.matrix_uploads!=1)return 0;
+    s.disabled=1;
+    if(lis_opencl_upload_matrix(&s,2,input) ||
+       lis_opencl_upload_matrix(&s,2,input+1) || upload_writes!=1 ||
+       upload_maps || upload_allocs || s.matrix_uploads!=1 ||
+       !s.valid[2] || upload_shadow[0]!=input[0] ||
+       upload_dst[0]!=input[0] || upload_bad)return 0;
+    if(!test_upload_staging_rejections())return 0;
+    puts("PASS: CSR upload policy, write guard, snapshot reuse, staging growth/rejection, events and recovery");
+    return 1;
+}
+
+static int nd_count;
+static size_t nd_limit;
+static struct { size_t offset,global,local; int event; } nd_log[4];
+static cl_int CL_API_CALL test_ndrange_driver(cl_command_queue q,cl_kernel k,
+    cl_uint dim,const size_t *offset,const size_t *global,const size_t *local,
+    cl_uint count,const cl_event *wait,cl_event *event)
+{
+    (void)q;(void)k;(void)count;(void)wait;
+    if(nd_count>=4 || dim!=1 || !global) return CL_INVALID_VALUE;
+    if(local && nd_limit && *local>nd_limit) return CL_INVALID_WORK_GROUP_SIZE;
+    nd_log[nd_count].offset=offset?*offset:0;
+    nd_log[nd_count].global=*global;
+    nd_log[nd_count].local=local?*local:0;
+    nd_log[nd_count].event=event!=NULL;
+    ++nd_count;
+    return CL_SUCCESS;
+}
+
+#define ND_IS(i,o,g,l,e) (nd_log[i].offset==(o) && nd_log[i].global==(g) && \
+                          nd_log[i].local==(l) && nd_log[i].event==(e))
+static int test_ndrange_grouping(void)
+{
+    size_t prime=146347,exact=256,small=255,given=17;
+    cl_event event;
+    if(lis_cl_parse_local_size(NULL)!=64 || lis_cl_parse_local_size("")!=64 ||
+       lis_cl_parse_local_size("0")!=0 || lis_cl_parse_local_size("128")!=128 ||
+       lis_cl_parse_local_size("x")!=64 || lis_cl_parse_local_size("1000")!=64)
+        return 0;
+    /* The next lis_cl_load() installs the real driver entry again. */
+    lis_cl_ndrange_driver=test_ndrange_driver;
+    lis_cl_local_size=64;
+    nd_count=0;nd_limit=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&prime,NULL,0,NULL,&event) || nd_count!=2 ||
+       !ND_IS(0,0,146304,64,0) || !ND_IS(1,146304,43,43,1)) return 0;
+    nd_count=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&exact,NULL,0,NULL,&event) || nd_count!=1 ||
+       !ND_IS(0,0,256,64,1)) return 0;
+    nd_count=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&small,NULL,0,NULL,NULL) || nd_count!=1 ||
+       !ND_IS(0,0,255,0,0)) return 0;
+    nd_count=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&prime,&given,0,NULL,NULL) || nd_count!=1 ||
+       !ND_IS(0,0,146347,17,0)) return 0;
+    nd_count=0;nd_limit=32;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&prime,NULL,0,NULL,NULL) || nd_count!=1 ||
+       !ND_IS(0,0,146347,0,0)) return 0;
+    nd_count=0;nd_limit=0;lis_cl_local_size=0;
+    if(lis_cl_ndrange(NULL,NULL,1,NULL,&prime,NULL,0,NULL,NULL) || nd_count!=1 ||
+       !ND_IS(0,0,146347,0,0)) return 0;
+    puts("PASS: kernel launches without a work-group size");
+    return 1;
+}
+#undef ND_IS
+
 static int test_ilu_arg_calls;
 static cl_int CL_API_CALL test_ilu_set_arg(cl_kernel k,cl_uint index,size_t bytes,const void *arg)
 {
@@ -2023,16 +2695,18 @@ static int test_discovery_failure(void)
 {
     lis_opencl_state s={0},other={0};
     int ok=0;
+    int upload_policy=lis_opencl_csr_upload_policy(getenv("LIS_OPENCL_CSR_UPLOAD"));
     discovery_loads=discovery_selects=discovery_load_ok=0;
     if(lis_opencl_state_init_ordinal_impl(&s,-2,test_discovery_load,test_discovery_select) ||
-       !s.disabled || s.cl.handle || discovery_loads!=1 || discovery_selects!=0) goto done;
+       !s.disabled || s.cl.handle || discovery_loads!=1 || discovery_selects!=0 ||
+       s.csr_upload_mode!=upload_policy) goto done;
     discovery_load_ok=1;
     if(lis_opencl_state_init_ordinal_impl(&s,-2,test_discovery_load,test_discovery_select) ||
        lis_opencl_state_init(&s) || discovery_loads!=1 || discovery_selects!=0) goto done;
     /* An independent device state is not poisoned by the first failure. */
     if(lis_opencl_state_init_ordinal_impl(&other,3,test_discovery_load,test_discovery_select) ||
        !other.disabled || other.cl.handle || discovery_loads!=2 || discovery_selects!=1 ||
-       discovery_ordinal!=3) goto done;
+       discovery_ordinal!=3 || other.csr_upload_mode!=upload_policy) goto done;
     if(lis_opencl_state_init_ordinal_impl(&other,3,test_discovery_load,test_discovery_select) ||
        discovery_loads!=2 || discovery_selects!=1) goto done;
     lis_opencl_state_destroy(&s);
@@ -2934,6 +3608,26 @@ static int test_spmv_sell(lis_opencl_state *s)
             for(j=0;j<4;++j) if(mirror[j]!=s->sell_buffers[j]) goto done;
         }
     }
+    /* The row lengths differ inside some slices after the shift above, so
+     * there is padding. Poison every padding value on the device: the kernel
+     * must not read one. */
+    {
+        size_t k,slots=(size_t)s->sell_slots;
+        double *poison=slots>(size_t)nnz?malloc(slots*sizeof(double)):NULL;
+        int good;
+        if(!poison) goto done;
+        for(k=0;k<slots;++k) poison[k]=NAN;
+        for(j=0;j<nnz;++j)
+            poison[s->sell_csr_to_slot[j]]=s->sell_host_values[s->sell_csr_to_slot[j]];
+        good=s->cl.clEnqueueWriteBuffer(s->queue,s->sell_buffers[3],CL_TRUE,0,
+                 slots*sizeof(double),poison,0,NULL,NULL)==CL_SUCCESS &&
+             lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) && matches(y,ref,N) &&
+             s->sell_calls==calls+9 &&
+             s->cl.clEnqueueWriteBuffer(s->queue,s->sell_buffers[3],CL_TRUE,0,
+                 slots*sizeof(double),s->sell_host_values,0,NULL,NULL)==CL_SUCCESS;
+        free(poison);
+        if(!good) goto done;
+    }
     /* One long row and many empty rows must exceed the padding cap.
      * Two calls must both use scalar CSR, without a new SELL build. */
     nnz=64;
@@ -2942,7 +3636,7 @@ static int test_spmv_sell(lis_opencl_state *s)
     for(j=0;j<nnz;++j) ref[N-1]+=val[j]*x[idx[j]];
     for(pass=0;pass<2;++pass)
         if(!lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) ||
-           !matches(y,ref,N) || s->sell_calls!=calls+8 ||
+           !matches(y,ref,N) || s->sell_calls!=calls+9 ||
            s->sell_builds!=builds+3 || s->sell_refreshes!=refreshes+3 ||
            s->sell_fallbacks!=falls+(size_t)pass+1 ||
            s->spmv_scalar_calls!=scalar+(size_t)pass+1)
@@ -3015,6 +3709,23 @@ static int test_sell_host_refresh(void)
        m.offset || m.row || m.col || m.value || m.csr_to_sell) goto done;
     ptr[0]=1;
     if(lis_sell_pack(&m,N,64,ptr,col,value,32,256)) goto done;
+    /* the size bound: one entry per row, refused below its estimate */
+    for(i=0;i<=N;++i) ptr[i]=i;
+    if(lis_sell_pack_bounded(&m,N,N,ptr,col,value,32,256,1024) || m.offset || m.value ||
+       !lis_sell_pack_bounded(&m,N,N,ptr,col,value,32,256,LIS_SELL_DEFAULT_BYTES))
+        goto done;
+    {
+        const uint64_t mib=1024*1024,gib=1024*mib;
+        if(lis_opencl_sell_limit_bytes(NULL,0)!=128*mib ||
+           lis_opencl_sell_limit_bytes(NULL,256*mib)!=128*mib ||
+           /* 21.9M slots, 283k rows on a 2000 MiB device: host plus device */
+           lis_opencl_sell_limit_bytes(NULL,2000*mib)<UINT64_C(21861504)*24+UINT64_C(21718350)*4+UINT64_C(282576)*16 ||
+           lis_opencl_sell_limit_bytes("",8*gib)!=4*gib ||
+           lis_opencl_sell_limit_bytes("3",8*gib)!=3*mib ||
+           lis_opencl_sell_limit_bytes("3x",8*gib)!=4*gib ||
+           lis_opencl_sell_limit_bytes("0",8*gib)!=4*gib ||
+           lis_opencl_sell_limit_bytes("-5",8*gib)!=4*gib) goto done;
+    }
     ok=1;
 done:
     lis_sell_free(&fresh);lis_sell_free(&m);
@@ -4332,6 +5043,9 @@ int main(int argc, char **argv)
     cl_mem buffers[5];
     int rc = 1;
 
+    CHECK(test_ndrange_grouping());
+    CHECK(test_upload_modes());
+    if(argc==2 && !strcmp(argv[1],"--upload-test"))return 0;
     CHECK(!lis_opencl_csr_spmv_cached(&s, 0, 0, ptr, idx, val, x, y));
     CHECK(y[0] == 99);
     /* Pure policy tests, including the exact auto threshold. */
@@ -4649,6 +5363,7 @@ int main(int argc, char **argv)
     CHECK(s.matrix_uploads == 9);
     CHECK(test_device_blas(&s));
     CHECK(test_scaled_dot_norm(&s));
+    CHECK(test_wide_reduction(&s));
     CHECK(test_axpy_norm(&s));
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));
@@ -4657,6 +5372,8 @@ int main(int argc, char **argv)
     { const char *opt=getenv("LIS_OPENCL_ILU_COOPERATIVE");
       if(opt && !strcmp(opt,"1")) CHECK(test_ilu_cooperative(&s)); }
     CHECK(test_amg_cycle(&s));
+    CHECK(test_amg_sell_levels(&s));
+    CHECK(test_amg_smoothed(&s));
     CHECK(test_amg_fused_restrict(&s));
     CHECK(test_amg_fused_smooth(&s));
     CHECK(test_amg_multivector(&s));

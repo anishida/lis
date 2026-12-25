@@ -31,6 +31,15 @@
  *
  */
 
+/* The Win64 MinGW bounded setup uses Windows Vista+ condition
+ * variables. Set the API level before any system header is included. */
+#if defined(_WIN64) && defined(__MINGW32__) && defined(_OPENMP)
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#endif
+
 #ifdef HAVE_CONFIG_H
 	#include "lis_config.h"
 #else
@@ -49,6 +58,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <float.h>
+#include <errno.h>
 #ifdef _OPENMP
 	#include <omp.h>
 #endif
@@ -467,10 +477,67 @@ LIS_INT lis_precon_update_ilut_frozen(
 #include "lis_ilut_nested_dissection.inc"
 #include "lis_ilut_order_select.inc"
 #include "lis_ilutp_refactor.inc"
+
+/* Keep ordering implementation in the library; the in-tree FEA adapter
+ * shares exactly the same implementation as native ordered ILUT. */
+LIS_INT lis_ilut_order_select_internal(LIS_MATRIX A,LIS_INT *perm,uint64_t limit)
+{
+    return lis_ilut_nd_select(A,perm,limit);
+}
+LIS_INT lis_ilut_permute_internal(LIS_MATRIX A,LIS_MATRIX P,const LIS_INT *perm,
+    const LIS_INT *inv,const LIS_SCALAR *weights,const LIS_SCALAR *colweights)
+{
+    return lis_ilut_md_permute(A,P,perm,inv,weights,colweights);
+}
 #else
+/* Same private link symbols on unsupported builds; no access to inputs. */
+LIS_INT lis_ilut_order_select_internal(LIS_MATRIX A,LIS_INT *perm,uint64_t limit)
+{ (void)A;(void)perm;(void)limit;return LIS_ERR_NOT_IMPLEMENTED; }
+LIS_INT lis_ilut_permute_internal(LIS_MATRIX A,LIS_MATRIX P,const LIS_INT *perm,
+    const LIS_INT *inv,const LIS_SCALAR *weights,const LIS_SCALAR *colweights)
+{ (void)A;(void)P;(void)perm;(void)inv;(void)weights;(void)colweights;return LIS_ERR_NOT_IMPLEMENTED; }
 LIS_INT lis_ilutp_refresh_attached(LIS_SOLVER s,LIS_PRECON p) { (void)s;(void)p;return LIS_ERR_NOT_IMPLEMENTED; }
 void lis_ilutp_destroy_attached(LIS_PRECON p) { (void)p; }
 #endif
+
+int lis_ilutp_bounded_cpu_supported_internal(void)
+{
+#if defined(LIS_ILUTP_BOUNDED_PARALLEL_ENABLED) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    return sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8;
+#else
+    return 0;
+#endif
+}
+
+int lis_ilutp_bounded_profile_supported_internal(void)
+{
+#ifdef LIS_ENABLE_OPENCL
+    return 0;
+#else
+    return lis_ilutp_bounded_cpu_supported_internal();
+#endif
+}
+
+/* Total priority among OBSERVED failures: no allocation failure or hard
+ * error may be hidden by a pivot fallback or a retriable slot limit.
+ * Use numeric order solely to break ties among other hard errors. */
+static int lis_ilutp_bounded_error_rank(int rc)
+{
+    switch(rc) {
+    case LIS_SUCCESS: return 0;
+    case LIS_ERR_ILUTP_BUDGET: return 1;
+    case LIS_ERR_NOT_IMPLEMENTED: return 2;
+    case LIS_BREAKDOWN: return 4;
+    case LIS_ERR_ILL_ARG: return 5;
+    case LIS_OUT_OF_MEMORY: return 6;
+    default: return 3;
+    }
+}
+int lis_ilutp_bounded_preferred_error_internal(int prior,int rc)
+{
+    int a=lis_ilutp_bounded_error_rank(prior),b=lis_ilutp_bounded_error_rank(rc);
+    return b>a || (b==a && rc<prior) ? rc : prior;
+}
 static LIS_INT
 lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
 {
@@ -519,6 +586,33 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
     inv=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"ILUT inverse permutation");
     weights=(LIS_SCALAR *)lis_malloc((size_t)n*sizeof(LIS_SCALAR),"ILUT row scales");
     if(!perm || !inv || !weights) { err=LIS_OUT_OF_MEMORY; goto cleanup; }
+    /* Identity internal ordering and scaling: build from original sorted
+       CSR directly. Keep the existing identity metadata and work vectors
+       so column-pivot semantics and adjoint apply remain unchanged. */
+    if(lis_ilutp_exp_direct(solver) && !solver->ilut_rcm &&
+       !solver->ilut_row_scale && !solver->ilut_equil && !md &&
+       solver->ilutp_enabled==LIS_ILUTP_FP64 && !solver->ilutp_full &&
+       !solver->ilutp_symbolic && !solver->ilutp_reuse &&
+       solver->precon_half_mode==LIS_PRECON_HALF_OFF &&
+       sizeof(LIS_SCALAR)==8 &&
+       sizeof(LIS_INT)==4) {
+        int eligible=1;
+        for(i=0;i<n&&eligible;i++){
+            if(A->ptr[i]<0||A->ptr[i+1]<A->ptr[i]||A->ptr[i+1]>A->nnz){eligible=0;break;}
+            for(k=A->ptr[i];k<A->ptr[i+1];k++){
+                j=A->index[k];
+                if(j<0||j>=n||!isfinite((double)A->value[k])||
+                   (k>A->ptr[i]&&A->index[k-1]>=j)){eligible=0;break;}
+            }
+        }
+        if(eligible){
+            for(i=0;i<n;i++){perm[i]=i;weights[i]=1;}
+            if(lis_ilutp_exp_trace(solver))fprintf(stderr,"LIS184_DIRECT_CSR n=%d nnz=%d\n",(int)n,(int)A->nnz);
+            err=lis_precon_create_ilutp_csr(solver,precon);
+            if(err)goto cleanup;
+            goto attach;
+        }
+    }
     if(solver->ilut_equil)
     {
         colmax=(LIS_REAL *)lis_malloc((size_t)n*sizeof(LIS_REAL),
@@ -704,6 +798,7 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
         lis_precon_create_ilut_csr(solver,precon);
     solver->A=A;
     if(err) goto cleanup;
+attach:
     precon->ilut_perm=perm; perm=NULL;
     precon->ilut_row_scale=weights; weights=NULL;
     precon->ilut_col_scale=colweights; colweights=NULL;
@@ -772,6 +867,23 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 	LIS_MATRIX A,B;
 
 	LIS_DEBUG_FUNC_IN;
+
+    if(solver->ilutp_memory.configured && solver->ilutp_memory.budget){
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"-ilutp_budget requires a non-MPI real64/int32 build\n");
+        LIS_DEBUG_FUNC_OUT;
+        return LIS_ERR_NOT_IMPLEMENTED;
+#else
+        if(sizeof(LIS_SCALAR)!=8 || sizeof(LIS_INT)!=4 || !solver->A ||
+           solver->A->matrix_type!=LIS_MATRIX_CSR ||
+           solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"-ilutp_budget requires real64/int32 CSR and double solver arithmetic\n");
+            LIS_DEBUG_FUNC_OUT;
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
+#endif
+    }
 
     /* Direct packed symbolic FP32 is cold-start only. Numeric reuse
      * still requires writable FP64 numerical rows. */
@@ -863,6 +975,9 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 		   solver->precon_half_mode==LIS_PRECON_HALF_OFF &&
 		   solver->ilutp_enabled!=LIS_ILUTP_FP32 && !solver->ilutp_full &&
 		   !solver->ilutp_full_limit && !solver->ilutp_symbolic && !solver->ilutp_md && !solver->ilutp_reuse &&
+		   /* An explicit bounded ILUTP request belongs to the opt-in
+		    * ordered CSR kernel, not the unrelated block cold-start path. */
+		   !(solver->ilutp_enabled && lis_ilutp_exp_requested(solver)) &&
 		   (solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil || solver->ilutp_enabled) &&
 		   (solver->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DEFAULT ||
 		    !(solver->ilutp_enabled || solver->ilut_row_scale || solver->ilut_equil)))

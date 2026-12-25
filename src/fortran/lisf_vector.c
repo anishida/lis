@@ -231,6 +231,58 @@ void lis_vector_set_values2_f(LIS_INT *flag, LIS_INT *start, LIS_INT *count, LIS
 }
 
 #undef __FUNC__
+#define __FUNC__ "lis_vector_set_values_strided_f"
+void lis_vector_set_values_strided_f(LIS_INT *flag, LIS_INT *start, LIS_INT *stride, LIS_INT *count, LIS_SCALAR *value, LIS_VECTOR_F *v, LIS_SCALAR *scale, LIS_INT *value_start, LIS_INT *value_stride, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_set_values_strided(*flag,*start,*stride,*count,value,(LIS_VECTOR)LIS_V2P(v),*scale,*value_start,*value_stride);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_set_values_indexed_f"
+void lis_vector_set_values_indexed_f(LIS_INT *flag, LIS_INT *count, LIS_INT *index, LIS_SCALAR *value, LIS_VECTOR_F *v, LIS_SCALAR *scale, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_set_values_indexed(*flag,*count,index,value,(LIS_VECTOR)LIS_V2P(v),*scale);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_set_value_strided_f"
+void lis_vector_set_value_strided_f(LIS_INT *flag, LIS_INT *start, LIS_INT *stride, LIS_INT *count, LIS_SCALAR *alpha, LIS_VECTOR_F *v, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_set_value_strided(*flag,*start,*stride,*count,*alpha,(LIS_VECTOR)LIS_V2P(v));
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_set_values_from_vector_f"
+void lis_vector_set_values_from_vector_f(LIS_INT *flag, LIS_INT *start, LIS_INT *stride, LIS_INT *count, LIS_VECTOR_F *src, LIS_VECTOR_F *v, LIS_SCALAR *scale, LIS_INT *src_start, LIS_INT *src_stride, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_set_values_from_vector(*flag,*start,*stride,*count,(LIS_VECTOR)LIS_V2P(src),(LIS_VECTOR)LIS_V2P(v),*scale,*src_start,*src_stride);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
 #define __FUNC__ "lis_vector_get_value_f"
 void lis_vector_get_value_f(LIS_VECTOR_F *v, LIS_INT *i, LIS_SCALAR *value, LIS_INT *ierr)
 {
@@ -250,6 +302,32 @@ void lis_vector_get_values_f(LIS_VECTOR_F *v, LIS_INT *start, LIS_INT *count, LI
 	LIS_DEBUG_FUNC_IN;
 
 	*ierr = lis_vector_get_values((LIS_VECTOR)LIS_V2P(v),*start,*count,values);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_get_values_indexed_f"
+void lis_vector_get_values_indexed_f(LIS_VECTOR_F *v, LIS_INT *count, LIS_INT *index, LIS_SCALAR *values, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_get_values_indexed((LIS_VECTOR)LIS_V2P(v),*count,index,values);
+	if( *ierr )	return;
+
+	LIS_DEBUG_FUNC_OUT;
+	return;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_vector_get_values_strided_f"
+void lis_vector_get_values_strided_f(LIS_VECTOR_F *v, LIS_INT *start, LIS_INT *stride, LIS_INT *count, LIS_SCALAR *values, LIS_INT *value_start, LIS_INT *value_stride, LIS_INT *ierr)
+{
+	LIS_DEBUG_FUNC_IN;
+
+	*ierr = lis_vector_get_values_strided((LIS_VECTOR)LIS_V2P(v),*start,*stride,*count,values,*value_start,*value_stride);
 	if( *ierr )	return;
 
 	LIS_DEBUG_FUNC_OUT;

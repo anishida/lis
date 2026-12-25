@@ -148,9 +148,10 @@ void lis_matvec_csc(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 void lis_matvech_csc(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 {
 	LIS_INT i,j,js,je,jj;
-	LIS_INT np;
+	LIS_INT n,np;
 	LIS_SCALAR t;
 
+	n    = A->n;
 	np   = A->np;
 	if( A->is_splited )
 	{
@@ -158,7 +159,7 @@ void lis_matvech_csc(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 		{
 			js = A->L->ptr[i];
 			je = A->L->ptr[i+1];
-			t =  conj(A->D->value[i])*x[i];
+			t =  i<n ? conj(A->D->value[i])*x[i] : 0.0;
 			for(j=js;j<je;j++)
 			{
 				jj  = A->L->index[j];

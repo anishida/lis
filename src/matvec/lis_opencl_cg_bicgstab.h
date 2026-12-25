@@ -36,6 +36,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     const double *b, const double *r0, const double *diagonal, double *x,
     double bnrm, double tol, int maxiter, int *iterations, double *residual)
 {
+    lis_slow_guard slow={0.,0.,0};
     enum { X,R,P,Q,Z,SHADOW,H,T,NV };
     cl_mem v[NV] = {0}, d = NULL;
     double *candidate = NULL;
@@ -143,6 +144,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
             &s->bicg_spmv_dots_local,128,2,n,1)) bicg_spmv_fused=0;
 
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_ITERATIONS);
+    s->slow_iter=0;
     for (iter=1;iter<=maxiter;++iter) {
         if(lis_opencl_trial_expired(deadline)) goto done;
         if (!bicgstab) {
@@ -274,6 +276,11 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
         if (!lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
         if (norm*bnrm<=tol) goto certify;
+        if (!bicgstab && lis_slow_check(&slow,iter,norm*bnrm,tol,s->slow_limit)) {
+            s->slow_iter=iter;
+            *iterations=iter;*residual=norm*bnrm;
+            goto done;
+        }
         old=rho;
     }
     goto done;

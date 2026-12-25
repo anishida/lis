@@ -88,11 +88,24 @@ MPI_LOCALRANKID, or SLURM_LOCALID. It does not modulo-wrap when ranks
 outnumber compatible devices; an invalid or unavailable ordinal falls
 back to CPU. These settings are per process, not per thread.
 
+### Work-group size
+
+Most kernels are launched without a work-group size. The driver then derives one
+from the global size alone and can only use its divisors: on NVIDIA a prime
+number of rows runs in groups of one work-item, each occupying a whole warp. On
+a Quadro K1100M a block smoother over 146347 blocks took 60 ms per launch,
+against 3 ms for 175616 blocks of the level above. Launches of at least 256
+items are therefore split into a multiple of 64 with that group size, followed
+by the remainder. `LIS_OPENCL_LOCAL_SIZE=0` restores the driver's choice (for
+comparison), another value up to 256 replaces 64.
+
 ## Native GPU primitives and resource ownership
 
 - FP64 CSR SpMV, COPY, SCALE, AXPY, DOT, stable NRM2 and Jacobi.
 - Multi-pass reductions keep intermediate partials on GPU; only final
-  scalars reach CPU. NRM2 uses hypot instead of naive squaring.
+  scalars reach CPU. NRM2 uses hypot instead of naive squaring. From 32768
+  entries a second kernel accumulates 32 interleaved entries per work-item and
+  scales NRM2 by a power of two.
 - A solve-scoped thread-local context owns queues, compiled kernels,
   buffers, reductions and optional preconditioner plans. Nested solves
   restore the parent scope; mutable resources are released on return.
@@ -111,6 +124,87 @@ back to CPU. These settings are per process, not per thread.
   Host x and metadata are committed only after certification.
   A failed or exhausted trial restarts the CPU method from the original
   state. The speculative trial is limited independently of the CPU budget.
+
+### Experimental FP64 CSR transfers
+
+`LIS_OPENCL_CSR_UPLOAD` controls changes to row pointers (slot 0), column
+indices (1) and values (2) in the shared FP64 CSR uploader. Unchanged slots
+retain their existing snapshot within a solve. Set the environment before
+starting solves; the mode is read once per newly initialized OpenCL state.
+This setting does not change factor, vector, SELL-specific or independent
+FP32 uploads.
+
+* `write` (default, also used for unknown values) keeps blocking writes.
+* `map` maps and overwrites the destination via OpenCL.
+* `stage` maps a solve-local CL_MEM_ALLOC_HOST_PTR buffer and queues a copy
+  into the original device buffer. One staging buffer is shared by the CSR
+  slots. Growing it releases the old allocation before allocating the new
+  one, so at most one staging allocation is retained. Allow extra memory
+  for the largest uploaded slot.
+
+The map is blocking; unmap and optional copy can overlap host snapshot
+creation. Completion is checked before marking each snapshot valid. Staging
+is released at state teardown, before the idle context cache is populated.
+Even with `LIS_OPENCL_RECYCLE=1`, only eligible recycle vectors and other
+explicitly cached resources can survive a solve, not the staging allocation
+or its rejected-size policy.
+
+**Failure handling.** A missing entry point, rejected allocation or rejected
+map falls back to a blocking write. If staging allocation or mapping fails,
+that size and larger requests bypass staging for the rest of the state;
+smaller requests may still try. This avoids repeated allocation/map overhead
+after a rejection, and the next solve starts with a fresh policy. Later
+errors invalidate the slot and disable the GPU trial; the solve falls back
+to CPU. Rejected unmap commands receive a bounded recovery attempt; persistent
+driver failure can prevent complete cleanup.
+
+**Measurements.**
+With `LIS_OPENCL_VERBOSE=1`, check for `CSR upload slot=2` and the actual mode
+followed by `complete`. A mapped pointer may refer to a driver-managed copy.
+Mapping and staging can be slower than blocking writes; measure on the
+target device and driver.
+Neither mode requires, detects or guarantees PCIe Resizable BAR or zero-copy.
+
+Build from a clean LIS 2.2.0 tree after applying the patch. In MSYS2 (prefer
+UCRT64 for standard C99 size formatting) or sh:
+
+```sh
+sh configure-opencl.sh --enable-omp --disable-shared
+make -j
+make -C test test_opencl_csr bench_opencl_native
+./test/test_opencl_csr --upload-test
+export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_RECYCLE=1
+export LIS_OPENCL_PROFILE=1
+export LIS_OPENCL_BENCH_REUSE_REPEATS=6
+for update in 0 1; do
+    export LIS_OPENCL_BENCH_UPDATE_VALUES="$update"
+    for mode in write map stage; do
+        export LIS_OPENCL_CSR_UPLOAD="$mode"
+        ./test/test_opencl_csr || exit $?
+        ./test/bench_opencl_native matrix.mtx known gcrodr ilu 1e-5 >"$mode-$update.csv" 2>"$mode-$update.log" || exit $?
+    done
+done
+```
+
+Use a representative nonsingular Matrix Market system in place of matrix.mtx.
+The upload probe runs without a GPU. The full CSR test returns 77 if no
+suitable GPU is found. With `LIS_OPENCL_BENCH_UPDATE_VALUES=1`, the benchmark
+alternates the original matrix and D*A*D (positive diagonal D with entries
+1.01 to 1.03), preserving sparsity and rebuilding the known RHS and
+independent residual reference outside the solve timer. This is a controlled
+coefficient-update workload, not a representative nonlinear FEM model.
+Check the benchmark logs for resident GCRO-DR certification on each run and
+exclude mapped modes that fell back to write or failed. With resident
+profiling enabled, each successful changed-slot upload records a host
+`wall_s` interval including the transfer, staging allocation if needed,
+snapshot and completion checks (not the initial destination allocation).
+Compare these per-slot times separately from CSV whole-solve `wall_s` and
+independent residuals. Use medians after warm-up and repeat with a different
+mode order. Logging and profiling can affect timing; confirm end-to-end
+measurements with diagnostics disabled as a separate run. To measure a
+ReBAR effect separately, repeat
+the same tests with verified platform settings and the same GPU and driver.
+Rebuild statically linked clients with matching LIS headers and library.
 
 ### Limit speculative GPU work
 
@@ -138,7 +232,7 @@ without measured, certified CPU/GPU timings.
 
 ## Experimental SELL-C-sigma (FP64)
 
-`LIS_OPENCL_SPMV=sell` selects an explicit additional FP64 SpMV representation. The default CSR policy and existing auto tuner are unchanged. `LIS_OPENCL_SELL_C=16|32|64` (default 32) and `LIS_OPENCL_SELL_SIGMA` (default 256, multiple of C in C..4096) control deterministic local row-length sorting. Rows are written in original order; CSR remains authoritative and individual row accumulation order is preserved. The additional packing/mirror estimate is limited to 128 MiB and padding to 50% of nnz. Identical CSR bytes reuse the mirror; changed values scatter through an owned map and update only the SELL value buffer, structural changes repack. Preparation failure uses scalar CSR; failed enqueue rejects the trial. Fused scalar SpMV is disabled for this policy. No cross-solve mirror retention, API/ABI change, automatic SELL selection, FP32 SELL, or physical GPU speedup claim. The first qualification targets serial real FP64/int32; special halo and preconditioner kernels remain CSR. The strict test runs device SpMV/refresh/fallback and certified CG/FGMRES with original-CSR residuals. Use PoCL only for correctness, physical GPUs for timings.
+`LIS_OPENCL_SPMV=sell` keeps an additional FP64 SpMV representation next to CSR. It is the default for the resident matrix on a single device; `LIS_OPENCL_SPMV=scalar` restores CSR. MPI builds, `LIS_OPENCL_DEVICES`, and an explicit `LIS_OPENCL_CG_FUSED_SPMV=1` or `LIS_OPENCL_BICGSTAB_FUSED_SPMV=1` keep scalar CSR when `LIS_OPENCL_SPMV` is unset. The default was chosen from measurements on one NVIDIA GPU (Quadro K1100M); AMD and Intel GPUs have not been measured. Building SELL costs host time and roughly doubles the device memory used by the matrix. `LIS_OPENCL_SELL_C=16|32|64` (default 32) and `LIS_OPENCL_SELL_SIGMA` (default 256, multiple of C in C..4096) control deterministic local row-length sorting. Rows are written in original order; CSR remains authoritative and individual row accumulation order is preserved. The additional packing/mirror estimate counts host and device copies and is limited to half of the device memory (never less than 128 MiB) and padding to 50% of nnz; `LIS_OPENCL_SELL_MAX_MB` sets the limit explicitly. A rejected matrix stays on CSR, reported with `LIS_OPENCL_VERBOSE=1`. The kernel takes each row's length with its row map, so it never reads or tests a padding slot. FP32 SELL is not affected. MFAMG levels use the same kernel when the resident matrix uses SELL; `LIS_OPENCL_MFAMG_SPMV=sell|scalar` selects it separately, and the opt-in fused level kernels keep CSR. `LIS_OPENCL_MFAMG_STORAGE=fp32` stores the SELL level coefficients in binary32 (8 instead of 12 bytes per entry) with FP64 vectors and arithmetic; a level whose values do not fit keeps FP64. The outer solver and its certification stay FP64. Identical CSR bytes reuse the mirror; changed values scatter through an owned map and update only the SELL value buffer, structural changes repack. Preparation failure uses scalar CSR; failed enqueue rejects the trial. Fused scalar SpMV is disabled for this policy. No cross-solve mirror retention, API/ABI change, automatic SELL selection, FP32 SELL, or physical GPU speedup claim. The first qualification targets serial real FP64/int32; special halo and preconditioner kernels remain CSR. The strict test runs device SpMV/refresh/fallback and certified CG/FGMRES with original-CSR residuals. Use PoCL only for correctness, physical GPUs for timings.
 
 ## Experimental block CSR SpMM (FP64)
 
@@ -175,13 +269,13 @@ The existing FP32 weighted nonzero partition helper is shared with FP64, preserv
 
 ## SpMV and fused vector tuning
 
-`LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.
+`LIS_OPENCL_SPMV=scalar` assigns one work-item to each CSR row.
 `LIS_OPENCL_SPMV=group` assigns a complete work-group to a row, with
 strided nonzero traversal and a local-memory reduction. It requires at
 least two work-items. `LIS_OPENCL_SPMV=auto` chooses the group kernel for
 mean row length >=64 when supported, otherwise the scalar kernel.
 These policies apply to the resident CSR matrix and the generic local
-CSR path; MFAMG level SpMV retains its scalar kernel. The auto threshold
+CSR path; MFAMG levels use scalar CSR or SELL only. The auto threshold
 is provisional and not tuned on physical hardware.
 
 Both SpMV and vector reductions query device work-item limits, kernel
@@ -372,19 +466,30 @@ Use ordinary LIS options:
 -i bicgstab -p jacobi -scale none -print none -maxiter_noimp 0
 -i gmres    -p ilut   -scale none -print none -maxiter_noimp 0
 -i fgmres   -p mfamg  -scale none -print none -maxiter_noimp 0
+-i cg       -p mfamg  -scale none -print none -maxiter_noimp 0
 ```
 
 | Path | Implemented experimental subset |
 | --- | --- |
-| CG/PCG | Identity/Jacobi, SPD assumed, positive reciprocal diagonal |
+| CG/PCG | Identity/Jacobi/supported MFAMG V-cycle (FP64 only), SPD assumed, positive reciprocal diagonal |
 | BiCGSTAB | Identity/Jacobi/eligible ILU/ILUT(P), deterministic shadow residual |
 | GMRES | Restarted Arnoldi basis, fixed native precon, restart <= 128 |
 | FGMRES | Stored preconditioned basis, fixed native precon or supported MFAMG V-cycle; no application stop hook |
 | Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
 | ILU(k)/ILUT | Native FP64 or row-scaled binary16 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
 | ILUTP | Ordered native FP64 or packed FP32 factors, eligible native scaled FP16 factors, row/column permutations and equilibration on GPU |
+| MFAMG, smoothed aggregation | `-mfamg_smoothed_aggregation 1..4`: hierarchy built on CPU, complete V-cycle on GPU with block SELL operators (the finest one also serves the resident SpMV) and an explicit dense inverse of the last level; `LIS_OPENCL_MFAMG_STORAGE=fp32` applies; single device, serial, FP64 solvers |
 | MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense LU, sparse terminal smoother and eligible Star/Schur on GPU; singular dense fallback on CPU |
 | MPI | Local CSR GPU SpMV and opt-in distributed resident Krylov, host-staged packed halos, global scalar reductions and per-rank device selection |
+
+A near-nullspace set with `lis_solver_set_near_nullspace` keeps a solve on the
+CPU. For MFAMG it is only the interpolation basis of the hierarchy, so the
+device V-cycle can be requested with `LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1`
+(any other preconditioner and the balanced projected solve stay on the CPU).
+The option is off by default: on a Quadro K1100M this V-cycle was 2-3 times
+slower than the CPU on a 3-dof model problem with six rigid body modes. Time
+both on your device. With `LIS_OPENCL_VERBOSE=1` a requested but unsupported
+solve prints `not offloaded:` followed by the reason.
 
 The resident paths require unsplit square CSR, real FP64, 32-bit indices,
 one rank for the serial path, NRM2 convergence, no scaling, no output/history or stagnation

@@ -111,12 +111,14 @@ LIS_INT lis_input_hb_get_fmt(char *buf, LIS_INT size, LIS_INT *iter, LIS_INT *wi
 	LIS_DEBUG_FUNC_IN;
 
 	strncpy(tmp, buf, size); tmp[size] = '\0';
-	for(p=tmp;*p!='\0';p++)     *p = (char)tolower(*p);
+	for(p=tmp;*p!='\0';p++)     *p = (char)tolower((unsigned char)*p);
 	p = strchr(tmp, '(');
 	if( p!=NULL )
 	{
 		s = p+1;
-		p = strchr(s, ')'); *p = '\0';
+		p = strchr(s, ')');
+		if( p==NULL ) return LIS_FAILS;
+		*p = '\0';
 		p = strchr(s, 'i');
 		if( p==NULL )
 		{
@@ -126,7 +128,8 @@ LIS_INT lis_input_hb_get_fmt(char *buf, LIS_INT size, LIS_INT *iter, LIS_INT *wi
 				p = strchr(s, 'd');
 				if( p==NULL ) return LIS_FAILS;
 			}
-			t = strchr(s, '.'); *t = '\0';
+			t = strchr(s, '.');
+			if( t!=NULL ) *t = '\0';
 		}
 		*p = '\0'; 
 		*iter  = atoi(s);
@@ -175,7 +178,8 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 	matrix_type = A->matrix_type;
 
 	/* Line 1 */
-	if( fgets(buf, BUFSIZE, file) == NULL )
+	memset(buf,0,sizeof(buf));
+	if( lis_input_read_header(file,buf,0,0)!=LIS_SUCCESS )
 	{
 		LIS_SETERR_FIO;
 		return LIS_ERR_FILE_IO;
@@ -188,7 +192,7 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 	*/
 
 	/* Line 2 */
-	if( fgets(buf, BUFSIZE, file) == NULL )
+	if( lis_input_read_header(file,buf,0,0)!=LIS_SUCCESS )
 	{
 		LIS_SETERR_FIO;
 		return LIS_ERR_FILE_IO;
@@ -212,21 +216,22 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 	*/
 
 	/* Line 3 */
-	if( fgets(buf, BUFSIZE, file) == NULL )
+	memset(mtx,0,sizeof(mtx));
+	if( lis_input_read_header(file,buf,1,63)!=LIS_SUCCESS )
 	{
 		LIS_SETERR_FIO;
 		return LIS_ERR_FILE_IO;
 	}
 #ifdef _LONG__LONG
-	if( sscanf(buf, "%s %lld %lld %lld %lld", mtx, &NROW, &NCOL, &NNZERO, &NELTVL) != 5 )
+	if( sscanf(buf, "%63s %lld %lld %lld %lld", mtx, &NROW, &NCOL, &NNZERO, &NELTVL) != 5 )
 #else
-	if( sscanf(buf, "%s %d %d %d %d", mtx, &NROW, &NCOL, &NNZERO, &NELTVL) != 5 )
+	if( sscanf(buf, "%63s %d %d %d %d", mtx, &NROW, &NCOL, &NNZERO, &NELTVL) != 5 )
 #endif
 	{
 		LIS_SETERR_FIO;
 		return LIS_ERR_FILE_IO;
 	}
-	for(p=mtx;*p!='\0';p++)     *p = (char)tolower(*p);
+	for(p=mtx;*p!='\0';p++)     *p = (char)tolower((unsigned char)*p);
 	MXTYPE_F = mtx[0];
 	MXTYPE_S = mtx[1];
 	MXTYPE_T = mtx[2];
@@ -265,14 +270,24 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 #endif
 
 	/* Line 4 */
-	if( fgets(buf, BUFSIZE, file) == NULL )
+	memset(buf,0,sizeof(buf));
+	if( lis_input_read_header(file,buf,0,0)!=LIS_SUCCESS )
 	{
 		LIS_SETERR_FIO;
 		return LIS_ERR_FILE_IO;
 	}
+	iptr = iind = ival = wptr = wind = wval = 0;
 	lis_input_hb_get_fmt( buf    ,16,&iptr,&wptr);
 	lis_input_hb_get_fmt(&buf[16],16,&iind,&wind);
 	lis_input_hb_get_fmt(&buf[32],20,&ival,&wval);
+	if( (PTRCRD>0 && (iptr==0 || wptr<=0 || wptr>127)) ||
+	    (INDCRD>0 && (iind==0 || wind<=0 || wind>127)) ||
+	    (VALCRD>0 && (ival==0 || wval<=0 || wval>127)) )
+	{
+		LIS_SETERR_FIO;
+		return LIS_ERR_FILE_IO;
+	}
+	irhs = wrhs = 0;
 	lis_input_hb_get_fmt(&buf[52],20,&irhs,&wrhs);
 	/*
 #ifdef _LONG__LONG
@@ -287,15 +302,17 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 	/* Line 5 */
 	if( RHSCRD!=0 )
 	{
-		if( fgets(buf, BUFSIZE, file) == NULL )
+		memset(mtx,0,sizeof(mtx));
+		NRHS = NRHSIX = 0;
+		if( lis_input_read_header(file,buf,1,63)!=LIS_SUCCESS )
 		{
 			LIS_SETERR_FIO;
 			return LIS_ERR_FILE_IO;
 		}
 #ifdef _LONG__LONG
-		sscanf(buf, "%s %lld %lld", mtx, &NRHS, &NRHSIX);
+		sscanf(buf, "%63s %lld %lld", mtx, &NRHS, &NRHSIX);
 #else
-		sscanf(buf, "%s %d %d", mtx, &NRHS, &NRHSIX);
+		sscanf(buf, "%63s %d %d", mtx, &NRHS, &NRHSIX);
 #endif
 /*
 #ifdef _LONG__LONG
@@ -308,7 +325,7 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 			return LIS_ERR_FILE_IO;
 		}
 */
-		for(p=mtx;*p!='\0';p++)     *p = (char)tolower(*p);
+		for(p=mtx;*p!='\0';p++)     *p = (char)tolower((unsigned char)*p);
 		RHSTYP_F = mtx[0];
 		RHSTYP_S = mtx[1];
 		RHSTYP_T = mtx[2];
@@ -335,11 +352,13 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 	}
 
 	/* read data */
+	memset(buf,0,sizeof(buf));
 	k = 0;
 	for( i=0; i<PTRCRD; i++ )
 	{
 		if( fgets(buf, BUFSIZE, file) == NULL )
 		{
+			lis_free(ptr); lis_free(index); lis_free(value);
 			LIS_SETERR_FIO;
 			return LIS_ERR_FILE_IO;
 		}
@@ -358,6 +377,7 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 	{
 		if( fgets(buf, BUFSIZE, file) == NULL )
 		{
+			lis_free(ptr); lis_free(index); lis_free(value);
 			LIS_SETERR_FIO;
 			return LIS_ERR_FILE_IO;
 		}
@@ -376,6 +396,7 @@ LIS_INT lis_input_hb_csr(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file)
 	{
 		if( fgets(buf, BUFSIZE, file) == NULL )
 		{
+			lis_free(ptr); lis_free(index); lis_free(value);
 			LIS_SETERR_FIO;
 			return LIS_ERR_FILE_IO;
 		}

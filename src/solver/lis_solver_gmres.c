@@ -108,11 +108,36 @@ LIS_INT lis_gmres_check_params(LIS_SOLVER solver)
 }
 
 #undef __FUNC__
+
+static int lis_lazy_workspace_trace(LIS_SOLVER solver)
+{
+    const char *v=solver->krylov_lazy>=0 ? NULL : getenv("LIS_EXPERIMENTAL_TRACE");
+    return (solver->options[LIS_OPTIONS_OUTPUT]&LIS_PRINT_OUT) ||
+        (v && !strcmp(v,"1"));
+}
+/* Opt-in lazy ordinary GMRES vectors (real FP64 CPU serial/MPI-disabled).
+   Same arithmetic and restart as the eager native implementation. */
+static int lis186_lazy_gmres(LIS_SOLVER solver)
+{
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    const char *opt;
+    int enabled;
+#ifdef LIS_OPENCL_GMRES_ENABLED
+    if(solver->krylov_lazy<0)return 0; /* preserve historical host legacy behavior */
+#endif
+    opt=solver->krylov_lazy>=0 ? NULL : getenv("LIS186_LAZY_GMRES");
+    enabled=solver->krylov_lazy>=0 ? solver->krylov_lazy : (opt && !strcmp(opt,"1"));
+    return solver->precision==LIS_PRECISION_DOUBLE && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_GMRES && enabled;
+#else
+    (void)solver;return 0;
+#endif
+}
 #define __FUNC__ "lis_gmres_malloc_work"
 LIS_INT lis_gmres_malloc_work(LIS_SOLVER solver)
 {
 	LIS_VECTOR *work;
 	LIS_INT	i,j,restart,worklen,err;
+    int lazy=lis186_lazy_gmres(solver);
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -124,10 +149,12 @@ LIS_INT lis_gmres_malloc_work(LIS_SOLVER solver)
 		LIS_SETERR_MEM(worklen*sizeof(LIS_VECTOR));
 		return LIS_ERR_OUT_OF_MEMORY;
 	}
+    memset(work,0,(size_t)worklen*sizeof(*work));
 	if( solver->precision==LIS_PRECISION_DEFAULT )
 	{
 		for(i=1;i<worklen;i++)
 		{
+			if(lazy && i>3)continue;
 			err = lis_vector_duplicate(solver->A,&work[i]);
 			if( err ) break;
 		}
@@ -143,7 +170,7 @@ LIS_INT lis_gmres_malloc_work(LIS_SOLVER solver)
 	}
 	if( i<worklen )
 	{
-		for(j=1;j<i;j++) lis_vector_destroy(work[j]);
+		for(j=1;j<i;j++) if(work[j])lis_vector_destroy(work[j]);
 		lis_free(work);
 		return err;
 	}
@@ -157,7 +184,7 @@ LIS_INT lis_gmres_malloc_work(LIS_SOLVER solver)
 	}
 	if( err )
 	{
-		for(j=1;j<worklen;j++) lis_vector_destroy(work[j]);
+		for(j=1;j<worklen;j++) if(work[j])lis_vector_destroy(work[j]);
 		lis_free(work);
 		return err;
 	}
@@ -165,12 +192,13 @@ LIS_INT lis_gmres_malloc_work(LIS_SOLVER solver)
 	if( err )
 	{
 		lis_vector_destroy(work[0]);
-		for(j=1;j<worklen;j++) lis_vector_destroy(work[j]);
+		for(j=1;j<worklen;j++) if(work[j])lis_vector_destroy(work[j]);
 		lis_free(work);
 		return err;
 	}
 	solver->worklen = worklen;
 	solver->work    = work;
+    if(lazy && lis_lazy_workspace_trace(solver))fprintf(stderr,"LIS186_LAZY_BEGIN restart=%d slots=%d initial_full_vectors=3\n",(int)restart,(int)worklen);
 
 
 	LIS_DEBUG_FUNC_OUT;
@@ -304,6 +332,11 @@ LIS_INT lis_gmres(LIS_SOLVER solver)
 			if(err) goto callback_failure;
 
 			/* w = A * z */
+            if(!v[i1v]){
+                err=lis_vector_duplicate(A,&v[i1v]);
+                if(err)goto callback_failure;
+                if(lis_lazy_workspace_trace(solver))fprintf(stderr,"LIS186_LAZY_ALLOC v=%d\n",(int)i1v);
+            }
 			err = lis_matvec(A,z,v[i1v]);
 			if(err) goto callback_failure;
 
@@ -1477,11 +1510,29 @@ LIS_INT lis_fgmres_check_params(LIS_SOLVER solver)
 }
 
 #undef __FUNC__
+/* Opt-in lazy scalar FGMRES basis, CPU real non-MPI only. No change
+   to restart, arithmetic, convergence, preconditioner or default path. */
+static int lis183_lazy_fgmres(LIS_SOLVER solver)
+{
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+    const char *opt;
+    int enabled;
+#ifdef LIS_OPENCL_GMRES_ENABLED
+    if(solver->krylov_lazy<0)return 0; /* preserve historical host legacy behavior */
+#endif
+    opt=solver->krylov_lazy>=0 ? NULL : getenv("LIS183_LAZY_FGMRES");
+    enabled=solver->krylov_lazy>=0 ? solver->krylov_lazy : (opt && !strcmp(opt,"1"));
+    return solver->precision==LIS_PRECISION_DOUBLE && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES && enabled;
+#else
+    (void)solver;return 0;
+#endif
+}
 #define __FUNC__ "lis_fgmres_malloc_work"
 LIS_INT lis_fgmres_malloc_work(LIS_SOLVER solver)
 {
 	LIS_VECTOR *work;
 	LIS_INT	i,j,restart,worklen,err;
+    int lazy=lis183_lazy_fgmres(solver);
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -1493,10 +1544,12 @@ LIS_INT lis_fgmres_malloc_work(LIS_SOLVER solver)
 		LIS_SETERR_MEM(worklen*sizeof(LIS_VECTOR));
 		return LIS_ERR_OUT_OF_MEMORY;
 	}
+    memset(work,0,(size_t)worklen*sizeof(*work));
 	if( solver->precision==LIS_PRECISION_DEFAULT )
 	{
 		for(i=1;i<worklen;i++)
 		{
+            if(lazy && i!=1 && i!=restart+2)continue;
 			err = lis_vector_duplicate(solver->A,&work[i]);
 			if( err ) break;
 		}
@@ -1512,7 +1565,7 @@ LIS_INT lis_fgmres_malloc_work(LIS_SOLVER solver)
 	}
 	if( i<worklen )
 	{
-		for(j=1;j<i;j++) lis_vector_destroy(work[j]);
+		for(j=1;j<i;j++) if(work[j])lis_vector_destroy(work[j]);
 		lis_free(work);
 		return err;
 	}
@@ -1526,7 +1579,7 @@ LIS_INT lis_fgmres_malloc_work(LIS_SOLVER solver)
 	}
 	if( err )
 	{
-		for(j=1;j<worklen;j++) lis_vector_destroy(work[j]);
+		for(j=1;j<worklen;j++) if(work[j])lis_vector_destroy(work[j]);
 		lis_free(work);
 		return err;
 	}
@@ -1534,12 +1587,13 @@ LIS_INT lis_fgmres_malloc_work(LIS_SOLVER solver)
 	if( err )
 	{
 		lis_vector_destroy(work[0]);
-		for(j=1;j<worklen;j++) lis_vector_destroy(work[j]);
+		for(j=1;j<worklen;j++) if(work[j])lis_vector_destroy(work[j]);
 		lis_free(work);
 		return err;
 	}
 	solver->worklen = worklen;
 	solver->work    = work;
+    if(lazy && lis_lazy_workspace_trace(solver))fprintf(stderr,"LIS183_LAZY_BEGIN restart=%d slots=%d initial_full_vectors=2\n",(int)restart,(int)worklen);
 
 
 	LIS_DEBUG_FUNC_OUT;
@@ -1675,6 +1729,18 @@ LIS_INT lis_fgmres_with_stop(LIS_SOLVER solver,LIS_FGMRES_STOP stop,void *data)
 			i1v = i;
 			iih = (i-1)*h_dim;
 
+            /* Null slots exist only in the opt-in CPU scalar path.
+               Allocate before first access; retain for subsequent restart cycles. */
+            if(!z[iiv]){
+                err=lis_vector_duplicate(A,&z[iiv]);
+                if(err)goto callback_failure;
+                if(lis_lazy_workspace_trace(solver))fprintf(stderr,"LIS183_LAZY_ALLOC z=%d\n",(int)iiv);
+            }
+            if(!v[i1v]){
+                err=lis_vector_duplicate(A,&v[i1v]);
+                if(err)goto callback_failure;
+                if(lis_lazy_workspace_trace(solver))fprintf(stderr,"LIS183_LAZY_ALLOC v=%d\n",(int)i1v);
+            }
 			/* z = M^-1 * v */
 			time = lis_wtime();
 			err = lis_psolve(solver,v[iiv],z[iiv]);

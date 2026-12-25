@@ -1,15 +1,22 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, "pr/opencl-*"]
   pull_request:
     paths:
       - ".github/workflows/opencl-native.yml"
+      # Includes lis_opencl_gmres.h (and the other private OpenCL headers).
       - "src/matvec/lis_opencl_*.h"
       - "src/matvec/lis_matvec_opencl.h"
       - "src/matvec/lis_matvec_csr.c"
+      - "src/matvec/lis_opencl_adaptive.inc"
+      - "src/solver/lis_solver.c"
+      - "src/solver/lis_solver_options.c"
+      - "src/solver/lis_solver_gmres.c"
+      - "include/lis.h"
       - "test/test_opencl_csr.c"
       - "test/test_opencl_cg.c"
+      - "test/test_opencl_lazy.c"
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -34,8 +41,10 @@ jobs:
       - name: Build native tests without linking OpenCL
         run: |
           cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_lazy.c -ldl -lm -o /tmp/opencl-lazy
+          /tmp/opencl-lazy --policy-only
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
-          if readelf -d /tmp/opencl-csr /tmp/opencl-cg | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+          if readelf -d /tmp/opencl-csr /tmp/opencl-cg /tmp/opencl-lazy | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
           /tmp/opencl-csr --policy-only
           python3 test/test_opencl_tools.py
@@ -46,6 +55,7 @@ jobs:
           cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-policy-ubsan
           /tmp/opencl-policy-ubsan --policy-only
           OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/opencl-cg
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/opencl-cg --unified-lazy
           mkdir -p /tmp/lis-empty-icd
           export OCL_ICD_VENDORS=/tmp/lis-empty-icd
           export LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 OMP_NUM_THREADS=1
@@ -68,7 +78,66 @@ jobs:
           CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
           make -C src -j2
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_lazy.c -ldl -lm -o /tmp/opencl-lazy
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
+      - name: Verify unified per-solver device and host lazy policy
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_ADAPTIVE: "0"
+          LIS_OPENCL_PRECISION: fp64
+          LIS_OPENCL_GMRES_LAZY: "1"
+          LIS_OPENCL_GMRES_LAZY_MAX_BYTES: "0"
+          LIS_OPENCL_GMRES_BASIS_TRACE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          LIS_OPENCL_MIN_VERSION: auto
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg --unified-lazy --require-resident >/tmp/opencl-unified-lazy.log 2>&1 || { cat /tmp/opencl-unified-lazy.log; exit 1; }
+          cat /tmp/opencl-unified-lazy.log
+          # Each GMRES/FGMRES case runs lazy, eager, rejected and silent.
+          test "$(grep -c 'GMRES basis lazy=1 v=2 z=1 bytes=192 capacity=8 accepted=1' /tmp/opencl-unified-lazy.log)" = 2
+          test "$(grep -c 'GMRES basis lazy=0 v=9 z=8 bytes=1088 capacity=8 accepted=1' /tmp/opencl-unified-lazy.log)" = 2
+          test "$(grep -c 'GMRES basis lazy=1 v=1 z=1 bytes=128 capacity=8 accepted=0 budget_reject=1' /tmp/opencl-unified-lazy.log)" = 2
+          test "$(grep -c 'GMRES basis lazy=' /tmp/opencl-unified-lazy.log)" = 6
+          grep -q '^PASS: unified Krylov lazy solver policy, byte cap and fallback$' /tmp/opencl-unified-lazy.log
+      - name: Verify lazy FP64 Krylov allocation and certified CPU fallback
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          LIS_OPENCL_MIN_VERSION: auto
+          LIS_OPENCL_GMRES_TRACE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-lazy >/tmp/opencl-lazy.log 2>&1 || { cat /tmp/opencl-lazy.log; exit 1; }
+          cat /tmp/opencl-lazy.log
+          grep -q 'basis lazy=0 v=9 z=8 bytes=1088 capacity=8 accepted=1' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=2 z=1 bytes=192 capacity=8 accepted=1' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=3 z=2 bytes=320 capacity=2 accepted=1' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=5 z=4 bytes=576 capacity=8 accepted=1' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=2 z=2 bytes=256 capacity=2 accepted=0 budget_reject=1 allocation_reject=0' /tmp/opencl-lazy.log
+          grep -q 'basis lazy=1 v=2 z=2 bytes=256 capacity=2 accepted=0 budget_reject=0 allocation_reject=1' /tmp/opencl-lazy.log
+          grep -q '^PASS: FP64 scoped Krylov policy and transactional history on reused state$' /tmp/opencl-lazy.log
+          LIS_OPENCL_GMRES_CGS2=1 LIS_OPENCL_GMRES_BATCH_UPDATE=1 LIS_OPENCL_GMRES_FUSED_NORM=1 LIS_OPENCL_GMRES_REUSE_NORM=1 /tmp/opencl-lazy --optimized >/tmp/opencl-lazy-optimized.log 2>&1 || { cat /tmp/opencl-lazy-optimized.log; exit 1; }
+          cat /tmp/opencl-lazy-optimized.log
+          grep -q 'basis lazy=1 v=5 z=4 bytes=576 capacity=8 accepted=1' /tmp/opencl-lazy-optimized.log
+          grep -Eq 'GMRES/FGMRES CGS2 coefficient reads=[1-9][0-9]*' /tmp/opencl-lazy-optimized.log
+          grep -Eq 'GMRES/FGMRES batched solution update launches=[1-9][0-9]*' /tmp/opencl-lazy-optimized.log
+          grep -Eq 'GMRES/FGMRES fused AXPY/NRM2 reads=[1-9][0-9]*' /tmp/opencl-lazy-optimized.log
+          grep -Eq 'GMRES/FGMRES reused restart norm reads=[1-9][0-9]*' /tmp/opencl-lazy-optimized.log
+          LIS_OPENCL_GMRES_LAZY=1 /tmp/opencl-cg --lazy-basis --require-resident >/tmp/opencl-lazy-public.log 2>&1 || { cat /tmp/opencl-lazy-public.log; exit 1; }
+          cat /tmp/opencl-lazy-public.log
+          # --lazy-basis: 2 methods x 4 preconditioners + 2 MFAMG solves.
+          # Enforce one device trial per solve, not merely at least one lazy trial.
+          test "$(grep -c 'GMRES basis lazy=1 .*accepted=1 budget_reject=0 allocation_reject=0' /tmp/opencl-lazy-public.log)" = 10
+          grep -q '^Resident lazy-basis certifications: 10/10$' /tmp/opencl-lazy-public.log
+          LIS_OPENCL_GMRES_LAZY=1 LIS_OPENCL_GMRES_LAZY_MAX_BYTES=0 /tmp/opencl-cg --lazy-basis >/tmp/opencl-lazy-fallback.log 2>&1 || { cat /tmp/opencl-lazy-fallback.log; exit 1; }
+          cat /tmp/opencl-lazy-fallback.log
+          # Same ten fixtures; each zero-cap trial must reject exactly once.
+          test "$(grep -c 'GMRES basis lazy=1 v=0 z=0 bytes=0 .*accepted=0 budget_reject=1 allocation_reject=0' /tmp/opencl-lazy-fallback.log)" = 10
+          grep -q 'trial rejected; retrying on CPU' /tmp/opencl-lazy-fallback.log
+          grep -q 'Resident lazy-basis certifications: 0/10' /tmp/opencl-lazy-fallback.log
       - name: Verify native grouped MFAMG and OpenCL export rejection
         run: |
           make -C test testmfamgfineagg
@@ -163,11 +232,15 @@ jobs:
             test "$(grep -c "native TNS degree=$degree applications=[1-9][0-9]* launches=[1-9][0-9]*" /tmp/tns.log)" = 6
           done
           LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/opencl-cg --tns
-          LIS_OPENCL_VERBOSE=1 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --isai --require-resident >/tmp/isai.log 2>&1 || { cat /tmp/isai.log; exit 1; }
-          cat /tmp/isai.log
-          test "$(grep -c 'NATIVE_ISAI .*certification=1' /tmp/isai.log)" = 12
-          test "$(grep -c 'native ISAI selected .*exact_factor_uploads=0' /tmp/isai.log)" = 12
-          test "$(grep -c 'native ISAI applications=[1-9][0-9]* spmv_launches=[1-9][0-9]*' /tmp/isai.log)" = 12
+          # --isai: 2 matrix sizes x 2 scaling modes x 3 right-hand sides = 12 trials per mode.
+          for lazy in 0 1; do
+            LIS_OPENCL_VERBOSE=1 LIS_OPENCL_GMRES_BASIS_TRACE=1 LIS_OPENCL_GMRES_LAZY="$lazy" LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --isai --require-resident >/tmp/isai.log 2>&1 || { cat /tmp/isai.log; exit 1; }
+            cat /tmp/isai.log
+            test "$(grep -c 'NATIVE_ISAI .*certification=1' /tmp/isai.log)" = 12
+            test "$(grep -c 'native ISAI selected .*exact_factor_uploads=0' /tmp/isai.log)" = 12
+            test "$(grep -c 'native ISAI applications=[1-9][0-9]* spmv_launches=[1-9][0-9]*' /tmp/isai.log)" = 12
+            test "$(grep -c "GMRES basis lazy=$lazy .*accepted=1 budget_reject=0 allocation_reject=0" /tmp/isai.log)" = 12
+          done
           for policy in cap storage; do
             if test "$policy" = cap; then
               LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=65 /tmp/opencl-cg --isai >/tmp/isai-reject.log 2>&1 || { cat /tmp/isai-reject.log; exit 1; }
@@ -205,10 +278,13 @@ jobs:
           OMP_NUM_THREADS: "1"
           LIS_OPENCL_VERBOSE: "1"
         run: |
-          /tmp/opencl-cg --recycle --require-resident >/tmp/recycle.log 2>&1 || { cat /tmp/recycle.log; exit 1; }
+          LIS_OPENCL_GMRES_BASIS_TRACE=1 LIS_OPENCL_GMRES_LAZY=1 LIS_OPENCL_GMRES_LAZY_MAX_BYTES=0 /tmp/opencl-cg --recycle --require-resident >/tmp/recycle.log 2>&1 || { cat /tmp/recycle.log; exit 1; }
           cat /tmp/recycle.log
           test "$(grep -c 'resident GCRO-DR certified' /tmp/recycle.log)" = 4
           test "$(grep -c 'resident FGCRO-DR certified' /tmp/recycle.log)" = 6
+          # --recycle: four GCRO-DR + six FGCRO-DR certifications, one trial each.
+          test "$(grep -c 'GMRES basis lazy=0 .*accepted=1 budget_reject=0 allocation_reject=0' /tmp/recycle.log)" = 10
+          if grep -q 'GMRES basis lazy=1' /tmp/recycle.log; then exit 1; fi
           for policy in disabled budget; do
             if test "$policy" = disabled; then
               LIS_OPENCL=0 /tmp/opencl-cg --recycle >/tmp/recycle-fallback.log 2>&1 || { cat /tmp/recycle-fallback.log; exit 1; }
@@ -328,6 +404,7 @@ jobs:
           make -C src -j2
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/lis-cpu
           OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu --unified-lazy
           if readelf -d /tmp/lis-cpu | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
   mpi-kernel:
     runs-on: ubuntu-latest

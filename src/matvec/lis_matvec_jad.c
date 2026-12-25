@@ -481,134 +481,99 @@ void lis_matvec_jad(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 }
 #endif
 
-void lis_matvech_jad(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
+/* z += M^H*x for the part of M that starts at row is. ptr belongs to that part. */
+static void lis_matvech_jad_add(LIS_INT is, LIS_INT maxnzr, LIS_INT ptr[], LIS_INT row[], LIS_INT index[], LIS_SCALAR value[], LIS_SCALAR x[], LIS_SCALAR z[])
 {
-	LIS_INT i,j,k,js,je,jj;
-	LIS_INT n,np,maxnzr;
-	#ifdef _OPENMP
-		LIS_INT is,ie,my_rank,nprocs;
-		LIS_SCALAR t;
-	#endif
-	LIS_SCALAR *w;
+	LIS_INT i,j,k;
 
-	n      = A->n;
-	np     = A->np;
-	maxnzr = A->maxnzr;
-	w      = A->work;
-
-	if( A->is_splited )
+	for(j=0;j<maxnzr;j++)
 	{
+		k = is;
 		#ifdef USE_VEC_COMP
 		#pragma cdir nodep
 		#pragma _NEC ivdep
 		#endif
-		for(i=0; i<n; i++)
+		for(i=ptr[j];i<ptr[j+1];i++)
 		{
-			y[i] = conj(A->D->value[i]) * x[i];
-		}
-		for(i=0;i<A->L->maxnzr;i++)
-		{
-			k  = 0;
-			js = A->L->ptr[i];
-			je = A->L->ptr[i+1];
-			#ifdef USE_VEC_COMP
-			#pragma cdir nodep
-			#pragma _NEC ivdep
-			#endif
-			for(j=js;j<je;j++)
-			{
-				jj = A->L->index[j];
-				y[jj] += conj(A->L->value[j]) * x[A->L->row[k]];
-				k++;
-			}
-		}
-		for(i=0;i<A->U->maxnzr;i++)
-		{
-			k  = 0;
-			js = A->U->ptr[i];
-			je = A->U->ptr[i+1];
-			#ifdef USE_VEC_COMP
-			#pragma cdir nodep
-			#pragma _NEC ivdep
-			#endif
-			for(j=js;j<je;j++)
-			{
-				jj = A->U->index[j];
-				y[jj] += conj(A->U->value[j]) * x[A->U->row[k]];
-				k++;
-			}
+			z[index[i]] += conj(value[i]) * x[row[k]];
+			k++;
 		}
 	}
-	else
-	{
-		#ifdef _OPENMP
-			nprocs = omp_get_max_threads();
-			w = (LIS_SCALAR *)lis_malloc( nprocs*np*sizeof(LIS_SCALAR),"lis_matvech_jad::w" );
-			#pragma omp parallel private(i,j,t,is,ie,js,je,jj,my_rank)
-			{
-				my_rank = omp_get_thread_num();
-				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
-				memset( &w[my_rank*np], 0, np*sizeof(LIS_SCALAR) );
+}
 
-				for(j=0;j<maxnzr;j++)
-				{
-					k  = is;
-					js = A->ptr[my_rank*(maxnzr+1) + j];
-					je = A->ptr[my_rank*(maxnzr+1) + j+1];
-					#ifdef USE_VEC_COMP
-					#pragma cdir nodep
-					#pragma _NEC ivdep
-					#endif
-					for(i=js;i<je;i++)
-					{
-						w[my_rank*np + A->index[i]] += conj(A->value[i]) * x[A->row[k]];
-						k++;
-					}
-				}
-				#pragma omp barrier
-				#pragma omp for 
-				#ifdef USE_VEC_COMP
-				#pragma cdir nodep
-				#pragma _NEC ivdep
-				#endif
-				for(i=0;i<np;i++)
-				{
-					t = 0.0;
-					for(j=0;j<nprocs;j++)
-					{
-						t += w[j*np+i];
-					}
-					y[i] = t;
-				}
-			}
-				lis_free(w);
-		#else
-			#ifdef USE_VEC_COMP
-			#pragma cdir nodep
-			#pragma _NEC ivdep
-			#endif
-			for(i=0; i<np; i++)
+void lis_matvech_jad(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
+{
+	LIS_INT i,is,ie;
+	LIS_INT n,np;
+	#ifdef _OPENMP
+		LIS_INT j,my_rank,nprocs;
+		LIS_SCALAR t,*w,*z;
+	#endif
+
+	n  = A->n;
+	np = A->np;
+
+	#ifdef _OPENMP
+		nprocs = omp_get_max_threads();
+		w = (LIS_SCALAR *)lis_malloc( nprocs*np*sizeof(LIS_SCALAR),"lis_matvech_jad::w" );
+		#pragma omp parallel private(i,j,is,ie,t,z,my_rank)
+		{
+			my_rank = omp_get_thread_num();
+			LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+			z = &w[my_rank*np];
+
+			#pragma omp for
+			for(j=0;j<nprocs;j++)
 			{
-				y[i] = 0.0;
+				memset( &w[j*np], 0, np*sizeof(LIS_SCALAR) );
 			}
-			for(i=0;i<maxnzr;i++)
+			if( A->is_splited )
 			{
-				k  = 0;
-				js = A->ptr[i];
-				je = A->ptr[i+1];
-				#ifdef USE_VEC_COMP
-				#pragma cdir nodep
-				#pragma _NEC ivdep
-				#endif
-				for(j=js;j<je;j++)
+				for(i=is;i<ie;i++)
 				{
-					jj = A->index[j];
-					y[jj] += conj(A->value[j]) * x[A->row[k]];
-					k++;
+					z[i] += conj(A->D->value[i]) * x[i];
 				}
+				lis_matvech_jad_add(is,A->L->maxnzr,&A->L->ptr[my_rank*(A->L->maxnzr+1)],A->L->row,A->L->index,A->L->value,x,z);
+				lis_matvech_jad_add(is,A->U->maxnzr,&A->U->ptr[my_rank*(A->U->maxnzr+1)],A->U->row,A->U->index,A->U->value,x,z);
 			}
-		#endif
-	}
+			else
+			{
+				lis_matvech_jad_add(is,A->maxnzr,&A->ptr[my_rank*(A->maxnzr+1)],A->row,A->index,A->value,x,z);
+			}
+			#pragma omp barrier
+			#pragma omp for
+			for(i=0;i<np;i++)
+			{
+				t = 0.0;
+				for(j=0;j<nprocs;j++)
+				{
+					t += w[j*np+i];
+				}
+				y[i] = t;
+			}
+		}
+		lis_free(w);
+	#else
+		is = 0;
+		ie = n;
+		for(i=0;i<np;i++)
+		{
+			y[i] = 0.0;
+		}
+		if( A->is_splited )
+		{
+			for(i=is;i<ie;i++)
+			{
+				y[i] += conj(A->D->value[i]) * x[i];
+			}
+			lis_matvech_jad_add(is,A->L->maxnzr,A->L->ptr,A->L->row,A->L->index,A->L->value,x,y);
+			lis_matvech_jad_add(is,A->U->maxnzr,A->U->ptr,A->U->row,A->U->index,A->U->value,x,y);
+		}
+		else
+		{
+			lis_matvech_jad_add(is,A->maxnzr,A->ptr,A->row,A->index,A->value,x,y);
+		}
+	#endif
 }
 
 void lis_matvec_jad_u4_1(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])

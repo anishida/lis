@@ -381,7 +381,7 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) \
 
 
 # Included by lis_precon_mfamg.c; distribute with release archives.
-EXTRA_DIST = lis_mfamg_star_schur.inc lis_precon_ilutp.inc lis_ilut_min_degree.inc lis_ilut_nested_dissection.inc lis_ilut_order_select.inc lis_ilutp_refactor.inc lis_precon_kkt.inc lis_ilut_ras_export.h
+EXTRA_DIST = lis_csr_validate_real64.h lis_mfamg_spai.inc lis_mfamg_sa.h lis_mfamg_sa.inc lis_mfamg_star_schur.inc lis_precon_ilutp.inc lis_ilutp_bounded_parallel.inc lis_ilut_min_degree.inc lis_ilut_nested_dissection.inc lis_ilut_order_select.inc lis_ilutp_refactor.inc lis_precon_kkt.inc lis_ilut_ras_export.h
 all: all-am
 
 .SUFFIXES:

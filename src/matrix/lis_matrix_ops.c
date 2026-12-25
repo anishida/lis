@@ -846,22 +846,29 @@ LIS_INT lis_matrix_prepare_symm_diag_scaling(LIS_VECTOR D)
 }
 
 
-#ifdef USE_MPI
-/* Kept separate so the production MPI resize error path can be tested natively. */
+/* Kept separate so the production resize error path can be tested natively. */
 LIS_INT lis_matrix_scale_expand_diagonal(LIS_MATRIX A, LIS_VECTOR D)
 {
+	LIS_INT i,size,old_size;
 	LIS_SCALAR *new_value;
-	if( A->np<=D->np ) return LIS_SUCCESS;
-	new_value = (LIS_SCALAR *)lis_realloc(D->value,A->np*sizeof(LIS_SCALAR));
+
+	/* BSR and BSC matrices pad the last local and the last ghost block. */
+	size     = A->np + A->pad;
+	old_size = D->np + D->pad;
+	if( size<=old_size ) return LIS_SUCCESS;
+	new_value = (LIS_SCALAR *)lis_realloc(D->value,size*sizeof(LIS_SCALAR));
 	if( new_value==NULL )
 	{
-		LIS_SETERR_MEM(A->np*sizeof(LIS_SCALAR));
+		LIS_SETERR_MEM(size*sizeof(LIS_SCALAR));
 		return LIS_OUT_OF_MEMORY;
+	}
+	for(i=old_size;i<size;i++)
+	{
+		new_value[i] = 0.0;
 	}
 	D->value = new_value;
 	return LIS_SUCCESS;
 }
-#endif
 
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_scale"
@@ -873,6 +880,9 @@ LIS_INT lis_matrix_scale(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR D, LIS_INT actio
 	n  = A->n;
 	np = A->np;
 	b  = B->value;
+
+	err = lis_matrix_scale_expand_diagonal(A,D);
+	if( err ) return err;
 	d  = D->value;
 
 	err = lis_matrix_get_diagonal(A,D);
@@ -882,9 +892,6 @@ LIS_INT lis_matrix_scale(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR D, LIS_INT actio
 		err = lis_matrix_prepare_symm_diag_scaling(D);
 		if( err ) return err;
 #ifdef USE_MPI
-		err = lis_matrix_scale_expand_diagonal(A,D);
-		if( err ) return err;
-		d = D->value;
 		lis_send_recv(A->commtable,d);
 #endif
 
@@ -1462,7 +1469,9 @@ LIS_INT lis_matrix_shift_diagonal(LIS_MATRIX A, LIS_SCALAR sigma)
 LIS_INT lis_matrix_shift_matrix(LIS_MATRIX A, LIS_MATRIX B, LIS_SCALAR sigma)
 {
 	LIS_INT err;
-	LIS_MATRIX Atmp,Btmp;
+	LIS_INT bnr,bnc;
+	LIS_UNSIGNED_INT structure_generation,value_generation;
+	LIS_MATRIX Atmp,Btmp,Ctmp;
   
 	LIS_DEBUG_FUNC_IN;
 
@@ -1476,9 +1485,52 @@ LIS_INT lis_matrix_shift_matrix(LIS_MATRIX A, LIS_MATRIX B, LIS_SCALAR sigma)
 	err = lis_matrix_convert(B,Btmp);
 	if( err ) return err;
 	lis_matrix_axpy_dns(-sigma,Btmp,Atmp);
-	lis_matrix_convert(Atmp,A);
-	lis_matrix_destroy(Atmp);	
 	lis_matrix_destroy(Btmp);
+	if( A->matrix_type==LIS_MATRIX_CSR )
+	{
+		err = lis_matrix_convert(Atmp,A);
+		lis_matrix_destroy(Atmp);
+		if( err ) return err;
+	}
+	else
+	{
+		/* A is already assembled and ignores new arrays, so convert to
+		 * a new matrix and move its contents to A. */
+		err = lis_matrix_duplicate(A,&Ctmp);
+		if( err )
+		{
+			lis_matrix_destroy(Atmp);
+			return err;
+		}
+		bnr = A->conv_bnr;
+		bnc = A->conv_bnc;
+		if( A->matrix_type==LIS_MATRIX_BSR || A->matrix_type==LIS_MATRIX_BSC )
+		{
+			bnr = A->bnr;
+			bnc = A->bnc;
+		}
+		err = lis_matrix_set_blocksize(Ctmp,bnr,bnc,A->conv_row,A->conv_col);
+		if( !err ) err = lis_matrix_set_type(Ctmp,A->matrix_type);
+		if( !err ) err = lis_matrix_convert(Atmp,Ctmp);
+		lis_matrix_destroy(Atmp);
+		if( err )
+		{
+			lis_matrix_destroy(Ctmp);
+			return err;
+		}
+		structure_generation = A->structure_generation;
+		value_generation     = A->value_generation;
+		lis_matrix_storage_destroy(A);
+		lis_matrix_DLU_destroy(A);
+		lis_matrix_diag_destroy(A->WD);
+		if( A->l2g_map ) lis_free( A->l2g_map );
+		if( A->commtable ) lis_commtable_destroy( A->commtable );
+		if( A->ranges ) lis_free( A->ranges );
+		lis_matrix_copy_struct(Ctmp,A);
+		lis_free(Ctmp);
+		A->structure_generation = structure_generation;
+		A->value_generation     = value_generation;
+	}
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -1681,6 +1733,9 @@ LIS_INT lis_matrix_split_update(LIS_MATRIX A)
 LIS_INT lis_matrix_merge(LIS_MATRIX A)
 {
 	LIS_INT err;
+	LIS_INT owned;
+	LIS_INT *ptr,*index,*row,*col,*bptr,*bindex;
+	LIS_SCALAR *value;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -1689,6 +1744,16 @@ LIS_INT lis_matrix_merge(LIS_MATRIX A)
 		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}
+	/* lis_matrix_split keeps the arrays of the matrix, and the merge puts new
+	 * ones in their place. */
+	owned  = A->is_destroy && !A->is_fallocated && !A->csr_external;
+	ptr    = A->ptr;
+	index  = A->index;
+	value  = A->value;
+	row    = A->row;
+	col    = A->col;
+	bptr   = A->bptr;
+	bindex = A->bindex;
 	switch( A->matrix_type )
 	{
 	case LIS_MATRIX_CSR:
@@ -1731,6 +1796,16 @@ LIS_INT lis_matrix_merge(LIS_MATRIX A)
 	}
 
 	if( err ) return err;
+	if( owned )
+	{
+		if( ptr && ptr!=A->ptr ) lis_free(ptr);
+		if( index && index!=A->index ) lis_free(index);
+		if( value && value!=A->value ) lis_free(value);
+		if( row && row!=A->row ) lis_free(row);
+		if( col && col!=A->col ) lis_free(col);
+		if( bptr && bptr!=A->bptr ) lis_free(bptr);
+		if( bindex && bindex!=A->bindex ) lis_free(bindex);
+	}
 	if( !A->is_save )
 	{
 		lis_matrix_DLU_destroy(A);

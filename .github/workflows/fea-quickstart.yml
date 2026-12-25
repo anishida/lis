@@ -13,10 +13,13 @@ on:
       - 'test/testcondense_lis.c'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
+      - 'include/lis_precon.h'
       - 'include/lis_matrix_split_view.h'
       - 'src/matrix/lis_matrix_csr.c'
       - 'src/matrix/lis_matrix_split_view_i64.c'
       - 'src/precon/lis_precon_mfamg.c'
+      - 'src/precon/lis_csr_validate_real64.h'
+      - 'src/precon/lis_mfamg_spai.inc'
       - 'doc/block-cg.md'
       - '.github/workflows/fea-quickstart.yml'
   pull_request:
@@ -31,10 +34,13 @@ on:
       - 'test/testcondense_lis.c'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
+      - 'include/lis_precon.h'
       - 'include/lis_matrix_split_view.h'
       - 'src/matrix/lis_matrix_csr.c'
       - 'src/matrix/lis_matrix_split_view_i64.c'
       - 'src/precon/lis_precon_mfamg.c'
+      - 'src/precon/lis_csr_validate_real64.h'
+      - 'src/precon/lis_mfamg_spai.inc'
       - 'doc/block-cg.md'
       - '.github/workflows/fea-quickstart.yml'
   workflow_dispatch:
@@ -71,6 +77,62 @@ jobs:
         run: |
           ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
+      - name: Bounded symmetric pair-block USERDEF regression
+        run: |
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_pair_jacobi.c src/liblis.la -lm -o /tmp/test_pair_jacobi
+          /tmp/test_pair_jacobi
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_pair_jacobi.c src/liblis.la -lm -o /tmp/test_pair_jacobi_asan
+          /tmp/test_pair_jacobi_asan
+      - name: Bounded sparse ILDL and local BK regression
+        run: |
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_block_ildl.c src/liblis.la -lm -o /tmp/test_block_ildl
+          /tmp/test_block_ildl
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_block_ildl.c src/liblis.la -lm -o /tmp/test_block_ildl_asan
+          /tmp/test_block_ildl_asan
+      - name: Shared real64 CSR contract regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/test_csr_contract.c -lm -o /tmp/test_csr_contract
+          /tmp/test_csr_contract
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_csr_contract.c -lm -o /tmp/test_csr_contract_asan
+          /tmp/test_csr_contract_asan
+      - name: Bounded contact Gram and absolute-value congruence regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/test_contact_block.c -lm -o /tmp/test_contact_block
+          /tmp/test_contact_block
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/test_contact_block.c -lm -o /tmp/test_contact_block_asan
+          /tmp/test_contact_block_asan
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/test_contact_block_minres.c src/liblis.la -lm -o /tmp/test_contact_block_minres
+          /tmp/test_contact_block_minres
+      - name: Continuous congruence MINRES recurrence regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/fea_minres_continue.c examples/fea_quickstart/test_minres_continue.c -lm -o /tmp/test_minres_continue
+          /tmp/test_minres_continue
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/fea_minres_continue.c examples/fea_quickstart/test_minres_continue.c -lm -o /tmp/test_minres_continue_asan
+          ASAN_OPTIONS=detect_leaks=1 /tmp/test_minres_continue_asan
+      - name: Experimental sparse-terminal SPAI regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc/precon examples/fea_quickstart/test_terminal_spai.c -lm -o /tmp/test_terminal_spai
+          /tmp/test_terminal_spai
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/precon examples/fea_quickstart/test_terminal_spai.c -lm -o /tmp/test_terminal_spai_asan
+          /tmp/test_terminal_spai_asan
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_terminal_spai_native.c src/liblis.la -lm -o /tmp/test_terminal_spai_native
+          /tmp/test_terminal_spai_native
+      - name: Bounded signed Schur reduction and native FGCRO-DR regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/test_signed_reduce.c -lm -o /tmp/test_signed_reduce
+          /tmp/test_signed_reduce
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/test_signed_reduce.c -lm -o /tmp/test_signed_reduce_asan
+          /tmp/test_signed_reduce_asan
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/test_signed_reduce_native.c src/liblis.la -lm -o /tmp/test_signed_reduce_native
+          /tmp/test_signed_reduce_native
+      - name: Signed Schur normal CA-MFAMG and native flexible solve regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/fea_signed_normal.c examples/fea_quickstart/test_signed_normal.c -lm -o /tmp/test_signed_normal
+          /tmp/test_signed_normal
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/fea_signed_normal.c examples/fea_quickstart/test_signed_normal.c -lm -o /tmp/test_signed_normal_asan
+          /tmp/test_signed_normal_asan
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/fea_signed_normal.c examples/fea_quickstart/fea_signed_ca.c examples/fea_quickstart/test_signed_ca_native.c src/liblis.la -lm -o /tmp/test_signed_ca_native
+          /tmp/test_signed_ca_native
       - name: Optional native examples without experimental APIs
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
@@ -131,6 +193,15 @@ jobs:
         run: |
           ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
+      - name: Bounded pair-Jacobi USERDEF regression under OpenMP
+        run: |
+          ./libtool --tag=CC --mode=link cc -fopenmp -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_pair_jacobi.c src/liblis.la -lm -o /tmp/test_pair_jacobi_omp
+          /tmp/test_pair_jacobi_omp
+      - name: Bounded sparse ILDL and local BK under OpenMP
+        run: |
+          ./libtool --tag=CC --mode=link cc -fopenmp -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_block_ildl.c src/liblis.la -lm -o /tmp/test_block_ildl_omp
+          OMP_NUM_THREADS=1 /tmp/test_block_ildl_omp
+          OMP_NUM_THREADS=4 /tmp/test_block_ildl_omp
       - name: Integrate advertised optional APIs under OpenMP
         run: bash examples/fea_quickstart/test_next_features.sh -fopenmp
       - name: Compare triangular level and serial applications

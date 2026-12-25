@@ -128,7 +128,7 @@ int lis_opencl_fp32_serial_dispatch(LIS_SOLVER solver,int method,int precision,c
         }
     }
     if(amg) {
-        if(!lis_opencl_mfamg_export(solver,&view))return 0;
+        if(!lis_opencl_mfamg_export(solver,&view) || view.sa)return 0;
         ap.view=&view;
     }
 

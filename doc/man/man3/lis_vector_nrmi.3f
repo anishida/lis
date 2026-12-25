@@ -6,7 +6,7 @@ lis_vector_nrmi \- calculate the infinity norm of the vector
 
 .SH SYNOPSIS
 
-\fBsubroutine lis_vector_nrmi\fR(\fBLIS_VECTOR x\fR, \fBLIS_SCALAR *value\fR, \fBLIS_INTEGER ierr\fR);
+\fBsubroutine lis_vector_nrmi\fR(\fBLIS_VECTOR x\fR, \fBLIS_REAL *value\fR, \fBLIS_INTEGER ierr\fR);
 
 .SH DESCRIPTION
 

@@ -66,6 +66,30 @@ extern "C"
 	extern LIS_ARGS cmd_args;
 	extern LIS_SCALAR *lis_vec_tmp;
 	extern LIS_INT lis_omp_thread_capacity;
+	/* Initialization-only setting; immutable until lis_finalize. */
+	extern LIS_INT lis_omp_block_size;
+#ifdef _OPENMP
+	/* Unlike LIS_GET_ISIE, fixed blocks have exactly B rows (except the
+	 * last). Avoid n+B-1 and (block+1)*B overflow. */
+	static inline LIS_INT lis_omp_blocks(LIS_INT n, LIS_INT legacy)
+	{
+		return lis_omp_block_size>0 ? (n>0 ? 1+(n-1)/lis_omp_block_size : 1) : legacy;
+	}
+	static inline void lis_omp_block_range(LIS_INT block, LIS_INT count,
+		LIS_INT n, LIS_INT *begin, LIS_INT *end)
+	{
+		if(lis_omp_block_size>0)
+		{
+			*begin=block*lis_omp_block_size;
+			*end=*begin+(n-*begin<lis_omp_block_size ? n-*begin : lis_omp_block_size);
+		}
+		else { LIS_GET_ISIE(block,count,n,*begin,*end); }
+	}
+#define LIS_GET_OMP_BLOCK(id,count,n,is,ie) \
+	lis_omp_block_range((id),(count),(n),&(is),&(ie))
+#else
+#define LIS_GET_OMP_BLOCK(id,count,n,is,ie) LIS_GET_ISIE(id,count,n,is,ie)
+#endif
 	extern int lis_mpi_initialized;
 	extern int lis_mpi_management;
 #ifdef USE_MPI

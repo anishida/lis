@@ -1,3 +1,16 @@
+Version 2.2.1 (December 25, 2026)
+
+  - Added opt-in fixed OpenMP logical blocks for deterministic native CSR reductions and preconditioning (thanks to Alex Robinson and Rafal Brzegowy).
+  - Preserved Fortran initialization errors during argument cleanup and fixed Fortran scalar matrix arguments and 64-bit MPI integer types (thanks to Rafal Brzegowy and Vikas Sharma).
+  - Added a Fortran 90+ module `lis` with explicit compile-time checked interfaces under `--enable-f90` (thanks to Vikas Sharma).
+  - Added checked strided and indexed vector access functions (`lis_vector_get_values_indexed`, `lis_vector_get_values_strided`, `lis_vector_set_values_indexed`, `lis_vector_set_values_strided`, `lis_vector_set_value_strided`, and `lis_vector_set_values_from_vector`) with C, Fortran, and user guide documentation (thanks to Vikas Sharma).
+  - Fixed sparse matrix-vector products, conversions, copies, shifts, norms, diagonal scaling, triangular solves, SSOR, and ILU preconditioning across storage formats (BSC, BSR, COO, CSC, CSR, DIA, DNS, ELL, JAD, MSR, and VBR) for OpenMP, MPI, and complex builds (thanks to Vikas Sharma).
+  - Fixed memory leaks in `lis_matrix_merge` and `lis_matrix_merge_jad` along with OpenMP data races in `lis_matvec_bsr_3x3` and `lis_matvech_vbr` (thanks to Rafal Brzegowy).
+  - Added an opt-in smoothed-aggregation MFAMG hierarchy with a fourth-kind Chebyshev smoother, non-consecutive node map support (`lis_solver_set_mfamg_node_map`), numeric sequence refresh, and early stagnation termination (`-projected_maxiter`) for CPU and OpenCL execution (thanks to Rafal Brzegowy).
+  - Enabled SELL-C-sigma by default for single-device non-MPI FP64 OpenCL sparse matrix-vector multiplication, with a faster row-length kernel, device-memory-scaled size limits, wide FP64 DOT/NRM2 reductions, and work-group splitting for prime-sized launches (thanks to Rafal Brzegowy).
+  - Added experimental bounded CPU execution scopes (`LIS_HAS_BOUNDED_CPU_SCOPE`), per-solver memory policy options, lazy OpenCL GMRES/FGMRES basis allocation, and mapped/staged OpenCL CSR upload modes (thanks to Rafal Brzegowy).
+  - Added experimental bounded symmetric indefinite Block ILDL, signed contact congruence/Schur extensions, terminal MFAMG SPAI corrections, and frozen-aggregation MFAMG refresh policies, and corrected `LIS_REAL` types in norm documentation (thanks to Rafal Brzegowy and Vikas Sharma).
+
 Version 2.2.0 (December 13, 2026)
 
   - Added an opt-in FEA profile selector and two CPU profiles for nonlinear structural problems (thanks to Rafal Brzegowy).

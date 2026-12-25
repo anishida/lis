@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <ctype.h>
 #ifdef _OPENMP
 	#include <omp.h>
 #endif
@@ -63,6 +64,7 @@ LIS_INT main(int argc, char* argv[])
   LIS_REAL val;
   double commtime,comptime,flops;
   char path[1024];
+  int c;
   FILE *file;
   
   LIS_DEBUG_FUNC_IN;
@@ -116,8 +118,21 @@ LIS_INT main(int argc, char* argv[])
 #endif
 
   /* create matrix and vectors */
-  while( fscanf(file, "%s\n", path)==1 )
+  for(;;)
     {
+      /* Read the filename token by token: fscanf can't tell a token
+         that fits from a longer one it split, or see an embedded NUL. */
+      do { c = fgetc(file); } while( c!=EOF && isspace(c) );
+      if( c==EOF ) break;
+      i = 0;
+      while( c!=EOF && !isspace(c) )
+        {
+          if( c=='\0' || i>=1023 ) CHKERR(1);
+          path[i++] = (char)c;
+          c = fgetc(file);
+        }
+      if( ferror(file) ) CHKERR(1);
+      path[i] = '\0';
 
       lis_printf(comm,"matrix_filename = %s\n", path);
       lis_matrix_create(comm,&A0);

@@ -27,8 +27,8 @@ lis_solver_near_nullspace_matrix_compatible(
     LIS_INT i;
 
 #ifdef USE_MPI
-    LIS_INT mpi_err;
-    LIS_INT comm_result;
+    int mpi_err;
+    int comm_result;
 #endif
 
 

@@ -43,7 +43,7 @@
 \vspace*{4cm}
 \begin{flushleft}
 {\Large Lis ユーザガイド}\\
-バージョン 2.2.0
+バージョン 2.2.1
 \end{flushleft}
 
 \vspace*{2cm}
@@ -374,7 +374,9 @@ Lisの導入にはCコンパイラが必要である.
 また, Fortranインタフェースを使用する場合はFortranコンパイラ, 
 AMG前処理ルーチンを使用する場合はFortran 90コンパイラが必要
 である. 並列計算環境では, OpenMPライブラリ\cite{OpenMP}またはMPI-1
-ライブラリ\cite{MPI}を使用する\cite{kota1,kota2}. 
+ライブラリ\cite{MPI}を使用する\cite{kota1,kota2}.
+さらに, OpenCLライブラリを用いてビルドすることにより, 
+GPU／アクセラレータが利用可能である. 
 データの入出力には, Harwell-Boeing 
 形式\cite{duff92}, Matrix Market形式\cite{matrixmarket}が利用可能である. 
 表\ref{platforms}に主な動作確認環境を示す
@@ -477,6 +479,7 @@ lis-($VERSION)
 \hline
 \verb+--enable-omp+      & OpenMPライブラリを使用\\ \hline
 \verb+--enable-mpi+      & MPIライブラリを使用\\ \hline
+\verb+--enable-opencl+   & OpenCLライブラリを使用\\ \hline
 \verb+--enable-fortran+  & FORTRAN 77互換インタフェースを使用\\ \hline
 \verb+--enable-f90    +  & Fortran 90互換インタフェースを使用\\ \hline
 \verb+--enable-saamg+    & SA-AMG前処理を使用\\ \hline
@@ -4282,7 +4285,11 @@ DNS形式の配列を行列$A$に関連付けるには, 関数
 \item[\tt LIS\_MAXITER(4)] ~~~~~最大反復回数超過
 \item[\tt LIS\_NOT\_IMPLEMENTED(5)] ~~~~~未実装
 \item[\tt LIS\_ERR\_FILE\_IO(6)] ~~~~~ファイルI/Oエラー
+\item[\tt LIS\_ERR\_ILUTP\_BUDGET(7)] ~~~~~実験的ILUTPの保持要素数の上限超過
 \end{namelist}
+
+追加の終了コード7は，上限を指定した実験的ILUTPで用いられ，メモリ確保失敗とは異なる．
+既存の終了コードの値は変更されない．終了コードの分岐や固定長の表を用いる場合は，この追加コードに対応する必要がある．
 
 \newpage
 \subsection{ベクトルの操作}
@@ -4566,6 +4573,234 @@ $local\_n$ か $global\_n$ のどちらか一方を与えなければならな�
 {\bf 注釈}\\
 \indent
 マルチプロセス環境では, 全体ベクトルの第$start+i$行を指定する. 
+
+\newpage
+\subsubsection{lis\_vector\_get\_values\_indexed}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_get_values_indexed(LIS_VECTOR v, LIS_INT count,|\\
+\verb|         LIS_INT index[], LIS_SCALAR value[])|\\
+\verb|Fortran subroutine lis_vector_get_values_indexed(LIS_VECTOR v, LIS_INTEGER count,|\\
+\verb|         LIS_INTEGER index(), LIS_SCALAR value(), LIS_INTEGER ierr)|
+\end{screen}
+{\bf 機能}\\
+\indent
+ベクトル$v$の第$index[i]$行の値 ($i=0,1,..., count-1$)を$value[i]$に格納する.
+\\ \\
+\noindent
+{\bf 入力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt count] 取得するスカラ値の個数
+\item[\tt index] 行番号を格納する配列
+\item[\tt v] 値を取得するベクトル
+\end{namelist}
+{\bf 出力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt value] 取得したスカラ値を格納する配列
+\item[\tt ierr] リターンコード
+\end{namelist}
+{\bf 注釈}\\
+\indent
+マルチプロセス環境では, 全体ベクトルの行番号を指定し, 指定する行は呼び出しプロセスが所有している必要がある.
+エラーが発生した場合, $value$は変更されない.
+
+\newpage
+\subsubsection{lis\_vector\_get\_values\_strided}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_get_values_strided(LIS_VECTOR v, LIS_INT start,|\\
+\verb|         LIS_INT stride, LIS_INT count, LIS_SCALAR value[],|\\
+\verb|         LIS_INT value_start, LIS_INT value_stride)|\\
+\verb|Fortran subroutine lis_vector_get_values_strided(LIS_VECTOR v, LIS_INTEGER start,|\\
+\verb|         LIS_INTEGER stride, LIS_INTEGER count, LIS_SCALAR value(),|\\
+\verb|         LIS_INTEGER value_start, LIS_INTEGER value_stride, LIS_INTEGER ierr)|
+\end{screen}
+{\bf 機能}\\
+\indent
+ベクトル$v$の第$start+i*stride$行の値 ($i=0,1,..., count-1$)を
+$value[value\_start+i*value\_stride]$に格納する.
+\\ \\
+\noindent
+{\bf 入力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt start] 取得する最初の行
+\item[\tt stride] 行間の間隔
+\item[\tt count] 取得するスカラ値の個数
+\item[\tt value\_start] $value$における取得する最初の位置
+\item[\tt value\_stride] $value$における位置間の間隔
+\item[\tt v] 値を取得するベクトル
+\end{namelist}
+{\bf 出力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt value] 取得したスカラ値を格納する配列
+\item[\tt ierr] リターンコード
+\end{namelist}
+{\bf 注釈}\\
+\indent
+マルチプロセス環境では, $start$を全体ベクトルの行番号として指定し,
+指定する行は呼び出しプロセスが所有している必要がある.
+$value\_start$の起点は$start$と同じであり, Cではデフォルトで0, Fortranではデフォルトで1である.
+エラーが発生した場合, $value$は変更されない.
+
+\newpage
+\subsubsection{lis\_vector\_set\_values\_strided}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_set_values_strided(LIS_INT flag, LIS_INT start,|\\
+\verb|         LIS_INT stride, LIS_INT count, LIS_SCALAR value[], LIS_VECTOR v,|\\
+\verb|         LIS_SCALAR scale, LIS_INT value_start, LIS_INT value_stride)|\\
+\verb|Fortran subroutine lis_vector_set_values_strided(LIS_INTEGER flag,|\\
+\verb|         LIS_INTEGER start, LIS_INTEGER stride, LIS_INTEGER count,|\\
+\verb|         LIS_SCALAR value(), LIS_VECTOR v, LIS_SCALAR scale,|\\
+\verb|         LIS_INTEGER value_start, LIS_INTEGER value_stride, LIS_INTEGER ierr)|
+\end{screen}
+{\bf 機能}\\
+\indent
+$scale*value[value\_start+i*value\_stride]$をベクトル$v$の
+第$start+i*stride$行に挿入または加算代入する
+($i=0,1,..., count-1$).
+\\ \\
+\noindent
+{\bf 入力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt flag] \begin{description}
+\item[\tt LIS\_INS\_VALUE] 挿入
+\item[\tt LIS\_ADD\_VALUE] 加算代入
+\end{description}
+\item[\tt start] 代入する最初の行
+\item[\tt stride] 行間の間隔
+\item[\tt count] 代入する行数
+\item[\tt value] スカラ値を格納する配列
+\item[\tt scale] スカラ値に乗ずる係数
+\item[\tt value\_start] $value$における代入する最初の位置
+\item[\tt value\_stride] $value$における位置間の間隔
+\item[\tt v] ベクトル
+\end{namelist}
+{\bf 出力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt v] スカラ値が挿入または加算代入されたベクトル
+\item[\tt ierr] リターンコード
+\end{namelist}
+{\bf 注釈}\\
+\indent
+マルチプロセス環境では, 全体ベクトルの行番号を指定し, 指定する行は呼び出しプロセスが所有している必要がある.
+$value\_start$の起点は$start$と同じであり, Cではデフォルトで0, Fortranではデフォルトで1である.
+エラーが発生した場合, $v$の値は変更されない.
+
+\newpage
+\subsubsection{lis\_vector\_set\_values\_indexed}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_set_values_indexed(LIS_INT flag, LIS_INT count,|\\
+\verb|         LIS_INT index[], LIS_SCALAR value[], LIS_VECTOR v, LIS_SCALAR scale)|\\
+\verb|Fortran subroutine lis_vector_set_values_indexed(LIS_INTEGER flag,|\\
+\verb|         LIS_INTEGER count, LIS_INTEGER index(), LIS_SCALAR value(),|\\
+\verb|         LIS_VECTOR v, LIS_SCALAR scale, LIS_INTEGER ierr)|
+\end{screen}
+{\bf 機能}\\
+\indent
+$scale*value[i]$をベクトル$v$の第$index[i]$行に挿入または加算代入する
+($i=0,1,..., count-1$).
+\\ \\
+\noindent
+{\bf 入力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt flag] \begin{description}
+\item[\tt LIS\_INS\_VALUE] 挿入
+\item[\tt LIS\_ADD\_VALUE] 加算代入
+\end{description}
+\item[\tt count] 代入する行数
+\item[\tt index] 行番号を格納する配列
+\item[\tt value] スカラ値を格納する配列
+\item[\tt scale] スカラ値に乗ずる係数
+\item[\tt v] ベクトル
+\end{namelist}
+{\bf 出力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt v] スカラ値が挿入または加算代入されたベクトル
+\item[\tt ierr] リターンコード
+\end{namelist}
+{\bf 注釈}\\
+\indent
+マルチプロセス環境では, 全体ベクトルの行番号を指定し, 指定する行は呼び出しプロセスが所有している必要がある.
+エラーが発生した場合, $v$の値は変更されない.
+
+\newpage
+\subsubsection{lis\_vector\_set\_value\_strided}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_set_value_strided(LIS_INT flag, LIS_INT start,|\\
+\verb|         LIS_INT stride, LIS_INT count, LIS_SCALAR alpha, LIS_VECTOR v)|\\
+\verb|Fortran subroutine lis_vector_set_value_strided(LIS_INTEGER flag,|\\
+\verb|         LIS_INTEGER start, LIS_INTEGER stride, LIS_INTEGER count,|\\
+\verb|         LIS_SCALAR alpha, LIS_VECTOR v, LIS_INTEGER ierr)|
+\end{screen}
+{\bf 機能}\\
+\indent
+スカラ値$alpha$をベクトル$v$の第$start+i*stride$行に挿入または加算代入する
+($i=0,1,..., count-1$).
+\\ \\
+\noindent
+{\bf 入力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt flag] \begin{description}
+\item[\tt LIS\_INS\_VALUE] 挿入
+\item[\tt LIS\_ADD\_VALUE] 加算代入
+\end{description}
+\item[\tt start] 代入する最初の行
+\item[\tt stride] 行間の間隔
+\item[\tt count] 代入する行数
+\item[\tt alpha] スカラ値
+\item[\tt v] ベクトル
+\end{namelist}
+{\bf 出力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt v] スカラ値が挿入または加算代入されたベクトル
+\item[\tt ierr] リターンコード
+\end{namelist}
+{\bf 注釈}\\
+\indent
+マルチプロセス環境では, 全体ベクトルの行番号を指定し, 指定する行は呼び出しプロセスが所有している必要がある.
+エラーが発生した場合, $v$の値は変更されない.
+
+\newpage
+\subsubsection{lis\_vector\_set\_values\_from\_vector}
+\begin{screen}
+\verb|C       LIS_INT lis_vector_set_values_from_vector(LIS_INT flag, LIS_INT start,|\\
+\verb|         LIS_INT stride, LIS_INT count, LIS_VECTOR src, LIS_VECTOR v,|\\
+\verb|         LIS_SCALAR scale, LIS_INT src_start, LIS_INT src_stride)|\\
+\verb|Fortran subroutine lis_vector_set_values_from_vector(LIS_INTEGER flag,|\\
+\verb|         LIS_INTEGER start, LIS_INTEGER stride, LIS_INTEGER count,|\\
+\verb|         LIS_VECTOR src, LIS_VECTOR v, LIS_SCALAR scale,|\\
+\verb|         LIS_INTEGER src_start, LIS_INTEGER src_stride, LIS_INTEGER ierr)|
+\end{screen}
+{\bf 機能}\\
+\indent
+ベクトル$src$の第$src\_start+i*src\_stride$行に$scale$を乗じた値を
+ベクトル$v$の第$start+i*stride$行に挿入または加算代入する
+($i=0,1,..., count-1$).
+\\ \\
+\noindent
+{\bf 入力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt flag] \begin{description}
+\item[\tt LIS\_INS\_VALUE] 挿入
+\item[\tt LIS\_ADD\_VALUE] 加算代入
+\end{description}
+\item[\tt start] 代入する最初の行
+\item[\tt stride] 行間の間隔
+\item[\tt count] 代入する行数
+\item[\tt src] 値を取得するベクトル
+\item[\tt scale] スカラ値に乗ずる係数
+\item[\tt src\_start] $src$における最初の行
+\item[\tt src\_stride] $src$における行間の間隔
+\item[\tt v] ベクトル
+\end{namelist}
+{\bf 出力}
+\begin{namelist}{XXXXXXXXXXXXXXXXXXXX}
+\item[\tt v] スカラ値が挿入または加算代入されたベクトル
+\item[\tt ierr] リターンコード
+\end{namelist}
+{\bf 注釈}\\
+\indent
+マルチプロセス環境では, 全体ベクトルの行番号を指定し, 指定する行は呼び出しプロセスが所有している必要がある.
+$src$と$v$が同じベクトルである場合, 2組の行は重ならないようにしなければならない.
+エラーが発生した場合, $v$の値は変更されない.
 
 \newpage
 \subsubsection{lis\_vector\_scatter}
@@ -8877,6 +9112,10 @@ R. D. Falgout, J. E. Jones, and U. M. Yang.
 B. Chapman, G. Jost, and R. van der Pas.
 \newblock Using OpenMP: Portable Shared Memory Parallel Programming.
 \newblock MIT Press, 2007.
+
+\bibitem{OpenCL}
+\newblock Khronos Group.   
+\newblock Khronos OpenCL Registry.
 
 \bibitem{HPCG}
 J. Dongarra and M. Heroux.

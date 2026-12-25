@@ -77,6 +77,9 @@
 #define LIS_TRUE 1
 #define LIS_FALSE 0
 
+/* Experimental retained-slot limit (C lis.h status 7, not OOM). */
+#define LIS_ERR_ILUTP_BUDGET 7
+
 #define LIS_PRECON_TYPE_NONE 0
 #define LIS_PRECON_TYPE_JACOBI 1
 #define LIS_PRECON_TYPE_ILU 2
@@ -316,6 +319,9 @@
 #define lis_matrix_shift_diagonal lis_matrix_shift_diagonal_f
 #define LIS_MATRIX_SHIFT_DIAGONAL lis_matrix_shift_diagonal_f
 
+#define lis_matrix_shift_matrix lis_matrix_shift_matrix_f
+#define LIS_MATRIX_SHIFT_MATRIX lis_matrix_shift_matrix_f
+
 #define lis_matrix_set_blocksize lis_matrix_set_blocksize_f
 #define LIS_MATRIX_SET_BLOCKSIZE lis_matrix_set_blocksize_f
 
@@ -353,11 +359,29 @@
 #define lis_vector_set_values2 lis_vector_set_values2_f
 #define LIS_VECTOR_SET_VALUES2 lis_vector_set_values2_f
 
+#define lis_vector_set_values_strided lis_vector_set_values_strided_f
+#define LIS_VECTOR_SET_VALUES_STRIDED lis_vector_set_values_strided_f
+
+#define lis_vector_set_values_indexed lis_vector_set_values_indexed_f
+#define LIS_VECTOR_SET_VALUES_INDEXED lis_vector_set_values_indexed_f
+
+#define lis_vector_set_value_strided lis_vector_set_value_strided_f
+#define LIS_VECTOR_SET_VALUE_STRIDED lis_vector_set_value_strided_f
+
+#define lis_vector_set_values_from_vector lis_vector_set_values_from_vector_f
+#define LIS_VECTOR_SET_VALUES_FROM_VECTOR lis_vector_set_values_from_vector_f
+
 #define lis_vector_get_value lis_vector_get_value_f
 #define LIS_VECTOR_GET_VALUE lis_vector_get_value_f
 
 #define lis_vector_get_values lis_vector_get_values_f
 #define LIS_VECTOR_GET_VALUES lis_vector_get_values_f
+
+#define lis_vector_get_values_indexed lis_vector_get_values_indexed_f
+#define LIS_VECTOR_GET_VALUES_INDEXED lis_vector_get_values_indexed_f
+
+#define lis_vector_get_values_strided lis_vector_get_values_strided_f
+#define LIS_VECTOR_GET_VALUES_STRIDED lis_vector_get_values_strided_f
 
 #define lis_vector_scatter lis_vector_scatter_f
 #define LIS_VECTOR_SCATTER lis_vector_scatter_f

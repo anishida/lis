@@ -1,0 +1,93 @@
+# Smoothed-aggregation MFAMG (opt-in)
+
+```text
+-i cg -p mfamg -mfamg_block_size 3 -mfamg_smoothed_aggregation 2
+```
+
+`-mfamg_smoothed_aggregation` is `0` (default, the existing hierarchy) or the
+degree, 1 to 4, of a fourth-kind Chebyshev smoother. It replaces the MFAMG
+hierarchy with smoothed aggregation:
+
+- `mfamg_block_size` gives the unknowns of one mesh node, 3 for solids. If it
+  does not divide the matrix size, single unknowns are used.
+- `lis_solver_set_mfamg_node_map(solver, n, node)` names the mesh node of every
+  equation. Use it when constraints removed unknowns from some nodes or when
+  the equations of a node are not consecutive; without it such a system is
+  still solved, but blocks cut across nodes or fall back to single unknowns.
+  Missing unknowns are padded inside the preconditioner only.
+- `lis_solver_prepare_amg_rigid_body_basis` builds the six rigid body modes
+  from coordinates and sets the node map from the same arguments.
+- The near-nullspace (or AMG basis) vectors are the interpolation basis. For
+  elasticity pass the six rigid body modes; three translations also work but
+  converge more slowly.
+- Nodes are aggregated over strong couplings, the piecewise basis is smoothed
+  with one block-Jacobi step, and coarse operators are Galerkin products. A
+  row without neighbours is left to the smoother.
+- The smoother has equal pre- and post-smoothing, so the cycle is symmetric
+  and may be used with CG.
+- The last level (at most 600 unknowns, 2000 if coarsening stops early) is
+  solved with an explicit inverse.
+
+Limits: serial real FP64 CSR matrices with 32-bit indices, no contact
+partition, explicit groups or half storage. The matrix has to act as positive
+definite; an indefinite one is refused at setup. `vcycle_smooth_steps`,
+`fine_agg_factor` and `deep_sibling_merge` have no effect.
+
+## New matrix values
+
+`lis_solve_sequence` keeps the hierarchy between solves. After a change of
+values in an unchanged pattern (`lis_matrix_mark_values_changed`) the
+aggregates, their local modes and all sparsity patterns stay, and the smoothed
+interpolation, the level operators, the smoothers and the coarse inverse are
+recomputed. The hierarchy is built anew when
+
+- a node lost its strong couplings inside its aggregate, as when a contact
+  closes or a region softens abruptly,
+- the last solve took over 1.5 times, plus 3, the iterations of the first one,
+- the basis vectors, the node map or the options changed, or
+- the sparsity pattern changed.
+
+`-mfamg_sa_refresh 0` always builds anew. `lis_solve` does so in any case, and
+so do the managed A/P sessions. Setting new rigid body modes after every
+geometry update prevents the refresh.
+
+Setup alone, hex8 cantilever, n=571320, 2 threads: new hierarchy 1.7 s,
+refresh 1.3 s. (Both use block kernels of fixed size for 3 unknowns per node
+and 3 or 6 modes; without them a new hierarchy took 3.2 s.)
+
+## Slow convergence
+
+`-projected_maxiter N` ends CG early when the iteration count projected from
+the mean residual reduction so far stays above `N` for ten iterations in a
+row, at the earliest at iteration 29. The status is `LIS_MAXITER`, on the CPU
+and on the device, so a caller can switch to a direct solver. `0` switches it
+off. The default, `-1`, uses 300 with smoothed aggregation and is off for
+every other preconditioner. The other solvers ignore the option.
+
+A solve given up on the device leaves the initial guess in `x`.
+
+## Measurements
+
+CPU, 2 threads, relative residual 1e-8, setup included, one machine:
+
+| matrix | CG+Jacobi | MFAMG | smoothed, degree 2 |
+|---|---|---|---|
+| hex8 cantilever, n=139656 | 453 it, 3.65 s | 116 it, 7.04 s | 14 it, 1.01 s |
+| 2D Poisson, n=160000 | 734 it, 0.45 s | 73 it, 0.28 s | 10 it, 0.26 s |
+| 3D 3-dof grid, n=81000 | 113 it, 0.06 s | 33 it, 0.39 s | 8 it, 0.31 s |
+
+Unstructured quadratic tetrahedra, n=125855, 7269 nodes with removed unknowns,
+six rigid body modes, 2 threads, CPU, relative residual 1e-8:
+
+| equation order | without node map | with node map |
+|---|---|---|
+| by node | 25 it, 9.1 s | 23 it, 3.0 s |
+| by component | 24 it, 8.8 s | 22 it, 2.1 s |
+| random | 22 it, 9.1 s | 21 it, 2.3 s |
+
+Thin shells need far more iterations: a pipe of quadratic bricks, radius to
+thickness 50, n=72k, took 934, and is now given up after 48.
+
+The first table shows regular meshes. Nonlinear contact and distorted meshes have not been
+measured. A well-conditioned system, like the last one, is still faster with
+Jacobi.

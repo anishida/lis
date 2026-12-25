@@ -47,6 +47,22 @@
 #endif
 #include "lislib.h"
 
+#ifdef USE_MPI
+typedef void (*saamg_dc_fn)(LIS_INT *, LIS_INT *, LIS_INT *, LIS_INT *,
+    LIS_SCALAR *, LIS_SCALAR *, LIS_INT *, LIS_INT *,
+    LIS_SCALAR *, LIS_INT *, LIS_INT *,
+    LIS_INT *, LIS_INT *, LIS_INT *, LIS_INT *,
+    LIS_INT *, LIS_INT *, LIS_INT *, LIS_REAL *, MPI_Fint *);
+typedef void (*saamg_vc_fn)(LIS_SCALAR *, LIS_SCALAR *, LIS_SCALAR *,
+    LIS_INT *, MPI_Fint *, LIS_SCALAR *, LIS_SCALAR *, LIS_INT *, LIS_INT *);
+#else
+typedef void (*saamg_dc_fn)(LIS_INT *, LIS_INT *, LIS_INT *,
+    LIS_SCALAR *, LIS_SCALAR *, LIS_INT *, LIS_INT *,
+    LIS_SCALAR *, LIS_INT *, LIS_INT *, LIS_INT *, LIS_REAL *);
+typedef void (*saamg_vc_fn)(LIS_INT *, LIS_SCALAR *, LIS_SCALAR *,
+    LIS_INT *, LIS_SCALAR *);
+#endif
+
 /************************************************
  * lis_precon_create
  * lis_psolve
@@ -144,7 +160,7 @@ LIS_INT lis_precon_create_saamg(LIS_SOLVER solver, LIS_PRECON precon)
 		table = A->commtable;
 		if( !unsym )
 		{
-			(*(void (*)())f_data_creation_ptr)(&A->n,&A->np,&A->L->nnz,&A->U->nnz,
+			(*(saamg_dc_fn)f_data_creation_ptr)(&A->n,&A->np,&A->L->nnz,&A->U->nnz,
 				A->D->value,A->L->value,A->L->ptr,A->L->index,
 				A->U->value, A->U->ptr, A->U->index,
 				&table->neibpetot, table->neibpe, table->import_ptr,
@@ -154,7 +170,7 @@ LIS_INT lis_precon_create_saamg(LIS_SOLVER solver, LIS_PRECON precon)
 		}
 		else
 		{
-			(*(void (*)())f_data_creation_unsym_ptr)(&A->n,&A->np,&A->L->nnz,&A->U->nnz,
+			(*(saamg_dc_fn)f_data_creation_unsym_ptr)(&A->n,&A->np,&A->L->nnz,&A->U->nnz,
 				A->D->value,A->L->value,A->L->ptr,A->L->index,
 				A->U->value, A->U->ptr, A->U->index,
 				&table->neibpetot, table->neibpe, table->import_ptr,
@@ -165,13 +181,13 @@ LIS_INT lis_precon_create_saamg(LIS_SOLVER solver, LIS_PRECON precon)
 	#else
 		if( !unsym )
 		{
-			(*(void (*)())f_data_creation_ptr)(&A->n,&A->L->nnz,&A->U->nnz,
+			(*(saamg_dc_fn)f_data_creation_ptr)(&A->n,&A->L->nnz,&A->U->nnz,
 				A->D->value,A->L->value,A->L->ptr,A->L->index,
 				A->U->value, A->U->ptr, A->U->index, &precon->level_num, &theta);
 		}
 		else
 		{
-			(*(void (*)())f_data_creation_unsym_ptr)(&A->n,&A->L->nnz,&A->U->nnz,
+			(*(saamg_dc_fn)f_data_creation_unsym_ptr)(&A->n,&A->L->nnz,&A->U->nnz,
 				A->D->value,A->L->value,A->L->ptr,A->L->index,
 				A->U->value, A->U->ptr, A->U->index, &precon->level_num, &theta);
 		}
@@ -287,7 +303,7 @@ LIS_INT lis_precon_psd_update_saamg(LIS_SOLVER solver, LIS_PRECON precon)
 		table = A->commtable;
 		if( !unsym )
 		{
-			(*(void (*)())f_data_creation_ptr)(&A->n,&A->np,&A->L->nnz,&A->U->nnz,
+			(*(saamg_dc_fn)f_data_creation_ptr)(&A->n,&A->np,&A->L->nnz,&A->U->nnz,
 				A->D->value,A->L->value,A->L->ptr,A->L->index,
 				A->U->value, A->U->ptr, A->U->index,
 				&table->neibpetot, table->neibpe, table->import_ptr,
@@ -297,7 +313,7 @@ LIS_INT lis_precon_psd_update_saamg(LIS_SOLVER solver, LIS_PRECON precon)
 		}
 		else
 		{
-			(*(void (*)())f_data_creation_unsym_ptr)(&A->n,&A->np,&A->L->nnz,&A->U->nnz,
+			(*(saamg_dc_fn)f_data_creation_unsym_ptr)(&A->n,&A->np,&A->L->nnz,&A->U->nnz,
 				A->D->value,A->L->value,A->L->ptr,A->L->index,
 				A->U->value, A->U->ptr, A->U->index,
 				&table->neibpetot, table->neibpe, table->import_ptr,
@@ -308,13 +324,13 @@ LIS_INT lis_precon_psd_update_saamg(LIS_SOLVER solver, LIS_PRECON precon)
 	#else
 		if( !unsym )
 		{
-			(*(void (*)())f_data_creation_ptr)(&A->n,&A->L->nnz,&A->U->nnz,
+			(*(saamg_dc_fn)f_data_creation_ptr)(&A->n,&A->L->nnz,&A->U->nnz,
 				A->D->value,A->L->value,A->L->ptr,A->L->index,
 				A->U->value, A->U->ptr, A->U->index, &precon->level_num, &theta);
 		}
 		else
 		{
-			(*(void (*)())f_data_creation_unsym_ptr)(&A->n,&A->L->nnz,&A->U->nnz,
+			(*(saamg_dc_fn)f_data_creation_unsym_ptr)(&A->n,&A->L->nnz,&A->U->nnz,
 				A->D->value,A->L->value,A->L->ptr,A->L->index,
 				A->U->value, A->U->ptr, A->U->index, &precon->level_num, &theta);
 		}
@@ -345,11 +361,11 @@ LIS_INT lis_psolve_saamg(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
 	#ifdef USE_MPI
 		comm = MPI_Comm_c2f(A->comm);
 		n = b->np;
-		 (*(void (*)())f_v_cycle_ptr)(b->value,x->value,precon->temp->value,&precon->level_num,
+		 (*(saamg_vc_fn)f_v_cycle_ptr)(b->value,x->value,precon->temp->value,&precon->level_num,
 			 &comm,A->commtable->ws,A->commtable->wr,&n,&precon->wsize);
 	#else
 		n = b->n;
-		 (*(void (*)())f_v_cycle_ptr)(&n,b->value,x->value,&precon->level_num,precon->temp->value);
+		 (*(saamg_vc_fn)f_v_cycle_ptr)(&n,b->value,x->value,&precon->level_num,precon->temp->value);
 	#endif
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -383,11 +399,11 @@ LIS_INT lis_psolveh_saamg(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
 	#ifdef USE_MPI
 		comm = MPI_Comm_c2f(A->comm);
 		n = b->np;
-		 (*(void (*)())f_v_cycle_ptr)(b->value,x->value,precon->temp->value,&precon->level_num,
+		 (*(saamg_vc_fn)f_v_cycle_ptr)(b->value,x->value,precon->temp->value,&precon->level_num,
 			 &comm,A->commtable->ws,A->commtable->wr,&n,&precon->wsize);
 	#else
 		n = b->n;
-		 (*(void (*)())f_v_cycle_ptr)(&n,b->value,x->value,&precon->level_num,precon->temp->value);
+		 (*(saamg_vc_fn)f_v_cycle_ptr)(&n,b->value,x->value,&precon->level_num,precon->temp->value);
 	#endif
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;

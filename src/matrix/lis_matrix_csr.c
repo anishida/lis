@@ -1664,6 +1664,7 @@ LIS_INT lis_matrix_solve_csr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 			t = b[i];
 			for(j=A->U->ptr[i];j<A->U->ptr[i+1];j++)
 			{
+				if( A->U->index[j]>=n ) continue;
 				t -= A->U->value[j] * x[A->U->index[j]];
 			}
 			x[i]   = t * A->WD->value[i];
@@ -1675,11 +1676,11 @@ LIS_INT lis_matrix_solve_csr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 		{
 	#endif
 			#ifdef _OPENMP
-				nprocs = omp_get_max_threads();
-				#pragma omp parallel private(i,j,jj,t,is,ie,my_rank)
+				nprocs = lis_omp_blocks(n,omp_get_max_threads());
+				#pragma omp parallel for schedule(static) private(i,j,jj,t,is,ie,my_rank)
+				for(my_rank=0;my_rank<nprocs;my_rank++)
 				{
-					my_rank = omp_get_thread_num();
-					LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+					LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 
 					for(i=is;i<ie;i++)
 					{
@@ -1731,15 +1732,15 @@ LIS_INT lis_matrix_solve_csr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT f
 		else
 		{
 			#ifdef _OPENMP
-				nprocs = omp_get_max_threads();
+				nprocs = lis_omp_blocks(n,omp_get_max_threads());
 				#ifndef USE_SSE2
-					#pragma omp parallel private(i,j,jj,is,ie,w1,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+					#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,w1,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 				#else
-					#pragma omp parallel private(i,j,jj,is,ie,w1,my_rank,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
+					#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,w1,my_rank,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
 				#endif
+				for(my_rank=0;my_rank<nprocs;my_rank++)
 				{
-					my_rank = omp_get_thread_num();
-					LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+					LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 					for(i=is;i<ie;i++)
 					{
 						w1.hi = B->value[i];
@@ -1907,11 +1908,11 @@ LIS_INT lis_matrix_solveh_csr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		{
 	#endif
 			#ifdef _OPENMP
-				nprocs = omp_get_max_threads();
-				#pragma omp parallel private(i,j,jj,t,is,ie,my_rank)
+				nprocs = lis_omp_blocks(n,omp_get_max_threads());
+				#pragma omp parallel for schedule(static) private(i,j,jj,t,is,ie,my_rank)
+				for(my_rank=0;my_rank<nprocs;my_rank++)
 				{
-					my_rank = omp_get_thread_num();
-					LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+					LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 					for(i=is;i<ie;i++)
 					{
 						t   = x[i] * conj(A->WD->value[i]);
@@ -1958,15 +1959,15 @@ LIS_INT lis_matrix_solveh_csr(LIS_MATRIX A, LIS_VECTOR B, LIS_VECTOR X, LIS_INT 
 		else
 		{
 			#ifdef _OPENMP
-				nprocs = omp_get_max_threads();
+				nprocs = lis_omp_blocks(n,omp_get_max_threads());
 				#ifndef USE_SSE2
-					#pragma omp parallel private(i,j,jj,is,ie,w1,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+					#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,w1,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 				#else
-					#pragma omp parallel private(i,j,jj,is,ie,w1,my_rank,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
+					#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,w1,my_rank,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
 				#endif
+				for(my_rank=0;my_rank<nprocs;my_rank++)
 				{
-					my_rank = omp_get_thread_num();
-					LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+					LIS_GET_OMP_BLOCK(my_rank,nprocs,n,is,ie);
 					for(i=is;i<ie;i++)
 					{
 						#ifndef USE_SSE2

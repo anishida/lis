@@ -6,6 +6,10 @@ endif
 SUBDIRS = include src $(MAYBE_TEST)
 
 EXTRA_DIST = test/bench_tracked_allocator.c \
+             doc/omp-fixed-blocks.md \
+             test/testompblocks.c \
+             test/testompblocks.sh \
+             test/testompblocks_f.F90 \
              doc/affine2-auto-session.md \
              doc/amg-rigid-body-metadata.md \
              doc/auto-session-real64.md \
@@ -31,6 +35,42 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              doc/vector-mfamg.md \
              examples/fea_quickstart/ADVANCED.md \
              examples/fea_quickstart/CONTACT.md \
+             examples/fea_quickstart/PAIR_JACOBI.md \
+             examples/fea_quickstart/fea_pair_jacobi.h \
+             examples/fea_quickstart/test_pair_jacobi.c \
+             examples/fea_quickstart/BLOCK_ILDL.md \
+             examples/fea_quickstart/fea_block_ildl.h \
+             examples/fea_quickstart/fea_local_bk.h \
+             examples/fea_quickstart/test_block_ildl.c \
+             examples/fea_quickstart/CONTACT_BLOCK_CONGRUENCE.md \
+             examples/fea_quickstart/CONTACT_EXTENSIONS.md \
+             examples/fea_quickstart/fea_contact_block.h \
+             examples/fea_quickstart/fea_contact_block.c \
+             examples/fea_quickstart/test_contact_block.c \
+             examples/fea_quickstart/test_csr_contract.c \
+             examples/fea_quickstart/test_contact_block_minres.c \
+             examples/fea_quickstart/test_contact_block_reference.py \
+             examples/fea_quickstart/MINRES_CONTINUE.md \
+             examples/fea_quickstart/fea_minres_continue.h \
+             examples/fea_quickstart/fea_minres_continue.c \
+             examples/fea_quickstart/test_minres_continue.c \
+             examples/fea_quickstart/test_minres_continue_reference.py \
+             examples/fea_quickstart/TERMINAL_SPAI.md \
+             examples/fea_quickstart/test_terminal_spai.c \
+             examples/fea_quickstart/test_terminal_spai_native.c \
+             examples/fea_quickstart/SIGNED_REDUCTION.md \
+             examples/fea_quickstart/fea_signed_reduce.h \
+             examples/fea_quickstart/fea_signed_reduce.c \
+             examples/fea_quickstart/test_signed_reduce.c \
+             examples/fea_quickstart/test_signed_reduce_native.c \
+             examples/fea_quickstart/test_signed_reduce_reference.py \
+             examples/fea_quickstart/SIGNED_CA_NORMAL.md \
+             examples/fea_quickstart/fea_signed_normal.h \
+             examples/fea_quickstart/fea_signed_normal.c \
+             examples/fea_quickstart/test_signed_normal.c \
+             examples/fea_quickstart/fea_signed_ca.h \
+             examples/fea_quickstart/fea_signed_ca.c \
+             examples/fea_quickstart/test_signed_ca_native.c \
              examples/fea_quickstart/README.md \
              examples/fea_quickstart/bench_ilutp_levels.c \
              examples/fea_quickstart/bench_ilutp_matrix.py \
@@ -223,6 +263,8 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              doc/man/man3/lis_vector_get_size.3 \
              doc/man/man3/lis_vector_get_value.3 \
              doc/man/man3/lis_vector_get_values.3 \
+             doc/man/man3/lis_vector_get_values_indexed.3 \
+             doc/man/man3/lis_vector_get_values_strided.3 \
              doc/man/man3/lis_vector_nrm1.3 \
              doc/man/man3/lis_vector_nrm2.3 \
              doc/man/man3/lis_vector_nrmi.3 \
@@ -236,6 +278,10 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              doc/man/man3/lis_vector_set_size.3 \
              doc/man/man3/lis_vector_set_value.3 \
              doc/man/man3/lis_vector_set_values.3 \
+             doc/man/man3/lis_vector_set_values_strided.3 \
+             doc/man/man3/lis_vector_set_values_indexed.3 \
+             doc/man/man3/lis_vector_set_value_strided.3 \
+             doc/man/man3/lis_vector_set_values_from_vector.3 \
              doc/man/man3/lis_vector_shift.3 \
              doc/man/man3/lis_vector_sum.3 \
              doc/man/man3/lis_vector_swap.3 \
@@ -397,6 +443,8 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              doc/man/man3/lis_vector_get_size.3f \
              doc/man/man3/lis_vector_get_value.3f \
              doc/man/man3/lis_vector_get_values.3f \
+             doc/man/man3/lis_vector_get_values_indexed.3f \
+             doc/man/man3/lis_vector_get_values_strided.3f \
              doc/man/man3/lis_vector_nrm1.3f \
              doc/man/man3/lis_vector_nrm2.3f \
              doc/man/man3/lis_vector_nrmi.3f \
@@ -410,6 +458,10 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              doc/man/man3/lis_vector_set_size.3f \
              doc/man/man3/lis_vector_set_value.3f \
              doc/man/man3/lis_vector_set_values.3f \
+             doc/man/man3/lis_vector_set_values_strided.3f \
+             doc/man/man3/lis_vector_set_values_indexed.3f \
+             doc/man/man3/lis_vector_set_value_strided.3f \
+             doc/man/man3/lis_vector_set_values_from_vector.3f \
              doc/man/man3/lis_vector_shift.3f \
              doc/man/man3/lis_vector_sum.3f \
              doc/man/man3/lis_vector_swap.3f \
@@ -599,6 +651,8 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_vector_get_size.3 \
              doc/man/man3/lis_vector_get_value.3 \
              doc/man/man3/lis_vector_get_values.3 \
+             doc/man/man3/lis_vector_get_values_indexed.3 \
+             doc/man/man3/lis_vector_get_values_strided.3 \
              doc/man/man3/lis_vector_nrm1.3 \
              doc/man/man3/lis_vector_nrm2.3 \
              doc/man/man3/lis_vector_nrmi.3 \
@@ -611,6 +665,10 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_vector_set_size.3 \
              doc/man/man3/lis_vector_set_value.3 \
              doc/man/man3/lis_vector_set_values.3 \
+             doc/man/man3/lis_vector_set_values_strided.3 \
+             doc/man/man3/lis_vector_set_values_indexed.3 \
+             doc/man/man3/lis_vector_set_value_strided.3 \
+             doc/man/man3/lis_vector_set_values_from_vector.3 \
              doc/man/man3/lis_vector_shift.3 \
              doc/man/man3/lis_vector_sum.3 \
              doc/man/man3/lis_vector_swap.3 \
@@ -763,6 +821,8 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_vector_get_size.3f \
              doc/man/man3/lis_vector_get_value.3f \
              doc/man/man3/lis_vector_get_values.3f \
+             doc/man/man3/lis_vector_get_values_indexed.3f \
+             doc/man/man3/lis_vector_get_values_strided.3f \
              doc/man/man3/lis_vector_nrm1.3f \
              doc/man/man3/lis_vector_nrm2.3f \
              doc/man/man3/lis_vector_nrmi.3f \
@@ -772,6 +832,10 @@ man_MANS =   doc/man/man1/lsolve.1 \
              doc/man/man3/lis_vector_set_size.3f \
              doc/man/man3/lis_vector_set_value.3f \
              doc/man/man3/lis_vector_set_values.3f \
+             doc/man/man3/lis_vector_set_values_strided.3f \
+             doc/man/man3/lis_vector_set_values_indexed.3f \
+             doc/man/man3/lis_vector_set_value_strided.3f \
+             doc/man/man3/lis_vector_set_values_from_vector.3f \
              doc/man/man3/lis_vector_xpay.3f \
              doc/man/man3/lis_wtime.3f
 
@@ -794,3 +858,5 @@ EXTRA_DIST += doc/opencl-fp32.md doc/opencl-upstream-review.md tools/qualify_ope
 EXTRA_DIST += tools/install_opencl_autotools.sh tools/regenerate_opencl_autotools.sh
 
 EXTRA_DIST += doc/opencl-recycling-stage6.md tools/qualify_opencl_recycling.py
+
+EXTRA_DIST += doc/opencl-lazy-gmres.md doc/mfamg-smoothed-aggregation.md test/test_opencl_lazy.c

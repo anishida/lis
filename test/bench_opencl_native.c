@@ -132,7 +132,7 @@ int main(int argc,char **argv)
     LIS_REAL residual=0;
     LIS_INT i,j,iter=0,status=LIS_SUCCESS,call_status;
     LIS_INT *ptr=NULL,*idx=NULL,n,nnz;
-    double *val=NULL,*rhs=NULL;
+    double *val=NULL,*rhs=NULL,*baseval=NULL;
     double elapsed,begin,time,itime,ptime,pc,pi,tol=1e-10;
     double bnorm=0,actual=0;
     char options[512],*end;
@@ -152,6 +152,8 @@ int main(int argc,char **argv)
     const char *restart_option=getenv("LIS_OPENCL_BENCH_RESTART");
     const char *limit=getenv("LIS_OPENCL_BENCH_MAXITER");
     const char *enabled=getenv("LIS_OPENCL"),*reuse=getenv("LIS_OPENCL_BENCH_REUSE_REPEATS");
+    const char *update=getenv("LIS_OPENCL_BENCH_UPDATE_VALUES");
+    int update_values=0;
     if(limit) {
         long niter=strtol(limit,&end,10);
         if(end==limit || *end || niter<1 || niter>1000000) {
@@ -175,6 +177,13 @@ int main(int argc,char **argv)
     if(argc<5 || argc>6) {
         fprintf(stderr,"usage: %s matrix.mtx rhs.mtx|known cg|bicgstab|gmres|fgmres|fgcrodr none|jacobi|ilu|ilut|mfamg|mfamg_ilutp [tol]\n",argv[0]);
         return 2;
+    }
+    if(update && strcmp(update,"0")) {
+        if(strcmp(update,"1") || repeats<2 || strcmp(argv[2],"known")) {
+            fprintf(stderr,"LIS_OPENCL_BENCH_UPDATE_VALUES=1 requires known RHS and at least two repeats\n");
+            return 2;
+        }
+        update_values=1;
     }
     composite=!strcmp(argv[4],"mfamg_ilutp");
     is_mfamg=composite || !strcmp(argv[4],"mfamg");
@@ -306,6 +315,11 @@ int main(int argc,char **argv)
     memcpy(ptr,A->ptr,((size_t)n+1)*sizeof(*ptr));
     memcpy(idx,A->index,(size_t)nnz*sizeof(*idx));
     for(j=0;j<nnz;++j) val[j]=(double)A->value[j];
+    if(update_values) {
+        baseval=malloc((size_t)nnz*sizeof(*baseval));
+        if(!baseval)goto done;
+        memcpy(baseval,val,(size_t)nnz*sizeof(*baseval));
+    }
     for(i=0;i<n;++i) { rhs[i]=(double)b->value[i];bnorm=hypot(bnorm,rhs[i]); }
     if(!isfinite(bnorm)) goto done;
     option_len=snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
@@ -357,6 +371,27 @@ int main(int argc,char **argv)
            memcmp(A->index,idx,(size_t)nnz*sizeof(*idx))) goto done;
         for(j=0;j<nnz;++j) if((double)A->value[j]!=val[j]) goto done;
         for(i=0;i<n;++i) if((double)b->value[i]!=rhs[i]) goto done;
+        if(update_values) {
+            /* Alternate A and D*A*D, preserving CSR structure, symmetry
+             * and positive definiteness when present. Recompute known RHS
+             * and independent residual reference outside the solve timer. */
+            bnorm=0;
+            for(i=0;i<n;++i) {
+                double di=(repeat&1)?1.01+0.01*(double)(i%3):1.0;
+                double sum=0;
+                for(j=ptr[i];j<ptr[i+1];++j) {
+                    double dj=(repeat&1)?1.01+0.01*(double)(idx[j]%3):1.0;
+                    A->value[j]=baseval[j]*(di*dj);
+                    val[j]=(double)A->value[j];
+                    if(!isfinite(val[j]))goto done;
+                    sum+=val[j];
+                }
+                b->value[i]=sum;rhs[i]=(double)b->value[i];
+                if(!isfinite(rhs[i]))goto done;
+                bnorm=hypot(bnorm,rhs[i]);
+            }
+            if(!isfinite(bnorm))goto done;
+        }
     }
     if(lis_vector_set_all(0,x) || lis_solver_create(&solver) ||
        lis_solver_set_option(options,solver)) goto done;
@@ -403,7 +438,7 @@ int main(int argc,char **argv)
     lis_solver_destroy(solver);solver=NULL;
     }
 done:
-    free(ptr);free(idx);free(val);free(rhs);
+    free(ptr);free(idx);free(val);free(rhs);free(baseval);
     if(basis) lis_vector_destroy(basis);
     if(solver) lis_solver_destroy(solver);
     if(x) lis_vector_destroy(x);

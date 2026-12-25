@@ -27,32 +27,39 @@ fi
 
 echo ' '
 echo 'checking linear solvers...'
-$MPIRUN $srcdir/test1 $srcdir/testmat.mtx 0 /dev/null /dev/null
+$MPIRUN $top_builddir/test/test1 $srcdir/testmat.mtx 0 /dev/null /dev/null
 
 echo 'checking eigensolvers...'
-$MPIRUN $srcdir/etest1 $srcdir/testmat.mtx /dev/null /dev/null
+$MPIRUN $top_builddir/test/etest1 $srcdir/testmat.mtx /dev/null /dev/null
 
 if test "$enable_fortran" = "yes" || test "$enable_f90" = "yes"; then
   echo 'checking Fortran interface...'
-  $MPIRUN $srcdir/test4f
+  $MPIRUN $top_builddir/test/test4f
+  $MPIRUN $top_builddir/test/testfortranargs || exit $?
   if test "$enable_fortran" = "yes" &&
      test "$enable_mpi" != "yes" &&
      test "$enable_complex" != "yes" &&
      test "$enable_longdouble" != "yes"; then
     echo 'checking native Fortran preconditioning interfaces...'
-    "$srcdir/test7f" || exit $?
+    "$top_builddir/test/test7f" || exit $?
   fi
+  echo ' '
+fi
+
+if test "$enable_f90" = "yes"; then
+  echo 'checking Fortran module...'
+  $MPIRUN $top_builddir/test/test9f || exit 1
   echo ' '
 fi
 
 if test "$enable_quad" = "yes"; then
   echo 'checking double-double precision operations...'
-  $MPIRUN $srcdir/test5 200 2.0 -f double
-  $MPIRUN $srcdir/test5 200 2.0 -f quad
+  $MPIRUN $top_builddir/test/test5 200 2.0 -f double
+  $MPIRUN $top_builddir/test/test5 200 2.0 -f quad
 fi
 
 if test "$enable_saamg" = "yes"; then
   echo 'checking SAAMG preconditioner...'
-  $MPIRUN $srcdir/test2 10 10 1 /dev/null /dev/null -i cg -p saamg
+  $MPIRUN $top_builddir/test/test2 10 10 1 /dev/null /dev/null -i cg -p saamg
 fi
 

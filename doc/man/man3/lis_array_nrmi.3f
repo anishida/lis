@@ -6,7 +6,7 @@ lis_array_nrmi \- calculate the infinity norm of the vector
 
 .SH SYNOPSIS
 
-\fBsubroutine lis_array_nrmi\fR(\fBLIS_INTEGER n\fR, \fBLIS_SCALAR x()\fR, \fBLIS_SCALAR *value\fR, \fBLIS_INTEGER ierr\fR);
+\fBsubroutine lis_array_nrmi\fR(\fBLIS_INTEGER n\fR, \fBLIS_SCALAR x()\fR, \fBLIS_REAL *value\fR, \fBLIS_INTEGER ierr\fR);
 
 .SH DESCRIPTION
 

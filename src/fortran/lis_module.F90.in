@@ -1,0 +1,551 @@
+#ifdef HAVE_CONFIG_H
+#include "lis_config.h"
+#endif
+
+! One scalar type per build, as in lis.h. "real" and "complex" are kept in lower
+! case on purpose: configure passes -DCOMPLEX, which would replace COMPLEX.
+#ifdef COMPLEX
+#define LIS_SCALAR_TYPE complex(LIS_SCALAR)
+#else
+#define LIS_SCALAR_TYPE real(LIS_SCALAR)
+#endif
+
+!> Modern Fortran interface to Lis (ISO_C_BINDING, explicit interfaces).
+!
+! * Functions have the names and the argument order of the C API and return
+!   the Lis error code:  ierr = lis_solve(A, b, x, solver)
+! * TYPE(LIS_MATRIX), TYPE(LIS_VECTOR), TYPE(LIS_SOLVER), ... are distinct
+!   opaque handles, so mixing them up is a compile time error.
+! * Kinds LIS_INT, LIS_REAL and LIS_SCALAR follow the configure options.
+! * Row, column and vector indices, and the ranges returned by
+!   lis_*_get_range, are 1-based. Exceptions, all 0-based as in C: arrays
+!   given to lis_matrix_set_<format>, "mode" of the eigensolver getters,
+!   "index" of lis_solver_copy_nullspace_vector, "labels" of
+!   lis_matrix_connected_components, and everything seen by callbacks.
+! * lis_matrix_set_<format> and lis_vector_set_external borrow the caller's
+!   arrays. The arrays must have the TARGET attribute (or be pointers), must be
+!   contiguous, and must outlive the Lis object.
+!   lis_matrix_import_csr copies instead and accepts 0- or 1-based CSR.
+! * Arguments that may be NULL in C are OPTIONAL. For a derived type with a
+!   struct_size component, set it to C_SIZEOF(variable).
+!
+! Do not combine with "lisf.h" in one source file: its macros rename the
+! procedures of this module.
+
+MODULE lis
+USE, INTRINSIC :: ISO_C_BINDING
+#ifdef USE_MPI
+USE mpi, ONLY: MPI_COMM_WORLD
+#endif
+IMPLICIT NONE
+PRIVATE
+
+!----------------------------------------------------------------------------
+!                                                                      Kinds
+!----------------------------------------------------------------------------
+
+#ifdef LONG__LONG
+INTEGER, PARAMETER, PUBLIC :: LIS_INT = C_LONG_LONG
+#else
+INTEGER, PARAMETER, PUBLIC :: LIS_INT = C_INT
+#endif
+
+#ifdef LONG__DOUBLE
+#ifdef HAVE_QUADMATH_H
+INTEGER, PARAMETER, PUBLIC :: LIS_REAL = SELECTED_REAL_KIND(33, 4931)
+#else
+INTEGER, PARAMETER, PUBLIC :: LIS_REAL = C_LONG_DOUBLE
+#endif
+#else
+INTEGER, PARAMETER, PUBLIC :: LIS_REAL = C_DOUBLE
+#endif
+
+!> Kind of LIS_SCALAR, which is real or complex depending on the build
+INTEGER, PARAMETER, PUBLIC :: LIS_SCALAR = LIS_REAL
+
+#ifdef COMPLEX
+LOGICAL, PARAMETER, PUBLIC :: LIS_SCALAR_IS_COMPLEX = .TRUE.
+#else
+LOGICAL, PARAMETER, PUBLIC :: LIS_SCALAR_IS_COMPLEX = .FALSE.
+#endif
+
+! With mpi_f08 pass comm%MPI_VAL
+#ifdef USE_MPI
+INTEGER, PARAMETER, PUBLIC :: LIS_COMM = C_INT
+INTEGER(LIS_COMM), PARAMETER, PUBLIC :: LIS_COMM_WORLD = MPI_COMM_WORLD
+#else
+INTEGER, PARAMETER, PUBLIC :: LIS_COMM = LIS_INT
+INTEGER(LIS_COMM), PARAMETER, PUBLIC :: LIS_COMM_WORLD = 1
+#endif
+
+!----------------------------------------------------------------------------
+!                                                                  Constants
+!----------------------------------------------------------------------------
+
+!@CONSTANTS@
+
+!----------------------------------------------------------------------------
+!                                                             Opaque handles
+!----------------------------------------------------------------------------
+
+!@HANDLES@
+
+!----------------------------------------------------------------------------
+!                                                        Diagnostics structs
+!----------------------------------------------------------------------------
+
+!@STRUCTS@
+
+!----------------------------------------------------------------------------
+!                                                         Callback interfaces
+!----------------------------------------------------------------------------
+
+! Write callbacks as BIND(C) functions with these interfaces and pass them with
+! C_FUNLOC(). Where Lis accepts no callback, pass C_NULL_FUNPTR.
+
+PUBLIC :: lis_user_matvec_i, lis_user_get_diagonal_i, lis_user_get_row_i
+PUBLIC :: lis_user_matvec_block_i, lis_user_get_rows_batch_i
+PUBLIC :: lis_block_fgmres_precon_i, lis_lobpcg_precon_i
+PUBLIC :: lis_solver_monitor_i, lis_solver_convergence_i
+PUBLIC :: lis_precon_create_i, lis_precon_solve_i, lis_precon_destroy_i
+
+ABSTRACT INTERFACE
+  !> y = A*x on the local part
+  FUNCTION lis_user_matvec_i(user_data, x, y) RESULT(ierr) BIND(C)
+    IMPORT
+    TYPE(C_PTR), VALUE :: user_data
+    LIS_SCALAR_TYPE, INTENT(IN) :: x(*)
+    LIS_SCALAR_TYPE, INTENT(INOUT) :: y(*)
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_user_matvec_i
+
+  FUNCTION lis_user_get_diagonal_i(user_data, d) RESULT(ierr) BIND(C)
+    IMPORT
+    TYPE(C_PTR), VALUE :: user_data
+    LIS_SCALAR_TYPE, INTENT(INOUT) :: d(*)
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_user_get_diagonal_i
+
+  !> Query mode when cols and vals are absent: only nnz is set.
+  !> local_row and the global column numbers in cols are 0-based.
+  FUNCTION lis_user_get_row_i(user_data, local_row, nnz, cols, vals) &
+    RESULT(ierr) BIND(C)
+    IMPORT
+    TYPE(C_PTR), VALUE :: user_data
+    INTEGER(LIS_INT), VALUE :: local_row
+    INTEGER(LIS_INT), INTENT(INOUT) :: nnz
+    INTEGER(LIS_INT), INTENT(INOUT), OPTIONAL :: cols(*)
+    LIS_SCALAR_TYPE, INTENT(INOUT), OPTIONAL :: vals(*)
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_user_get_row_i
+
+  !> Y(j) = A*X(j), j = 1, ..., nvec
+  FUNCTION lis_user_matvec_block_i(user_data, nvec, X, Y) &
+    RESULT(ierr) BIND(C)
+    IMPORT
+    TYPE(C_PTR), VALUE :: user_data
+    INTEGER(LIS_INT), VALUE :: nvec
+    TYPE(LIS_VECTOR), INTENT(IN) :: X(*), Y(*)
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_user_matvec_block_i
+
+  !> Rows begin, ..., end_-1, all 0-based. Query mode when cols and vals are
+  !> absent: only offsets(1:end_-begin+1) is set.
+  FUNCTION lis_user_get_rows_batch_i(user_data, begin, end_, offsets, &
+                                     nnz_capacity, cols, vals) &
+    RESULT(ierr) BIND(C)
+    IMPORT
+    TYPE(C_PTR), VALUE :: user_data
+    INTEGER(LIS_INT), VALUE :: begin, end_, nnz_capacity
+    INTEGER(LIS_INT), INTENT(INOUT) :: offsets(*)
+    INTEGER(LIS_INT), INTENT(INOUT), OPTIONAL :: cols(*)
+    LIS_SCALAR_TYPE, INTENT(INOUT), OPTIONAL :: vals(*)
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_user_get_rows_batch_i
+
+  !> z = M_j^-1*v, where j is the 0-based direction
+  FUNCTION lis_block_fgmres_precon_i(direction, v, z, user_data) &
+    RESULT(ierr) BIND(C)
+    IMPORT
+    INTEGER(LIS_INT), VALUE :: direction
+    TYPE(LIS_VECTOR), VALUE :: v, z
+    TYPE(C_PTR), VALUE :: user_data
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_block_fgmres_precon_i
+
+  FUNCTION lis_lobpcg_precon_i(iteration, mode, residual, correction, &
+                               user_data) RESULT(ierr) BIND(C)
+    IMPORT
+    INTEGER(LIS_INT), VALUE :: iteration, mode
+    TYPE(LIS_VECTOR), VALUE :: residual, correction
+    TYPE(C_PTR), VALUE :: user_data
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_lobpcg_precon_i
+
+  SUBROUTINE lis_solver_monitor_i(solver, iter, residual, tolerance, &
+                                  residual_kind, user_data) BIND(C)
+    IMPORT
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), VALUE :: iter
+    REAL(LIS_REAL), VALUE :: residual, tolerance
+    INTEGER(LIS_INT), VALUE :: residual_kind
+    TYPE(C_PTR), VALUE :: user_data
+  END SUBROUTINE lis_solver_monitor_i
+
+  FUNCTION lis_solver_convergence_i(solver, iter, residual, tolerance, &
+                                    residual_kind, user_data) &
+    RESULT(ans) BIND(C)
+    IMPORT
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), VALUE :: iter
+    REAL(LIS_REAL), VALUE :: residual, tolerance
+    INTEGER(LIS_INT), VALUE :: residual_kind
+    TYPE(C_PTR), VALUE :: user_data
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_convergence_i
+
+  FUNCTION lis_precon_create_i(solver, precon) RESULT(ierr) BIND(C)
+    IMPORT
+    TYPE(LIS_SOLVER), VALUE :: solver
+    TYPE(LIS_PRECON), VALUE :: precon
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_precon_create_i
+
+  !> Solve M*x = b
+  FUNCTION lis_precon_solve_i(solver, b, x) RESULT(ierr) BIND(C)
+    IMPORT
+    TYPE(LIS_SOLVER), VALUE :: solver
+    TYPE(LIS_VECTOR), VALUE :: b, x
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_precon_solve_i
+
+  FUNCTION lis_precon_destroy_i(precon) RESULT(ierr) BIND(C)
+    IMPORT
+    TYPE(LIS_PRECON), VALUE :: precon
+    INTEGER(LIS_INT) :: ierr
+  END FUNCTION lis_precon_destroy_i
+END INTERFACE
+
+!----------------------------------------------------------------------------
+!                                                       Hand written wrappers
+!----------------------------------------------------------------------------
+
+PUBLIC :: lis_initialize
+PUBLIC :: lis_vector_create, lis_vector_duplicate, lis_vector_destroy
+PUBLIC :: lis_vector_get_range, lis_vector_set_external
+PUBLIC :: lis_matrix_create, lis_matrix_destroy, lis_matrix_get_range
+PUBLIC :: lis_matrix_set_blocksize, lis_matrix_import_csr
+PUBLIC :: lis_matrix_set_csr, lis_matrix_set_csr_values_external
+PUBLIC :: lis_matrix_set_csc, lis_matrix_set_msr, lis_matrix_set_dia
+PUBLIC :: lis_matrix_set_ell, lis_matrix_set_jad, lis_matrix_set_bsr
+PUBLIC :: lis_matrix_set_bsc, lis_matrix_set_vbr, lis_matrix_set_coo
+PUBLIC :: lis_matrix_set_dns
+PUBLIC :: lis_solver_destroy, lis_esolver_destroy
+PUBLIC :: lis_solver_get_solvername, lis_solver_get_preconname
+PUBLIC :: lis_esolver_get_esolvername
+
+!> The source can be a vector or a matrix
+INTERFACE lis_vector_duplicate
+  MODULE PROCEDURE lis_vector_duplicate_v, lis_vector_duplicate_m
+END INTERFACE lis_vector_duplicate
+
+INTERFACE
+  ! lisf_init.F: collects the command line and calls the C lis_initialize
+  SUBROUTINE lis_init_f(ierr)
+    IMPORT :: LIS_INT
+    INTEGER(LIS_INT), INTENT(OUT) :: ierr
+  END SUBROUTINE lis_init_f
+END INTERFACE
+
+!----------------------------------------------------------------------------
+!                                           Bindings generated from headers
+!----------------------------------------------------------------------------
+
+!@INTERFACES@
+
+CONTAINS
+
+!----------------------------------------------------------------------------
+!                                                                    Helpers
+!----------------------------------------------------------------------------
+
+!> Copy a NUL terminated C buffer to a blank padded string
+SUBROUTINE from_c_string(buf, str)
+  CHARACTER(1, C_CHAR), INTENT(IN) :: buf(:)
+  CHARACTER(*), INTENT(OUT) :: str
+  INTEGER :: ii
+
+  str = ""
+  DO ii = 1, SIZE(buf)
+    IF (buf(ii) .EQ. C_NULL_CHAR) EXIT
+    IF (ii .LE. LEN(str)) str(ii:ii) = buf(ii)
+  END DO
+END SUBROUTINE from_c_string
+
+!> Address of an integer array, NULL if it is empty or not contiguous
+FUNCTION iloc(x) RESULT(ans)
+  INTEGER(LIS_INT), TARGET, INTENT(IN) :: x(:)
+  TYPE(C_PTR) :: ans
+
+  ans = C_NULL_PTR
+  IF (SIZE(x) .EQ. 0) RETURN
+  IF (IS_CONTIGUOUS(x)) ans = C_LOC(x(1))
+END FUNCTION iloc
+
+!> Address of a scalar array, NULL if it is empty or not contiguous
+FUNCTION sloc(x) RESULT(ans)
+  LIS_SCALAR_TYPE, TARGET, INTENT(IN) :: x(:)
+  TYPE(C_PTR) :: ans
+
+  ans = C_NULL_PTR
+  IF (SIZE(x) .EQ. 0) RETURN
+  IF (IS_CONTIGUOUS(x)) ans = C_LOC(x(1))
+END FUNCTION sloc
+
+!> Tell Lis not to free the arrays of A
+FUNCTION borrow(A, ierr0) RESULT(ierr)
+  TYPE(LIS_MATRIX), INTENT(IN) :: A
+  INTEGER(LIS_INT), INTENT(IN) :: ierr0
+  INTEGER(LIS_INT) :: ierr
+
+  ierr = ierr0
+  IF (ierr .EQ. LIS_SUCCESS) ierr = lis_fc_matrix_set_borrowed(A)
+END FUNCTION borrow
+
+!----------------------------------------------------------------------------
+!                                                                 Initialize
+!----------------------------------------------------------------------------
+
+!> Reads the command line, and starts MPI unless it is already running
+FUNCTION lis_initialize() RESULT(ierr)
+  INTEGER(LIS_INT) :: ierr
+  CALL lis_init_f(ierr)
+END FUNCTION lis_initialize
+
+!----------------------------------------------------------------------------
+!                                                                     Vector
+!----------------------------------------------------------------------------
+
+FUNCTION lis_vector_create(comm, vec) RESULT(ierr)
+  INTEGER(LIS_COMM), INTENT(IN) :: comm
+  TYPE(LIS_VECTOR), INTENT(INOUT) :: vec
+  INTEGER(LIS_INT) :: ierr
+  ierr = lis_fc_vector_create(comm, vec)
+END FUNCTION lis_vector_create
+
+FUNCTION lis_vector_duplicate_v(vin, vout) RESULT(ierr)
+  TYPE(LIS_VECTOR), INTENT(IN) :: vin
+  TYPE(LIS_VECTOR), INTENT(INOUT) :: vout
+  INTEGER(LIS_INT) :: ierr
+  ierr = c_lis_vector_duplicate(vin%ptr, vout)
+END FUNCTION lis_vector_duplicate_v
+
+FUNCTION lis_vector_duplicate_m(vin, vout) RESULT(ierr)
+  TYPE(LIS_MATRIX), INTENT(IN) :: vin
+  TYPE(LIS_VECTOR), INTENT(INOUT) :: vout
+  INTEGER(LIS_INT) :: ierr
+  ierr = c_lis_vector_duplicate(vin%ptr, vout)
+END FUNCTION lis_vector_duplicate_m
+
+!> The handle is reset, so destroying it again does nothing
+FUNCTION lis_vector_destroy(vec) RESULT(ierr)
+  TYPE(LIS_VECTOR), INTENT(INOUT) :: vec
+  INTEGER(LIS_INT) :: ierr
+
+  ierr = LIS_SUCCESS
+  IF (C_ASSOCIATED(vec%ptr)) ierr = c_lis_vector_destroy(vec)
+  vec%ptr = C_NULL_PTR
+END FUNCTION lis_vector_destroy
+
+!> 1-based; the local rows are is, ..., ie-1
+FUNCTION lis_vector_get_range(v, is, ie) RESULT(ierr)
+  TYPE(LIS_VECTOR), INTENT(IN) :: v
+  INTEGER(LIS_INT), INTENT(OUT) :: is, ie
+  INTEGER(LIS_INT) :: ierr
+
+  is = 0; ie = 0
+  ierr = c_lis_vector_get_range(v, is, ie)
+  IF (ierr .NE. LIS_SUCCESS) RETURN
+  is = is + 1; ie = ie + 1
+END FUNCTION lis_vector_get_range
+
+!> Let v use the memory of value. Set the size of v first.
+FUNCTION lis_vector_set_external(vec, value) RESULT(ierr)
+  TYPE(LIS_VECTOR), INTENT(IN) :: vec
+  LIS_SCALAR_TYPE, TARGET, INTENT(INOUT) :: value(:)
+  INTEGER(LIS_INT) :: ierr
+  ierr = c_lis_vector_set_external(vec, sloc(value))
+END FUNCTION lis_vector_set_external
+
+!----------------------------------------------------------------------------
+!                                                                     Matrix
+!----------------------------------------------------------------------------
+
+FUNCTION lis_matrix_create(comm, A) RESULT(ierr)
+  INTEGER(LIS_COMM), INTENT(IN) :: comm
+  TYPE(LIS_MATRIX), INTENT(INOUT) :: A
+  INTEGER(LIS_INT) :: ierr
+  ierr = lis_fc_matrix_create(comm, A)
+END FUNCTION lis_matrix_create
+
+!> The handle is reset, so destroying it again does nothing
+FUNCTION lis_matrix_destroy(A) RESULT(ierr)
+  TYPE(LIS_MATRIX), INTENT(INOUT) :: A
+  INTEGER(LIS_INT) :: ierr
+
+  ierr = LIS_SUCCESS
+  IF (C_ASSOCIATED(A%ptr)) ierr = c_lis_matrix_destroy(A)
+  A%ptr = C_NULL_PTR
+END FUNCTION lis_matrix_destroy
+
+!> 1-based; the local rows are is, ..., ie-1
+FUNCTION lis_matrix_get_range(A, is, ie) RESULT(ierr)
+  TYPE(LIS_MATRIX), INTENT(IN) :: A
+  INTEGER(LIS_INT), INTENT(OUT) :: is, ie
+  INTEGER(LIS_INT) :: ierr
+
+  is = 0; ie = 0
+  ierr = c_lis_matrix_get_range(A, is, ie)
+  IF (ierr .NE. LIS_SUCCESS) RETURN
+  is = is + 1; ie = ie + 1
+END FUNCTION lis_matrix_get_range
+
+!> Give row and col for VBR only
+FUNCTION lis_matrix_set_blocksize(A, bnr, bnc, row, col) RESULT(ierr)
+  TYPE(LIS_MATRIX), INTENT(IN) :: A
+  INTEGER(LIS_INT), INTENT(IN) :: bnr, bnc
+  INTEGER(LIS_INT), OPTIONAL, INTENT(IN) :: row(*), col(*)
+  INTEGER(LIS_INT) :: ierr
+  ierr = c_lis_matrix_set_blocksize(A, bnr, bnc, row, col)
+END FUNCTION lis_matrix_set_blocksize
+
+!> Copy a CSR matrix into A, after lis_matrix_set_size.
+!>
+!> ptr, index and value describe the local rows, with global column numbers.
+!> Both may be 0- or 1-based: ptr(1) decides. The caller keeps its arrays.
+!> Call lis_matrix_assemble afterwards.
+FUNCTION lis_matrix_import_csr(ptr, index, value, A) RESULT(ierr)
+  INTEGER(LIS_INT), INTENT(IN) :: ptr(:), index(:)
+  LIS_SCALAR_TYPE, INTENT(IN) :: value(:)
+  TYPE(LIS_MATRIX), INTENT(IN) :: A
+  INTEGER(LIS_INT) :: ierr
+  INTEGER(LIS_INT) :: n, gn, nnz, base, ii
+  TYPE(C_PTR) :: cptr, cindex, cvalue
+  INTEGER(LIS_INT), POINTER :: fptr(:), findex(:)
+  LIS_SCALAR_TYPE, POINTER :: fvalue(:)
+
+  ierr = lis_matrix_get_size(A, n, gn)
+  IF (ierr .NE. LIS_SUCCESS) RETURN
+
+  ierr = LIS_ERR_ILL_ARG
+  IF (SIZE(ptr, KIND=C_INT64_T) .LT. n + 1_C_INT64_T) RETURN
+  base = ptr(1)
+  nnz = ptr(n + 1) - base
+  IF (base .NE. 0 .AND. base .NE. 1) RETURN
+  IF (nnz .LT. 0 .OR. SIZE(index, KIND=C_INT64_T) .LT. nnz) RETURN
+  IF (SIZE(value, KIND=C_INT64_T) .LT. nnz) RETURN
+  IF (lis_matrix_is_assembled(A) .NE. LIS_FALSE) RETURN
+
+  ierr = c_lis_matrix_malloc_csr(n, nnz, cptr, cindex, cvalue)
+  IF (ierr .NE. LIS_SUCCESS) RETURN
+  CALL C_F_POINTER(cptr, fptr, [n + 1])
+  CALL C_F_POINTER(cindex, findex, [nnz])
+  CALL C_F_POINTER(cvalue, fvalue, [nnz])
+
+  DO ii = 1, n + 1
+    fptr(ii) = ptr(ii) - base
+  END DO
+  DO ii = 1, nnz
+    findex(ii) = index(ii) - base
+    fvalue(ii) = value(ii)
+  END DO
+
+  ierr = c_lis_matrix_set_csr(nnz, cptr, cindex, cvalue, A)
+  IF (ierr .NE. LIS_SUCCESS) THEN
+    CALL c_lis_free(cptr); CALL c_lis_free(cindex); CALL c_lis_free(cvalue)
+  END IF
+END FUNCTION lis_matrix_import_csr
+
+!> Borrows the arrays, which are 0-based (C: lis_matrix_set_csr_external)
+FUNCTION lis_matrix_set_csr(nnz, ptr, index, value, A) RESULT(ierr)
+  INTEGER(LIS_INT), INTENT(IN) :: nnz
+  INTEGER(LIS_INT), TARGET, INTENT(INOUT) :: ptr(:), index(:)
+  LIS_SCALAR_TYPE, TARGET, INTENT(INOUT) :: value(:)
+  TYPE(LIS_MATRIX), INTENT(IN) :: A
+  INTEGER(LIS_INT) :: ierr
+  ierr = c_lis_matrix_set_csr_external(nnz, iloc(ptr), iloc(index), &
+                                       sloc(value), A)
+END FUNCTION lis_matrix_set_csr
+
+!> Replace the values borrowed by lis_matrix_set_csr, same sparsity
+FUNCTION lis_matrix_set_csr_values_external(value, A) RESULT(ierr)
+  LIS_SCALAR_TYPE, TARGET, INTENT(INOUT) :: value(:)
+  TYPE(LIS_MATRIX), INTENT(IN) :: A
+  INTEGER(LIS_INT) :: ierr
+  ierr = c_lis_matrix_set_csr_values_external(sloc(value), A)
+END FUNCTION lis_matrix_set_csr_values_external
+
+!@BORROWED@
+
+!----------------------------------------------------------------------------
+!                                                                    Solvers
+!----------------------------------------------------------------------------
+
+FUNCTION lis_solver_destroy(solver) RESULT(ierr)
+  TYPE(LIS_SOLVER), INTENT(INOUT) :: solver
+  INTEGER(LIS_INT) :: ierr
+
+  ierr = LIS_SUCCESS
+  IF (C_ASSOCIATED(solver%ptr)) ierr = c_lis_solver_destroy(solver)
+  solver%ptr = C_NULL_PTR
+END FUNCTION lis_solver_destroy
+
+FUNCTION lis_esolver_destroy(esolver) RESULT(ierr)
+  TYPE(LIS_ESOLVER), INTENT(INOUT) :: esolver
+  INTEGER(LIS_INT) :: ierr
+
+  ierr = LIS_SUCCESS
+  IF (C_ASSOCIATED(esolver%ptr)) ierr = c_lis_esolver_destroy(esolver)
+  esolver%ptr = C_NULL_PTR
+END FUNCTION lis_esolver_destroy
+
+FUNCTION lis_solver_get_solvername(solver, solvername) RESULT(ierr)
+  INTEGER(LIS_INT), INTENT(IN) :: solver
+  CHARACTER(*), INTENT(OUT) :: solvername
+  INTEGER(LIS_INT) :: ierr
+  CHARACTER(1, C_CHAR) :: buf(128)
+
+  buf = C_NULL_CHAR
+  ierr = c_lis_solver_get_solvername(solver, buf)
+  CALL from_c_string(buf, solvername)
+END FUNCTION lis_solver_get_solvername
+
+FUNCTION lis_solver_get_preconname(precon_type, preconname) RESULT(ierr)
+  INTEGER(LIS_INT), INTENT(IN) :: precon_type
+  CHARACTER(*), INTENT(OUT) :: preconname
+  INTEGER(LIS_INT) :: ierr
+  CHARACTER(1, C_CHAR) :: buf(128)
+
+  buf = C_NULL_CHAR
+  ierr = c_lis_solver_get_preconname(precon_type, buf)
+  CALL from_c_string(buf, preconname)
+END FUNCTION lis_solver_get_preconname
+
+FUNCTION lis_esolver_get_esolvername(esolver, esolvername) RESULT(ierr)
+  INTEGER(LIS_INT), INTENT(IN) :: esolver
+  CHARACTER(*), INTENT(OUT) :: esolvername
+  INTEGER(LIS_INT) :: ierr
+  CHARACTER(1, C_CHAR) :: buf(128)
+
+  buf = C_NULL_CHAR
+  ierr = c_lis_esolver_get_esolvername(esolver, buf)
+  CALL from_c_string(buf, esolvername)
+END FUNCTION lis_esolver_get_esolvername
+
+!----------------------------------------------------------------------------
+!                                        Wrappers that take a Fortran string
+!----------------------------------------------------------------------------
+
+!@STRINGS@
+
+END MODULE lis

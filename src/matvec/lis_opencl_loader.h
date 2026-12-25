@@ -32,6 +32,9 @@ typedef struct {
     LIS_CL_MEMBER(clCreateCommandQueueWithProperties)
     LIS_CL_MEMBER(clGetExtensionFunctionAddressForPlatform)
     LIS_CL_MEMBER(clWaitForEvents)
+    LIS_CL_MEMBER(clEnqueueMapBuffer)
+    LIS_CL_MEMBER(clEnqueueUnmapMemObject)
+    LIS_CL_MEMBER(clEnqueueCopyBuffer)
     LIS_CL_MEMBER(clFlush)
     LIS_CL_MEMBER(clCreateProgramWithIL)
     LIS_CL_MEMBER(clGetKernelInfo)
@@ -123,6 +126,49 @@ static void lis_cl_unload(lis_cl_api *api)
     memset(api, 0, sizeof(*api));
 }
 
+/* A kernel launched without a work-group size gets one that the driver derives
+ * from the global size, and it can only use divisors of it: NVIDIA runs a
+ * prime number of rows in groups of one work-item, each occupying a whole
+ * warp.  Launch the largest multiple of a fixed group size first and the
+ * remainder after it.  The queues are in order and the kernels launched this
+ * way index only by get_global_id(), so this is one of the schedules a single
+ * launch may take.  Short launches are left alone.  LIS_OPENCL_LOCAL_SIZE=0
+ * restores the driver's choice; another value (at most 256) replaces 64. */
+#define LIS_CL_LOCAL_SIZE 64
+static clEnqueueNDRangeKernel_t *lis_cl_ndrange_driver;
+static size_t lis_cl_local_size;
+
+static size_t lis_cl_parse_local_size(const char *text)
+{
+    char *end;
+    unsigned long n;
+    if(!text || !*text) return LIS_CL_LOCAL_SIZE;
+    n=strtoul(text,&end,10);
+    return *end || n>256 ? LIS_CL_LOCAL_SIZE : (size_t)n;
+}
+
+static cl_int CL_API_CALL lis_cl_ndrange(cl_command_queue queue,cl_kernel kernel,
+    cl_uint dim,const size_t *offset,const size_t *global,const size_t *local,
+    cl_uint nwait,const cl_event *wait,cl_event *event)
+{
+    size_t group=lis_cl_local_size;
+    if(dim==1 && !local && global && group && *global>=4*group) {
+        size_t start=offset?*offset:0;
+        size_t tail=*global%group, head=*global-tail;
+        cl_int err=lis_cl_ndrange_driver(queue,kernel,1,offset,&head,&group,
+                                         nwait,wait,tail?NULL:event);
+        /* A kernel limited to smaller groups keeps the driver's choice. */
+        if(err!=CL_INVALID_WORK_GROUP_SIZE) {
+            if(err!=CL_SUCCESS || !tail) return err;
+            start+=head;
+            return lis_cl_ndrange_driver(queue,kernel,1,&start,&tail,&tail,
+                                         0,NULL,event);
+        }
+    }
+    return lis_cl_ndrange_driver(queue,kernel,dim,offset,global,local,
+                                 nwait,wait,event);
+}
+
 static int lis_cl_load(lis_cl_api *api)
 {
     if (api->handle) return 1;
@@ -152,10 +198,16 @@ static int lis_cl_load(lis_cl_api *api)
     api->clCreateCommandQueueWithProperties = LIS_CL_SYMBOL(clCreateCommandQueueWithProperties);
     api->clGetExtensionFunctionAddressForPlatform = LIS_CL_SYMBOL(clGetExtensionFunctionAddressForPlatform);
     api->clWaitForEvents = LIS_CL_SYMBOL(clWaitForEvents);
+    api->clEnqueueMapBuffer = LIS_CL_SYMBOL(clEnqueueMapBuffer);
+    api->clEnqueueUnmapMemObject = LIS_CL_SYMBOL(clEnqueueUnmapMemObject);
+    api->clEnqueueCopyBuffer = LIS_CL_SYMBOL(clEnqueueCopyBuffer);
     api->clFlush = LIS_CL_SYMBOL(clFlush);
     api->clCreateProgramWithIL = LIS_CL_SYMBOL(clCreateProgramWithIL);
     api->clGetKernelInfo = LIS_CL_SYMBOL(clGetKernelInfo);
 #undef LIS_CL_SYMBOL
+    lis_cl_ndrange_driver = api->clEnqueueNDRangeKernel;
+    lis_cl_local_size = lis_cl_parse_local_size(getenv("LIS_OPENCL_LOCAL_SIZE"));
+    api->clEnqueueNDRangeKernel = lis_cl_ndrange;
     return 1;
 fail:
     lis_cl_unload(api);

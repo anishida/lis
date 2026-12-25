@@ -146,6 +146,15 @@ select these two candidates. For unsupported builds/layouts or incomplete
 metadata, the example refuses the requested profile rather than silently
 substituting another.
 
+## Optional symmetric indefinite USERDEF examples
+
+[PAIR_JACOBI.md](PAIR_JACOBI.md) describes the bounded 1x1/2x2 pair-Jacobi
+example. [BLOCK_ILDL.md](BLOCK_ILDL.md) describes sparse threshold ILDL
+and a local Bunch-Kaufman reference kernel. These are experimental,
+application-linked examples for real symmetric CSR; no global direct
+solver or contact profile is introduced. Their public regressions and
+limitations are documented there.
+
 ## Profiles
 
 | Name | Algorithm | Assumptions |
@@ -602,9 +611,10 @@ separately from the existing 26 + 7 quickstart catalogue.
 
 ### Contact snapshot qualification
 
-The optional `fea_contact` driver adds five explicit A/b profiles, described
-in [CONTACT.md](CONTACT.md). They bring P1 to 17 procedures; after P2 and arc-length are included,
-the complete catalogue has 59 named profiles/procedures. Symbolic LU is opt-in and limited by a caller-set fill cap;
+The optional `fea_contact` driver adds six explicit A/b profiles, described
+in [CONTACT.md](CONTACT.md). The experimental `contact-bounded-low-memory` profile uses bounded native
+ILUTP and lazy GMRES (opt-in CPU OpenMP). The earlier catalogue of 59
+profiles/procedures gains this additional experimental profile. Symbolic LU is opt-in and limited by a caller-set fill cap;
 limited-fill failures do not imply failure of complete-fill symbolic LU.
 
 
@@ -620,3 +630,36 @@ See [ARC_LENGTH.md](ARC_LENGTH.md) for spherical and plane pseudo-arclength
 continuation, exact-fold tests and guided truss arrays with approximate
 bordered Schur preconditioning. This independent application-side driver
 is a qualification example, not a production nonlinear FE solver.
+
+### Bounded contact block congruence (experimental)
+
+See [CONTACT_BLOCK_CONGRUENCE.md](CONTACT_BLOCK_CONGRUENCE.md) for Gram and
+absolute-value block transformations using the USER matrix interface with MINRES.
+They preserve the original contact equations and require independent physical
+residual certification. No defaults or core preconditioner IDs are changed.
+
+### Continuous congruence MINRES (experimental)
+
+See [MINRES_CONTINUE.md](MINRES_CONTINUE.md) for a standalone application-owned
+short recurrence with complete checkpoint/restore and original residual audit.
+No change to the native LIS solver or ABI.
+
+### Bounded signed Schur reduction (experimental)
+
+See [SIGNED_REDUCTION.md](SIGNED_REDUCTION.md) for application-owned partial
+signed elimination, native FGCRO-DR on the retained operator and original-system
+residual certification. No global direct solver or core default is changed.
+
+### Signed Schur normal CA-MFAMG (experimental)
+
+See [SIGNED_CA_NORMAL.md](SIGNED_CA_NORMAL.md) for a bounded normal operator
+used solely inside an application-linked CA-MFAMG preconditioner for native
+FGCRO-DR on the signed retained matrix. Physical equations and defaults remain unchanged.
+
+See [CONTACT_EXTENSIONS.md](CONTACT_EXTENSIONS.md) for shared contracts,
+qualification scope and the review order.
+
+### Experimental sparse terminal SPAI for CA-MFAMG
+
+See [TERMINAL_SPAI.md](TERMINAL_SPAI.md) for the opt-in FGMRES terminal
+correction, its per-solver option, compatibility and validation limits.

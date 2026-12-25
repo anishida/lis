@@ -321,12 +321,29 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
         lis_opencl_amg_level *l=&p->level[i];
         cl_mem mem[]={l->ptr,l->idx,l->val,l->diag,l->prolong_ptr,l->prolong_cols,
             l->prolong,l->restrict_ptr,l->restrict_rows,l->restrict_val,l->rhs,l->x,l->ax,
-            l->block_lu,l->block_pivots,l->block_valid};
+            l->block_lu,l->block_pivots,l->block_valid,
+            l->sell[0],l->sell[1],l->sell[2],l->sell[3]};
         for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
     }
+    for(i=0;i<LIS_MFAMG_SA_MAX_LEVELS;++i) {
+        lis_opencl_sa_level *l=&p->sa_level[i];
+        cl_mem mem[]={l->A.mem[0],l->A.mem[1],l->A.mem[2],l->A.mem[3],l->P.mem[0],l->P.mem[1],
+            l->P.mem[2],l->P.mem[3],l->R.mem[0],l->R.mem[1],l->R.mem[2],l->R.mem[3],
+            l->dinv,l->b,l->x,l->r,l->z};
+        for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
+            if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
+    }
+    if(p->sa_inv) s->cl.clReleaseMemObject(p->sa_inv);
+    if(p->sa_pos) s->cl.clReleaseMemObject(p->sa_pos);
+    {
+        cl_kernel kernels[]={p->sa_spmv,p->sa_spmv_fp32,p->sa_smooth,p->sa_smooth_fp32,p->sa_dense,p->sa_scatter,p->sa_gather};
+        for(j=0;j<(int)(sizeof(kernels)/sizeof(kernels[0]));++j)
+            if(kernels[j]) s->cl.clReleaseKernel(kernels[j]);
+    }
     if(p->smooth) s->cl.clReleaseKernel(p->smooth);
     if(p->smooth_fused) s->cl.clReleaseKernel(p->smooth_fused);
+    if(p->sell_fp32) s->cl.clReleaseKernel(p->sell_fp32);
     if(p->block) s->cl.clReleaseKernel(p->block);
     if(p->restrict_kernel) s->cl.clReleaseKernel(p->restrict_kernel);
     if(p->restrict_fused) s->cl.clReleaseKernel(p->restrict_fused);
@@ -457,7 +474,7 @@ static inline void lis_opencl_sell_cache_publish(lis_opencl_state *s,int finishe
     if(rows>INT_MAX || nnz>INT_MAX || s->sizes[2]!=nnz*sizeof(double))return;
     nslices=(rows+s->sell_c-1)/s->sell_c;
     bytes=(uint64_t)s->sizes[0]+s->sizes[1]+nnz*sizeof(int)+
-        (nslices+1+rows+(uint64_t)s->sell_slots)*sizeof(int)+
+        (nslices+1+2*rows+(uint64_t)s->sell_slots)*sizeof(int)+
         2*(uint64_t)s->sell_slots*sizeof(double);
     if(bytes>UINT64_C(64)*1024*1024)return;
     for(i=0;i<2;++i){
@@ -473,11 +490,42 @@ static inline void lis_opencl_sell_cache_publish(lis_opencl_state *s,int finishe
 }
 
 
+/* Only retry a rejected unmap enqueue, never one already accepted by the
+ * runtime (even if its event was missing or subsequently failed). Avoid
+ * requesting an event for recovery; the caller drains the queue.
+ * Keep the mapping recorded if recovery is rejected, for teardown to retry. */
+static int lis_opencl_csr_unmap_cleanup(lis_opencl_state *s)
+{
+    if(!s->csr_mapped_ptr) return 1;
+    if(s->cl.clEnqueueUnmapMemObject(s->queue,s->csr_mapped_buffer,
+                s->csr_mapped_ptr,0,NULL,NULL)!=CL_SUCCESS) {
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: CSR upload recovery unmap rejected\n");
+        return 0;
+    }
+    s->csr_mapped_ptr=NULL;
+    s->csr_mapped_buffer=NULL;
+    return 1;
+}
+
+static void lis_opencl_csr_staging_release(lis_opencl_state *s)
+{
+    if(s->csr_staging) s->cl.clReleaseMemObject(s->csr_staging);
+    s->csr_staging=NULL;
+    s->csr_staging_capacity=0;
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=1;
     double started=lis_opencl_profile_now(&s->profile);
-    if (s->queue) finished=s->cl.clFinish(s->queue)==CL_SUCCESS;
+    if (s->queue) {
+        int unmapped=lis_opencl_csr_unmap_cleanup(s);
+        /* Drain even if unmap recovery failed; never publish caches from
+         * a state whose pending mapping could not be retired. */
+        finished=s->cl.clFinish(s->queue)==CL_SUCCESS && unmapped;
+    }
+    lis_opencl_csr_staging_release(s);
     lis_opencl_isai_cache_publish(s,finished);
     lis_opencl_fsai_cache_publish(s,finished);
     lis_opencl_ilu_destroy(s);
@@ -513,6 +561,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->cgs4_finish_at) s->cl.clReleaseKernel(s->cgs4_finish_at);
     if (s->cgs4_update_device) s->cl.clReleaseKernel(s->cgs4_update_device);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
+    if (s->vec_reduce_wide) s->cl.clReleaseKernel(s->vec_reduce_wide);
     if (s->spmv_vector) s->cl.clReleaseKernel(s->spmv_vector);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
@@ -562,6 +611,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_vec_pair",6},
         {"lis_bicg_direction",6},
         {"lis_vec_reduce",6},
+        {"lis_vec_reduce_wide",6},
         {"lis_dot_pair",8},
         {"lis_jacobi",4},
         {"lis_ilu_level",10},
@@ -653,6 +703,29 @@ static void lis_opencl_report_device(lis_opencl_state *s)
             vendor,name,driver);
 }
 
+static int lis_opencl_csr_upload_policy(const char *mode)
+{
+    if(mode && !strcmp(mode,"map")) return LIS_CL_CSR_UPLOAD_MAP;
+    if(mode && !strcmp(mode,"stage")) return LIS_CL_CSR_UPLOAD_STAGE;
+    return LIS_CL_CSR_UPLOAD_WRITE;
+}
+
+/* SELL is the default SpMV of a single device. MPI and multi-device runs, and
+ * an explicit request for a fused CSR SpMV, keep scalar CSR. A matrix that
+ * exceeds the SELL size or padding limit falls back to scalar CSR later. */
+static const char *lis_opencl_spmv_default(void)
+{
+#if defined(USE_MPI)
+    return "scalar";
+#else
+    const char *cg=getenv("LIS_OPENCL_CG_FUSED_SPMV");
+    const char *bicg=getenv("LIS_OPENCL_BICGSTAB_FUSED_SPMV");
+    if(getenv("LIS_OPENCL_DEVICES") || (cg && !strcmp(cg,"1")) || (bicg && !strcmp(bicg,"1")))
+        return "scalar";
+    return "sell";
+#endif
+}
+
 /* Keep failed discovery local to this state. A new solve or device slot
  * can still retry, so no process-wide negative cache is needed. The two
  * discovery callbacks also allow tests without an installed runtime. */
@@ -667,6 +740,7 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     const char *option;
     if (s->disabled) return 0;
     if (s->context) return s->queue && s->program && s->kernel;
+    s->csr_upload_mode=lis_opencl_csr_upload_policy(getenv("LIS_OPENCL_CSR_UPLOAD"));
     {
         const char *policy=getenv("LIS_OPENCL_SPMV");
         const char *reduce=getenv("LIS_OPENCL_REDUCE");
@@ -675,7 +749,7 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
         else if(reduce && strcmp(reduce,"portable")) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid reduction policy; using portable\n");
         }
-        /* Scalar remains the default until real hardware tuning is available. */
+        if(!policy || !*policy) policy=lis_opencl_spmv_default();
         s->spmv_policy=0;
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
         else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
@@ -910,10 +984,99 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
     return 1;
 }
 
+/* 0 permits a blocking write; -1 rejects the device trial after a
+ * successful map. Snapshot bytes may change before completion, but the
+ * caller marks the snapshot valid only after device completion.
+ * A single staging buffer is sufficient: transfers are serialized and
+ * the staging buffer is not reused until both commands complete. */
+static int lis_opencl_mapped_upload(lis_opencl_state *s, int slot,
+                                    const void *host, int stage)
+{
+    const lis_cl_api *api=&s->cl;
+    size_t bytes=s->sizes[slot];
+    cl_mem dst=s->buffers[slot], buf=dst;
+    cl_event ready=NULL, copy=NULL;
+    cl_int err;
+    void *ptr;
+    int result=0;
+    if(!api->clEnqueueMapBuffer || !api->clEnqueueUnmapMemObject ||
+       !api->clWaitForEvents || (stage && !api->clEnqueueCopyBuffer)) return 0;
+    if(stage) {
+        /* A rejected allocation/map may be transient or size-dependent.
+         * Avoid retrying that size or larger for this state, but permit
+         * smaller staging requests and preserve the write fallback. */
+        if(s->csr_staging_rejected_bytes && bytes>=s->csr_staging_rejected_bytes)
+            return 0;
+        if(s->csr_staging_capacity<bytes) {
+            /* The previous buffer has no pending transfer. Release it first
+             * to bound peak staging memory to a single allocation. If growth
+             * fails, remember the requested size rather than reallocating on
+             * every subsequent changed-slot upload. */
+            lis_opencl_csr_staging_release(s);
+            buf=api->clCreateBuffer(s->context,CL_MEM_ALLOC_HOST_PTR|CL_MEM_READ_ONLY,
+                                    bytes,NULL,&err);
+            if(!buf || err!=CL_SUCCESS) {
+                if(buf) api->clReleaseMemObject(buf);
+                s->csr_staging_rejected_bytes=bytes;
+                return 0;
+            }
+            s->csr_staging=buf;
+            s->csr_staging_capacity=bytes;
+        }
+        buf=s->csr_staging;
+    }
+    ptr=api->clEnqueueMapBuffer(s->queue,buf,CL_TRUE,CL_MAP_WRITE_INVALIDATE_REGION,
+                                0,bytes,0,NULL,NULL,&err);
+    if(!ptr || err!=CL_SUCCESS) {
+        if(stage) {
+            lis_opencl_csr_staging_release(s);
+            s->csr_staging_rejected_bytes=bytes;
+        }
+        return 0;
+    }
+    result=-1;
+    s->csr_mapped_buffer=buf;
+    s->csr_mapped_ptr=ptr;
+    memcpy(ptr,host,bytes);
+    if(api->clEnqueueUnmapMemObject(s->queue,buf,ptr,0,NULL,&ready)!=CL_SUCCESS)
+        goto done;
+    s->csr_mapped_buffer=NULL;
+    s->csr_mapped_ptr=NULL;
+    if(!ready) goto done;
+    if(stage && (api->clEnqueueCopyBuffer(s->queue,buf,dst,0,0,bytes,1,&ready,&copy)
+                 !=CL_SUCCESS || !copy)) goto done;
+
+    /* Only OpenCL-owned storage is in flight during the host snapshot. */
+    if(api->clFlush && api->clFlush(s->queue)!=CL_SUCCESS) goto done;
+    memcpy(s->shadow[slot],host,bytes);
+    if(lis_cl_command_event(api,&ready,1)!=1 ||
+       (stage && lis_cl_command_event(api,&copy,1)!=1)) goto done;
+    result=1;
+done:
+    if(result<0) {
+        s->disabled=1;
+        /* Never fall back to a write after successful mapping. A rejected
+         * recovery unmap remains recorded for one final attempt at teardown. */
+        lis_opencl_csr_unmap_cleanup(s);
+        if(api->clFinish(s->queue)!=CL_SUCCESS && lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: CSR upload recovery finish failed\n");
+    }
+    if(copy) api->clReleaseEvent(copy);
+    if(ready) api->clReleaseEvent(ready);
+    return result;
+}
+
 static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
                                     const void *host)
 {
     size_t bytes = s->sizes[slot];
+    int mapped=0,mode=s->csr_upload_mode;
+    const char *name=mode==LIS_CL_CSR_UPLOAD_MAP?"map":
+                     mode==LIS_CL_CSR_UPLOAD_STAGE?"stage":"write";
+    double started;
+    /* A disabled state is not allowed to publish another device snapshot,
+     * even if its old shadow matches or the requested policy is write. */
+    if(s->disabled) return 0;
     if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
         return 1;
     if(slot==0 || slot==1) {
@@ -921,13 +1084,32 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
         lis_opencl_sell_invalidate(s);
     }else if(slot==2 && s->sell_buffers[3])s->sell_values_dirty=1;
     s->valid[slot]=0;
-    if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
-                            0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
-        return 0;
-    memcpy(s->shadow[slot], host, bytes);
+    started=lis_opencl_profile_now(&s->profile);
+    if(mode==LIS_CL_CSR_UPLOAD_MAP || mode==LIS_CL_CSR_UPLOAD_STAGE) {
+        mapped=lis_opencl_mapped_upload(s,slot,host,mode==LIS_CL_CSR_UPLOAD_STAGE);
+        if(mapped<=0 && (lis_opencl_verbose() || s->profile.enabled))
+            fprintf(stderr,"LIS OpenCL: CSR upload slot=%d bytes=%zu mode=%s %s\n",
+                    slot,bytes,name,mapped<0?"failed":"fallback to write");
+        if(mapped<0) return 0;
+    }
+    if(!mapped) {
+        if(s->cl.clEnqueueWriteBuffer(s->queue,s->buffers[slot],CL_TRUE,
+                                      0,bytes,host,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        memcpy(s->shadow[slot],host,bytes);
+        name="write";
+    }
     if(slot==0) s->spmv_vector_rows=0;
     s->valid[slot] = 1;
     ++s->matrix_uploads;
+    if(lis_opencl_verbose() || s->profile.enabled) {
+        double ended=lis_opencl_profile_now(&s->profile);
+        if(started>=0.0 && ended>=started)
+            fprintf(stderr,"LIS OpenCL: CSR upload slot=%d bytes=%zu mode=%s complete wall_s=%.9g\n",
+                    slot,bytes,name,ended-started);
+        else
+            fprintf(stderr,"LIS OpenCL: CSR upload slot=%d bytes=%zu mode=%s complete\n",
+                    slot,bytes,name);
+    }
     return 1;
 }
 

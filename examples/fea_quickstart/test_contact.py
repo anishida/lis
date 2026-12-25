@@ -11,11 +11,16 @@ import tempfile
 
 root = pathlib.Path(__file__).resolve().parent
 exe = pathlib.Path(os.environ.get('FEA_CONTACT_EXE', str(root/'fea_contact'))).resolve()
-names = {'contact-symbolic','contact-symbolic-reuse','contact-symbolic-adaptive','contact-robust','contact-low-memory'}
+legacy_names = {'contact-symbolic','contact-symbolic-reuse','contact-symbolic-adaptive','contact-robust','contact-low-memory'}
+bounded = 'contact-bounded-low-memory'
+names = legacy_names | {bounded}
 assert set(subprocess.check_output([str(exe),'--list'], text=True).splitlines()) == names
+codes=dict(line.split('=',1) for line in subprocess.check_output(
+    [str(exe),'--status-codes'],text=True).splitlines())
+assert codes['LIS_ERR_ILUTP_BUDGET'] != codes['LIS_OUT_OF_MEMORY']
 
-def run(*args, expected=0):
-    p = subprocess.run([str(exe),*map(str,args)], text=True, capture_output=True, timeout=90)
+def run(*args, expected=0, env=None):
+    p = subprocess.run([str(exe),*map(str,args)], text=True, capture_output=True, timeout=90, env=env)
     assert p.returncode == expected,(args,p.returncode,p.stdout,p.stderr)
     reader=csv.DictReader(io.StringIO(p.stdout))
     rows=list(reader)
@@ -43,7 +48,7 @@ with tempfile.TemporaryDirectory() as work:
     a=write(p/'a',n,edges);b=write(p/'b',n,edges,rhs_scale=2.)
     c=write(p/'c',n,edges,diag=4.01);d=write(p/'d',n,edges+[(0,n-1,-.1),(n-1,0,-.2)])
     z=write(p/'zero',n,edges,zero=True)
-    for name in sorted(names):
+    for name in sorted(legacy_names):
         rows=run(name,*a,*b,*c,*d,*z)
         assert [r['change'] for r in rows]==['initial','rhs','values','structure','structure'],rows
         if name in ('contact-symbolic-reuse','contact-symbolic-adaptive'):
@@ -102,3 +107,63 @@ with tempfile.TemporaryDirectory() as work:
     run('contact-symbolic',truncated,a[1],expected=2)
     run('contact-symbolic','--fill-limit','0',*a,expected=2)
     print('CONTACT pattern gate, numerical pivot fallback, zero RHS and input guards PASS')
+    # The new mode is experimental only in the GNU/Linux real64 OpenMP build.
+    # Older profiles remain available in non-OpenMP builds.
+    probe=subprocess.run([str(exe),bounded,*map(str,a)],text=True,capture_output=True,timeout=90)
+    if probe.returncode==77:
+        assert os.environ.get('FEA_CONTACT_REQUIRE_BOUNDED') != '1', (probe.stdout, probe.stderr)
+        print('CONTACT bounded profile SKIP (unsupported build)')
+    else:
+        assert probe.returncode==0,(probe.returncode,probe.stdout,probe.stderr)
+        rows=run(bounded,*a,*b,*c,*d,*z)
+        assert [r['change'] for r in rows]==['initial','rhs','values','structure','structure'],rows
+        assert all(r['stage']=='3' and 0<int(r['factor_slots'])<=int(r['slot_budget'])==3*int(r['nnz'])
+                   and int(r['attempts'])>=1 and r['drop_l'] and r['drop_u'] for r in rows),rows
+        # A two-dimensional graph has nontrivial fill and exercises restart
+        # rather than relying exclusively on a tridiagonal chain.
+        side=12
+        grid=[]
+        for i in range(side*side):
+            for j in (i+1 if i%side+1<side else -1,i+side if i+side<side*side else -1):
+                if j>=0:grid.extend([(i,j,-1.),(j,i,-1.)])
+        g=write(p/'grid',side*side,grid,diag=4.05)
+        r2=run(bounded,'--setup-threads','2',*g)[0]
+        r4=run(bounded,'--setup-threads','4',*g)[0]
+        assert int(r2['factor_slots'])==int(r4['factor_slots']) and int(r2['iterations'])==int(r4['iterations'])
+        assert math.isclose(float(r2['relative_residual']),float(r4['relative_residual']),
+                            rel_tol=1e-6,abs_tol=1e-14),(r2,r4)
+        # The standalone profile must ignore hostile legacy environment.
+        hostile={**os.environ,'ILUTP_EXPERIMENTAL_BUDGET':'1',
+                 'ILUTP_EXPERIMENTAL_FAST':'bad','LIS185_DROP_U':'bad',
+                 'LIS186_LAZY_GMRES':'0','LIS183_LAZY_FGMRES':'1'}
+        isolated=run(bounded,'--setup-threads','4',*a,env=hostile)[0]
+        assert isolated['certified']=='1' and isolated['factor_slots']!='0',isolated
+        # A known weak coupling is dropped in trial 1 but retained in trial 2.
+        # With one Krylov iteration per trial, the first diagonal factors
+        # cannot certify; the second candidate gives exact LU.
+        retry_a=p/'retry.csr';retry_b=p/'retry.rhs'
+        retry_a.write_bytes(struct.pack('<2i3i4i4d',2,4,0,2,4,0,1,0,1,1.,.0008,.0008,1.))
+        retry_b.write_bytes(struct.pack('<2d',1.,2.))
+        retry=run(bounded,'--maxiter','1',retry_a,retry_b)[0]
+        assert retry['attempts']=='2' and retry['rebuilds']=='2' and retry['factor_slots']=='4',retry
+        assert float(retry['drop_l'])==float(retry['drop_u'])==.0006,retry
+        # Only the diagonal fits. Trial 1 is numerical nonconvergence,
+        # trial 2 rejects the slot cap, and trial 3 is reached but also
+        # rejected. No fourth attempt, no fallback, no bogus residual.
+        retry=run(bounded,'--maxiter','1','--fill-limit','2',retry_a,retry_b,expected=2)[0]
+        assert retry['api_status']==codes['LIS_ERR_ILUTP_BUDGET'] and retry['certified']=='0',retry
+        assert retry['attempts']=='3' and retry['rebuilds']=='1' and retry['slot_budget']=='2',retry
+        assert retry['factor_slots']=='0' and float(retry['drop_l'])==float(retry['drop_u'])==.001, retry
+        assert math.isinf(float(retry['relative_residual'])),retry
+        # Explicit impossible budget must never fall back to unbounded LU.
+        rows=run(bounded,'--fill-limit','1',*a,expected=2)
+        assert len(rows)==1 and rows[0]['api_status']==codes['LIS_ERR_ILUTP_BUDGET'] and rows[0]['certified']=='0'
+        assert rows[0]['slot_budget']=='1' and rows[0]['factor_slots']=='0'
+        rows=run(bounded,*asym,expected=2)
+        assert len(rows)==1 and rows[0]['api_status']==codes['LIS_ERR_NOT_IMPLEMENTED'] and rows[0]['certified']=='0'
+        run(bounded,'--setup-threads','9',*a,expected=2)
+        limited=subprocess.run([str(exe),bounded,'--setup-threads','4',*map(str,a)],
+            text=True,capture_output=True,timeout=90,env={**os.environ,'OMP_THREAD_LIMIT':'2'})
+        assert limited.returncode==77 and 'OMP_THREAD_LIMIT' in limited.stderr,limited
+        print('CONTACT bounded profile sequence, numeric and budget retries, 2/4 setup workers, hard cap and input guards PASS')
+

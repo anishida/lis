@@ -1,0 +1,72 @@
+name: OpenMP fixed logical blocks (issue 330)
+on:
+  push:
+    branches: ['feature/omp-fixed-blocks-330']
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixed-blocks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [openmp-fortran, int64, sanitizer, serial]
+    env:
+      OMP_WAIT_POLICY: PASSIVE
+      OMP_DYNAMIC: 'FALSE'
+      OMP_NUM_THREADS: '1'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Hosted Ubuntu runners already ship the GNU build toolchain.
+          # Avoid unrelated third-party package repositories.
+          flags='-O2 -g'
+          extra='--enable-omp --disable-fortran --disable-f90'
+          link=''
+          case '${{ matrix.profile }}' in
+            openmp-fortran) extra='--enable-omp --enable-fortran --enable-f90';;
+            int64) extra="$extra --enable-longlong";;
+            sanitizer) flags='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all'; link='-no-pie';;
+            serial) extra='--disable-omp --disable-fortran --disable-f90';;
+          esac
+          if [[ '${{ matrix.profile }}' != serial ]]; then autoreconf -fiv; fi
+          ./configure --disable-mpi --disable-saamg --disable-shared --enable-static --enable-test $extra CFLAGS="$flags" LDFLAGS="$flags $link"
+          make -j2
+      - name: Bitwise fixed-block regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          side=40; block=127
+          if [[ '${{ matrix.profile }}' == openmp-fortran ]]; then side=200; block=1024; fi
+          make -C test check-omp-fixed-blocks OMP_FIXED_TEST_REQUIRED=1 OMP_FIXED_TEST_SIDE="$side" OMP_FIXED_TEST_BLOCK="$block" | tee "$RUNNER_TEMP/fixed-blocks.log"
+          if grep -q '^SKIP:' "$RUNNER_TEMP/fixed-blocks.log"; then exit 1; fi
+          if [[ '${{ matrix.profile }}' == serial ]]; then
+            grep -Fxq 'PASS: serial fixed-block initialization guards and legacy solve' "$RUNNER_TEMP/fixed-blocks.log"
+          else
+            for profile in 'cg jacobi' 'cg ssor' 'cg ilu' 'fgmres iluc' 'fgmres ilut' 'fgmres ilut-ras'; do
+              grep -Fxq "BITWISE PASS: $profile, 1/2/4/8/16 and limited team" "$RUNNER_TEMP/fixed-blocks.log"
+            done
+            grep -Fxq 'PASS: OpenMP fixed-block reproducibility and guards' "$RUNNER_TEMP/fixed-blocks.log"
+          fi
+      - name: Fortran initialization and dot
+        if: matrix.profile == 'openmp-fortran'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gfortran -O2 -fopenmp -cpp -Iinclude test/testompblocks_f.F90 src/.libs/liblis.a -lm -o "$RUNNER_TEMP/testompblocks_f"
+          for t in 1 2 4 8 16; do
+            OMP_NUM_THREADS=$t "$RUNNER_TEMP/testompblocks_f" "$RUNNER_TEMP/fortran-$t.bin" -omp_block_size 1024
+            cmp "$RUNNER_TEMP/fortran-1.bin" "$RUNNER_TEMP/fortran-$t.bin"
+          done
+          rc=0
+          OMP_NUM_THREADS=1 "$RUNNER_TEMP/testompblocks_f" "$RUNNER_TEMP/fortran-invalid.bin" -omp_block_size -1 || rc=$?
+          [[ $rc == 1 ]] || { echo "Fortran initialization did not reject invalid block size cleanly (rc=$rc)" >&2; exit 1; }
