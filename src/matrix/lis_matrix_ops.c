@@ -1733,6 +1733,9 @@ LIS_INT lis_matrix_split_update(LIS_MATRIX A)
 LIS_INT lis_matrix_merge(LIS_MATRIX A)
 {
 	LIS_INT err;
+	LIS_INT owned;
+	LIS_INT *ptr,*index,*row,*col,*bptr,*bindex;
+	LIS_SCALAR *value;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -1741,6 +1744,16 @@ LIS_INT lis_matrix_merge(LIS_MATRIX A)
 		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}
+	/* lis_matrix_split keeps the arrays of the matrix, and the merge puts new
+	 * ones in their place. */
+	owned  = A->is_destroy && !A->is_fallocated && !A->csr_external;
+	ptr    = A->ptr;
+	index  = A->index;
+	value  = A->value;
+	row    = A->row;
+	col    = A->col;
+	bptr   = A->bptr;
+	bindex = A->bindex;
 	switch( A->matrix_type )
 	{
 	case LIS_MATRIX_CSR:
@@ -1783,6 +1796,16 @@ LIS_INT lis_matrix_merge(LIS_MATRIX A)
 	}
 
 	if( err ) return err;
+	if( owned )
+	{
+		if( ptr && ptr!=A->ptr ) lis_free(ptr);
+		if( index && index!=A->index ) lis_free(index);
+		if( value && value!=A->value ) lis_free(value);
+		if( row && row!=A->row ) lis_free(row);
+		if( col && col!=A->col ) lis_free(col);
+		if( bptr && bptr!=A->bptr ) lis_free(bptr);
+		if( bindex && bindex!=A->bindex ) lis_free(bindex);
+	}
 	if( !A->is_save )
 	{
 		lis_matrix_DLU_destroy(A);
