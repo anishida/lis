@@ -2,7 +2,7 @@ Version 2.2.1 (December 25, 2026)
 
   - Added opt-in fixed OpenMP logical blocks for deterministic native CSR reductions and preconditioning (thanks to Alex Robinson and Rafal Brzegowy).
   - Preserved Fortran initialization errors during argument cleanup and fixed Fortran scalar matrix arguments and 64-bit MPI integer types (thanks to Rafal Brzegowy and Vikas Sharma).
-  - Used build-dir binaries for VPATH builds in test.sh, skiped flaky convergence tests on non-x86_64 arches, and fixed C23 empty-paren function pointers in SAAMG (thanks to Filipe Rosset).
+  - Used build-dir binaries for VPATH builds in test.sh, skipped flaky convergence tests on non-x86_64 arches, and fixed C23 empty-paren function pointers in SAAMG (thanks to Filipe Rosset).
   - Added a Fortran 90+ module `lis` with explicit compile-time checked interfaces under `--enable-f90` (thanks to Vikas Sharma).
   - Added checked strided and indexed vector access functions (`lis_vector_get_values_indexed`, `lis_vector_get_values_strided`, `lis_vector_set_values_indexed`, `lis_vector_set_values_strided`, `lis_vector_set_value_strided`, and `lis_vector_set_values_from_vector`) with C, Fortran, and user guide documentation (thanks to Vikas Sharma).
   - Fixed sparse matrix-vector products, conversions, copies, shifts, norms, diagonal scaling, triangular solves, SSOR, and ILU preconditioning across storage formats (BSC, BSR, COO, CSC, CSR, DIA, DNS, ELL, JAD, MSR, and VBR) for OpenMP, MPI, and complex builds (thanks to Vikas Sharma).
