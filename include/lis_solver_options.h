@@ -21,6 +21,7 @@ extern "C"
  */
 #define LIS_FEA_PROFILE_OFF                  0
 #define LIS_FEA_PROFILE_AUTO_V2              1
+#define LIS_FEA_PROFILE_AUTO_V3              2
 
 #define LIS_FEA_ANALYSIS_UNKNOWN             0
 #define LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE 1
@@ -34,6 +35,7 @@ extern "C"
 #define LIS_FEA_PROFILE_KEEP                 0
 #define LIS_FEA_PROFILE_MFAMG                1
 #define LIS_FEA_PROFILE_CA_MFAMG              2
+#define LIS_FEA_PROFILE_MFAMG_SA              3
 
 /* Stable reason strings for this API version. */
 #define LIS_FEA_REASON_OFF                         "off"
@@ -87,6 +89,15 @@ typedef struct
  * before solving. In particular, PSD does not imply invertibility: the
  * host must validate exact/left nullspaces and RHS compatibility for a
  * singular tangent. No predictor, RHS policy, fallback or refresh is applied.
+ *
+ * AUTO_V3 decides like AUTO_V2 with one exception: without contact, and with
+ * basis_count equal to 6, it returns MFAMG_SA, CG with smoothed-aggregation
+ * MFAMG. By requesting AUTO_V3 the caller states that the equations are
+ * displacements of a solid, up to three per mesh node, that the six vectors
+ * are its rigid body modes, and that the tangent is positive definite, not
+ * only semidefinite. Bind the modes and the node map, for instance with
+ * lis_solver_prepare_amg_rigid_body_basis(). An indefinite tangent is
+ * reported as LIS_BREAKDOWN; the AUTO_V2 candidate remains available then.
  */
 extern LIS_INT lis_fea_select_profile(
     const LIS_FEA_PROFILE_INPUT *input,

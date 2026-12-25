@@ -51,6 +51,30 @@ not make it a no-contact analysis. Symmetric storage is not a proof of
 positive semidefiniteness; frictional, large-sliding, indefinite, mixed
 and unclassified systems are not automatically eligible.
 
+`LIS_FEA_PROFILE_AUTO_V3` decides like `AUTO_V2` with one exception: a
+nonlinear structure without contact and with `basis_count == 6` gets
+CG + smoothed-aggregation MFAMG, degree 2, block size 3
+(`LIS_FEA_PROFILE_MFAMG_SA`). Request it only when
+
+- the equations are displacements of a solid, up to three per mesh node,
+- the six vectors are the rigid body modes, bound together with the node map
+  by `lis_solver_prepare_amg_rigid_body_basis()`, and
+- the tangent is positive definite, not only semidefinite.
+
+An indefinite tangent is reported as `LIS_BREAKDOWN`, and a solve projected to
+exceed 300 iterations ends with `LIS_MAXITER`. The host can then use the
+`AUTO_V2` candidate or a direct solver. See
+[the solver notes](../../doc/mfamg-smoothed-aggregation.md) for the limits.
+
+Hex8 elasticity, 2 threads, relative residual 1e-8, setup included, one machine:
+
+| matrix | AUTO_V2 | AUTO_V3 |
+| --- | --- | --- |
+| cantilever, n=90000 | 173 it, 5.8 s | 13 it, 0.6 s |
+| cantilever, n=571320 | 211 it, 47.5 s | 14 it, 4.4 s |
+| stiffness jumps, distorted, n=90000 | setup fails | 19 it, 1.4 s |
+| thin plate, n=121200 | not solved in 120 s | 125 it, 7.3 s, ends with `LIS_BREAKDOWN` at 1.1e-7 |
+
 Example of selection in a host which has independently established all
 of the following facts (not a recipe for inferring them from a matrix):
 
