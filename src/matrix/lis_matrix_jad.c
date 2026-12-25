@@ -1187,6 +1187,7 @@ LIS_INT lis_matrix_merge_jad(LIS_MATRIX A)
 		if( iw3==NULL )
 		{
 			LIS_SETERR_MEM((nprocs+1)*LIS_VEC_TMP_PADD*sizeof(LIS_INT));
+			lis_free2(2,iw,iw2);
 			return LIS_OUT_OF_MEMORY;
 		}
 		#pragma omp parallel private(i,j,k,is,ie,js,je,my_rank)
@@ -1264,6 +1265,9 @@ LIS_INT lis_matrix_merge_jad(LIS_MATRIX A)
 	err = lis_matrix_malloc_jad(n,nnz,maxnzr,&perm,&ptr,&index,&value);
 	if( err )
 	{
+		#ifdef _OPENMP
+			lis_free(iw3);
+		#endif
 		lis_free2(2,iw,iw2);
 		return err;
 	}
@@ -1387,6 +1391,9 @@ LIS_INT lis_matrix_merge_jad(LIS_MATRIX A)
 	A->value      = value;
 	A->index      = index;
 
+	#ifdef _OPENMP
+		lis_free(iw3);
+	#endif
 	lis_free2(2,iw,iw2);
 
 	LIS_DEBUG_FUNC_OUT;

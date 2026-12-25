@@ -1,7 +1,7 @@
 /* Compare operations on matrices in every storage format with the same
  * operation on the entries themselves: products and transposed products, before
  * and after splitting the matrix into L, D and U.
- * Also conversion, copy, shift and norm.
+ * Also conversion, copy, shift and norm, which must not leak memory.
  * Also diagonal scaling.
  * Also the triangular solves and the SSOR preconditioner.
  * Also the ILU preconditioner.
@@ -182,12 +182,14 @@ static void test_conversion(LIS_INT type, LIS_INT block, LIS_INT n, int split)
 {
 	LIS_MATRIX A, B;
 	LIS_INT    err, target;
+	size_t     before = 0, after = 0;
 #ifndef _COMPLEX
 	LIS_SCALAR norm;
 	LIS_INT    i, j, is, ie;
 	double     sum = 0.0;
 #endif
 
+	lis_memory_get_payload_stats(&before, NULL, NULL, NULL);
 	if (build(type, block, n, &A)) return;
 	if (split) lis_matrix_split(A);
 
@@ -223,6 +225,8 @@ static void test_conversion(LIS_INT type, LIS_INT block, LIS_INT n, int split)
 		lis_matrix_destroy(B);
 	}
 	lis_matrix_destroy(A);
+	lis_memory_get_payload_stats(&after, NULL, NULL, NULL);
+	check(after != before, "freeing the memory", type, block, n, split);
 }
 
 /* The vectors are created without the matrix, as a caller would do. */
