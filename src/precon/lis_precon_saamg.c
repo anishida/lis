@@ -52,7 +52,8 @@ typedef void (*saamg_dc_fn)(LIS_INT *, LIS_INT *, LIS_INT *, LIS_INT *,
     LIS_SCALAR *, LIS_SCALAR *, LIS_INT *, LIS_INT *,
     LIS_SCALAR *, LIS_INT *, LIS_INT *,
     LIS_INT *, LIS_INT *, LIS_INT *, LIS_INT *,
-    LIS_INT *, LIS_INT *, LIS_INT *, LIS_REAL *, MPI_Fint *);
+    LIS_INT *, LIS_INT *, LIS_INT *, LIS_INT *,
+    MPI_Fint *, LIS_INT *, LIS_INT *, LIS_REAL *);
 typedef void (*saamg_vc_fn)(LIS_SCALAR *, LIS_SCALAR *, LIS_SCALAR *,
     LIS_INT *, MPI_Fint *, LIS_SCALAR *, LIS_SCALAR *, LIS_INT *, LIS_INT *);
 #else
