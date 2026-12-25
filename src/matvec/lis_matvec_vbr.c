@@ -276,7 +276,7 @@ void lis_matvech_vbr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 		#ifdef _OPENMP
 			nprocs = omp_get_max_threads();
 			w = (LIS_SCALAR *)lis_malloc( nprocs*np*sizeof(LIS_SCALAR),"lis_matvech_vbr::w" );
-			#pragma omp parallel private(bi,bc,bj,i,j,k,my_rank)
+			#pragma omp parallel private(bi,bc,bj,i,j,k,my_rank,t)
 			{
 				my_rank = omp_get_thread_num();
 
