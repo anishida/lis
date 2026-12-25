@@ -1,4 +1,8 @@
 /* GPU correctness and transfer-reuse regression. Exit 77 = no FP64 GPU. */
+/* setenv, unsetenv and strdup under -std=c11. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "../src/matvec/lis_matvec_opencl.h"
 #include "../src/matvec/lis_opencl_multigpu.h"
 #include <stdio.h>
