@@ -111,6 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           for mode in recycle recycle-factors recycle-mfamg; do /tmp/cg --"$mode" --require-resident; done
+          LIS_OPENCL_CG=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1 /tmp/cg --recycle-mfamg --require-resident
           LIS_OPENCL_RECYCLE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/cg --recycle-cache --require-resident
           for precision in fp32 mixed; do LIS_OPENCL_PRECISION=$precision /tmp/cg --recycle-$precision --require-resident; done
           LIS_OPENCL_TRIAL_MAXITER=1 /tmp/cg --recycle > /tmp/reject.log 2>&1

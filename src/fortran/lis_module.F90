@@ -1108,6 +1108,7 @@ PUBLIC :: lis_solver_get_rhs_compatibility_tolerance
 PUBLIC :: lis_solver_set_near_nullspace
 PUBLIC :: lis_solver_set_near_nullspace_balanced
 PUBLIC :: lis_solver_set_mfamg_contact_partition
+PUBLIC :: lis_solver_set_mfamg_node_map
 PUBLIC :: lis_solver_clear_near_nullspace
 PUBLIC :: lis_solver_set_amg_coarse_basis
 PUBLIC :: lis_solver_clear_amg_coarse_basis
@@ -2813,6 +2814,15 @@ INTERFACE
     INTEGER(LIS_INT), OPTIONAL, INTENT(IN) :: partition(*)
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_set_mfamg_contact_partition
+
+  FUNCTION lis_solver_set_mfamg_node_map(solver, nlocal, node) &
+    RESULT(ans) BIND(C, NAME="lis_solver_set_mfamg_node_map")
+    IMPORT
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), VALUE :: nlocal
+    INTEGER(LIS_INT), OPTIONAL, INTENT(IN) :: node(*)
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_set_mfamg_node_map
 
   FUNCTION lis_solver_clear_near_nullspace(solver) &
     RESULT(ans) BIND(C, NAME="lis_solver_clear_near_nullspace")

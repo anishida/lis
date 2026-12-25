@@ -144,6 +144,7 @@ extern void lis_precon_operator_row_source_destroy(
 	/* Internal: caller owns cleanup on partial refresh failure.
 	 * Decision codes are defined in lis_matrix_materialize.h. */
 	extern LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,LIS_MATRIX old,LIS_INT *decision);
+	extern LIS_INT lis_precon_mfamg_sa_refreshes(LIS_PRECON precon); /* internal diagnostic */
 	extern LIS_INT lis_precon_destroy_mfamg(LIS_PRECON precon);
 	extern LIS_INT lis_psolve_mfamg(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x);
 	/* Internal regression diagnostic; not part of the installed public API. */

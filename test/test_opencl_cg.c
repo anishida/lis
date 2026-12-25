@@ -631,9 +631,93 @@ done:
     return rc;
 }
 
+/* Smoothed-aggregation MFAMG inside CG and FGMRES on a 48x48 Laplacian. */
+static int smoothed_mfamg_case(int strict,int flexible)
+{
+    enum { M=48, N=M*M };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,one=NULL;
+    LIS_SOLVER solver=NULL;
+    double rn=0,bn=0;
+    int i,j,rc=1;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    unsigned long before=lis_opencl_certified_count();
+#else
+    (void)strict;
+#endif
+    if(lis_solver_create(&solver) ||
+       lis_solver_set_option(flexible?"-i fgmres -p mfamg -mfamg_smoothed_aggregation 2 -tol 1e-10 -maxiter 60":
+                                      "-i cg -p mfamg -mfamg_smoothed_aggregation 2 -tol 1e-10 -maxiter 60",solver) ||
+       lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;++i) {
+        int at[4]={i>=M?i-M:-1,i%M?i-1:-1,i%M<M-1?i+1:-1,i<N-M?i+M:-1};
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A)) goto done;
+        for(j=0;j<4;++j) if(at[j]>=0 && lis_matrix_set_value(LIS_INS_VALUE,i,at[j],-1.0,A)) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&one) ||
+       lis_vector_set_all(1.0,one) || lis_vector_set_all(0.0,x) ||
+       lis_solver_set_amg_coarse_basis(solver,1,&one)) goto done;
+    for(i=0;i<N;++i) if(lis_vector_set_value(LIS_INS_VALUE,i,1.0+i%7,b)) goto done;
+    if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS || solver->iter>25) goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    if(strict && lis_opencl_certified_count()-before!=1ul) goto done;
+#endif
+    for(i=0;i<N;++i) {
+        double t=b->value[i];
+        for(j=A->ptr[i];j<A->ptr[i+1];++j) t-=A->value[j]*x->value[A->index[j]];
+        rn=hypot(rn,t);bn=hypot(bn,b->value[i]);
+    }
+    if(!(rn<=1e-9*bn)) goto done;
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(one) lis_vector_destroy(one);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    fprintf(rc?stderr:stdout,"%s: %s smoothed-aggregation MFAMG\n",rc?"FAIL":"PASS",flexible?"FGMRES":"CG");
+    return rc;
+}
+
+/* A hopeless CG ends with LIS_MAXITER wherever it runs, and is not repeated
+ * on the CPU. */
+static int slow_cg_case(void)
+{
+    enum { M=64, N=M*M };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_INT status=-1;
+    int i,j,rc=1;
+    if(lis_solver_create(&solver) ||
+       lis_solver_set_option("-i cg -p jacobi -tol 1e-10 -maxiter 1000 -projected_maxiter 50",solver) ||
+       lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;++i) {
+        int at[4]={i>=M?i-M:-1,i%M?i-1:-1,i%M<M-1?i+1:-1,i<N-M?i+M:-1};
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A)) goto done;
+        for(j=0;j<4;++j) if(at[j]>=0 && lis_matrix_set_value(LIS_INS_VALUE,i,at[j],-1.0,A)) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_vector_set_all(0.0,x)) goto done;
+    for(i=0;i<N;++i) if(lis_vector_set_value(LIS_INS_VALUE,i,1.0+i%7,b)) goto done;
+    if(lis_solve(A,b,x,solver) || lis_solver_get_status(solver,&status) ||
+       status!=LIS_MAXITER || solver->iter<20 || solver->iter>60) goto done;
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    fprintf(rc?stderr:stdout,"%s: CG given up as too slow\n",rc?"FAIL":"PASS");
+    return rc;
+}
+
 /* Qualified scalar/block MFAMG V-cycles with a physical recycle basis.
- * Explicit constant AMG basis is not a nullspace constraint. */
-static int recycle_mfamg_sequence(int strict,int flexible,int block)
+ * Explicit constant AMG basis is not a nullspace constraint.  With near set
+ * the same vector arrives as a near-nullspace, which MFAMG consumes itself
+ * and which leaves the CPU only with LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1. */
+static int recycle_mfamg_sequence(int strict,int flexible,int block,int near)
 {
     enum { N=96 };
     LIS_MATRIX A=NULL;
@@ -652,8 +736,8 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
     snprintf(options,sizeof(options),"-i %s -p mfamg -restart 8 %s "
         "-maxiter 150 -maxiter_noimp 0 -tol 1e-12 -scale none -print none "
         "-mfamg_block_size %d -mfamg_vcycle_smooth_steps 2",
-        flexible==2?"fgmres":flexible?"fgcrodr":"gcrodr",
-        flexible==2?"":flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",block);
+        flexible==3?"cg":flexible==2?"fgmres":flexible?"fgcrodr":"gcrodr",
+        flexible>=2?"":flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",block);
     if(lis_solver_create(&solver) || lis_solver_set_option(options,solver) ||
        lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
     for(i=0;i<N;++i) {
@@ -664,7 +748,8 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
        lis_vector_duplicate(A,&basis) || lis_vector_set_all(1.0,basis) ||
-       lis_solver_set_amg_coarse_basis(solver,1,&basis)) goto done;
+       (near?lis_solver_set_near_nullspace(solver,1,&basis):
+             lis_solver_set_amg_coarse_basis(solver,1,&basis))) goto done;
     for(step=0;step<2;++step) {
         if(step) {
             for(i=0;i<N;++i) for(j=A->ptr[i];j<A->ptr[i+1];++j)
@@ -694,7 +779,7 @@ static int recycle_mfamg_sequence(int strict,int flexible,int block)
             rn=hypot(rn,b->value[i]-ax);bn=hypot(bn,b->value[i]);
         }
         if(!isfinite(rn) || !(bn>0) || rn/bn>1e-10) goto done;
-        if(flexible==2)continue; /* Ordinary FGMRES has no recycle invariants. */
+        if(flexible>=2)continue; /* Ordinary FGMRES and CG have no recycle invariants. */
         if(flexible) {
             if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
                lis_fgcrodr_get_policy_stats(solver,&cross,NULL,NULL,NULL) ||
@@ -720,8 +805,9 @@ done:
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);
     if(A) lis_matrix_destroy(A);
-    fprintf(rc?stderr:stdout,"%s: %s MFAMG block=%d\n",rc?"FAIL":"PASS",
-        flexible==2?"ordinary FGMRES":flexible?"FGCRO-DR recycle":"GCRO-DR recycle",block);
+    fprintf(rc?stderr:stdout,"%s: %s MFAMG block=%d%s\n",rc?"FAIL":"PASS",
+        flexible==3?"ordinary CG":flexible==2?"ordinary FGMRES":flexible?"FGCRO-DR recycle":"GCRO-DR recycle",block,
+        near?" near-nullspace":"");
     return rc;
 }
 
@@ -1004,7 +1090,7 @@ int main(int argc,char **argv)
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
         unsigned long before_mfamg=lis_opencl_certified_count();
 #endif
-        rc|=recycle_mfamg_sequence(strict,2,1);
+        rc|=recycle_mfamg_sequence(strict,2,1,0);
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
         certified+=(unsigned int)(lis_opencl_certified_count()-before_mfamg);
 #endif
@@ -1020,7 +1106,22 @@ int main(int argc,char **argv)
     }
     if(amg) {
         for(method=0;method<2;++method) for(pc=1;pc<=2;++pc)
-            rc|=recycle_mfamg_sequence(strict,method,pc==1?1:4);
+            rc|=recycle_mfamg_sequence(strict,method,pc==1?1:4,0);
+        {
+            /* Ordinary FGMRES is resident only with its own opt-in, and a
+             * near-nullspace only with the MFAMG one. */
+            const char *gmres=getenv("LIS_OPENCL_GMRES"),*cg=getenv("LIS_OPENCL_CG");
+            const char *near=getenv("LIS_OPENCL_MFAMG_NEAR_NULLSPACE");
+            int on=near && !strcmp(near,"1");
+            for(method=0;method<2;++method)
+                rc|=recycle_mfamg_sequence(strict && on,method,1,1);
+            rc|=recycle_mfamg_sequence(strict && on && gmres && !strcmp(gmres,"1"),2,1,1);
+            rc|=smoothed_mfamg_case(strict && cg && !strcmp(cg,"1"),0);
+            rc|=slow_cg_case();
+            rc|=smoothed_mfamg_case(strict && gmres && !strcmp(gmres,"1"),1);
+            for(pc=0;pc<2;++pc) /* scalar and block smoothing, both bases */
+                rc|=recycle_mfamg_sequence(strict && (on || !pc) && cg && !strcmp(cg,"1"),3,pc?4:1,pc);
+        }
         lis_finalize();return rc;
     }
     if(cache) {rc=recycle_cache_sequence(strict);lis_finalize();return rc;}

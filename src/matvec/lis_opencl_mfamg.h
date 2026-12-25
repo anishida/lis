@@ -332,14 +332,97 @@ static inline int lis_opencl_star_apply(lis_opencl_state *s,lis_opencl_amg_level
     ++p->star_calls;return 1;
 }
 
+/* 0: scalar CSR, 1: SELL. Unset follows the resident SpMV, except that the
+ * opt-in fused level kernels read CSR and keep it. */
+static inline int lis_opencl_amg_sell_policy(const lis_opencl_state *s)
+{
+    const char *mode=getenv("LIS_OPENCL_MFAMG_SPMV");
+    if(mode && *mode) {
+        if(!strcmp(mode,"sell")) return 1;
+        if(strcmp(mode,"scalar") && lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: invalid MFAMG_SPMV; using scalar\n");
+        return 0;
+    }
+    return s->spmv_policy==4 && !s->amg.smooth_fused && !s->amg.restrict_fused;
+}
+
+/* binary32 copy of level coefficients; 0 when the range does not fit. Entries
+ * that vanish in binary32 are at least 1e-8 below the largest one. */
+static inline int lis_opencl_amg_narrow(const double *v,float *f,int n)
+{
+    double top=0.;
+    int i;
+    for(i=0;i<n;++i) if(fabs(v[i])>top) top=fabs(v[i]);
+    if(!(top>1e-30 && top<1e30)) return 0;
+    for(i=0;i<n;++i) f[i]=(float)v[i];
+    return 1;
+}
+
+/* SELL mirror of one level. 0 keeps scalar CSR: the layout did not fit, or
+ * the device refused it. */
+static inline int lis_opencl_amg_sell_setup(lis_opencl_state *s,
+    lis_opencl_amg_level *l,const lis_opencl_mfamg_level_view *a,int fp32)
+{
+    lis_sell m={0};
+    int *rows=NULL,i,ok=0,c=s->sell_c?s->sell_c:32,sigma=s->sell_sigma?s->sell_sigma:256;
+    float *narrow=NULL;
+    cl_int err;
+    if(!lis_opencl_sell_kernel_prepare(s) ||
+       !lis_sell_pack_bounded(&m,a->n,a->nnz,a->ptr,a->idx,a->val,c,sigma,lis_opencl_sell_limit(s)))
+        return 0;
+    rows=malloc((size_t)a->n*2*sizeof(int));
+    if(!rows) goto done;
+    for(i=0;i<a->n;++i) {
+        rows[2*i]=m.row[i];
+        rows[2*i+1]=a->ptr[m.row[i]+1]-a->ptr[m.row[i]];
+    }
+    if(fp32) {
+        if(!s->amg.sell_fp32) {
+            s->amg.sell_fp32=lis_opencl_optional_kernel(s,"lis_sell_spmv_fp32",&err);
+            if(err!=CL_SUCCESS || !s->amg.sell_fp32) goto done;
+            s->amg.sell_fp32_local=lis_opencl_local_width(s,s->amg.sell_fp32,128,1);
+        }
+        narrow=malloc((size_t)m.slots*sizeof(float));
+        if(!narrow) goto done;
+        if(lis_opencl_amg_narrow(m.value,narrow,m.slots)) l->sell_fp32=1;
+    }
+    l->sell[0]=lis_opencl_const_buffer(s,((size_t)m.nslices+1)*sizeof(int),m.offset);
+    l->sell[1]=lis_opencl_const_buffer(s,(size_t)a->n*2*sizeof(int),rows);
+    l->sell[2]=lis_opencl_const_buffer(s,(size_t)m.slots*sizeof(int),m.col);
+    l->sell[3]=l->sell_fp32?lis_opencl_const_buffer(s,(size_t)m.slots*sizeof(float),narrow):
+                            lis_opencl_const_buffer(s,(size_t)m.slots*sizeof(double),m.value);
+    ok=l->sell[0] && l->sell[1] && l->sell[2] && l->sell[3];
+    if(ok) l->sell_c=c;
+done:
+    if(!ok) {
+        for(i=0;i<4;++i) {
+            if(l->sell[i]) s->cl.clReleaseMemObject(l->sell[i]);
+            l->sell[i]=NULL;
+        }
+        l->sell_fp32=0;
+    }
+    free(rows);free(narrow);lis_sell_free(&m);
+    return ok;
+}
+
+#include "lis_opencl_mfamg_sa.h"
+
 static inline int lis_opencl_amg_setup(lis_opencl_state *s,
                                       const lis_opencl_mfamg_view *v)
 {
     lis_opencl_amg *p=&s->amg;
     cl_int err;
-    int i,k,ok=0,terminal;
+    int i,k,ok=0,terminal,sell,fp32,nsell=0,nfp32=0;
     size_t bytes;
+    const char *storage=getenv("LIS_OPENCL_MFAMG_STORAGE");
     const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(v && v->sa) {
+        if(p->ready || !lis_opencl_state_init(s)) return 0;
+        if(!lis_opencl_sa_setup(s,v->sa)) { lis_opencl_amg_destroy(s);return 0; }
+        p->sa_outer=v->sa_is_operator && p->sa_levels>1 && !p->sa_level[0].A.fp32;
+        p->ready=1;
+        return 1;
+    }
     if(!v || v->nlevels<1 || v->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
        v->smooth_steps<1 || v->smooth_steps>3 || p->ready ||
        v->sparse_passes<0 || v->sparse_passes>32 ||
@@ -379,6 +462,8 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     }
     p->prolong=s->cl.clCreateKernel(s->program,"lis_amg_prolong",&err);
     if(err!=CL_SUCCESS || !p->prolong) goto done;
+    sell=lis_opencl_amg_sell_policy(s);
+    fp32=storage && !strcmp(storage,"fp32");
     for(k=0;k<v->nlevels;++k) {
         const lis_opencl_mfamg_level_view *a=&v->level[k];
         lis_opencl_amg_level *l=&p->level[k];
@@ -409,10 +494,15 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
             if(a->ptr[i]<0 || a->ptr[i]>a->ptr[i+1] || a->ptr[i+1]>a->nnz) goto done;
         for(i=0;i<a->nnz;++i)
             if(a->idx[i]<0 || a->idx[i]>=a->n || !isfinite(a->val[i])) goto done;
-        l->ptr=lis_opencl_const_buffer(s,((size_t)a->n+1)*sizeof(int),a->ptr);
-        l->idx=lis_opencl_const_buffer(s,(size_t)a->nnz*sizeof(int),a->idx);
-        l->val=lis_opencl_const_buffer(s,(size_t)a->nnz*sizeof(double),a->val);
-        if(!l->ptr || !l->idx || !l->val) goto done;
+        if(sell && !(terminal && v->star_core) && lis_opencl_amg_sell_setup(s,l,a,fp32)) {
+            ++nsell;nfp32+=l->sell_fp32;
+        }
+        if(!l->sell_c || p->smooth_fused || p->restrict_fused) {
+            l->ptr=lis_opencl_const_buffer(s,((size_t)a->n+1)*sizeof(int),a->ptr);
+            l->idx=lis_opencl_const_buffer(s,(size_t)a->nnz*sizeof(int),a->idx);
+            l->val=lis_opencl_const_buffer(s,(size_t)a->nnz*sizeof(double),a->val);
+            if(!l->ptr || !l->idx || !l->val) goto done;
+        }
         if(terminal && v->star_core) {
             if(!lis_opencl_star_setup(s,v,a->n)) goto done;
             break;
@@ -435,6 +525,8 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
         l->ax=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
         if(err!=CL_SUCCESS || !l->ax) goto done;
     }
+    if(lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: MFAMG levels=%d SELL=%d (binary32 coefficients: %d)\n",p->nlevels,nsell,nfp32);
     p->ready=1;ok=1;
 done:
     if(!ok) lis_opencl_amg_destroy(s);
@@ -447,6 +539,22 @@ static inline int lis_opencl_amg_spmv(lis_opencl_state *s,
     cl_kernel k=s->kernel;
     cl_int n=l->n;
     size_t global=(size_t)n;
+    if(l->sell_c) {
+        size_t local=l->sell_fp32?s->amg.sell_fp32_local:s->sell_local;
+        cl_int c=l->sell_c;
+        int i;
+        k=l->sell_fp32?s->amg.sell_fp32:s->sell_kernel;
+        if(local) global=((global+local-1)/local)*local;
+        if(s->cl.clSetKernelArg(k,0,sizeof(n),&n)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,1,sizeof(c),&c)!=CL_SUCCESS) return 0;
+        for(i=0;i<4;++i)
+            if(s->cl.clSetKernelArg(k,(cl_uint)i+2,sizeof(cl_mem),&l->sell[i])!=CL_SUCCESS) return 0;
+        if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,7,sizeof(l->ax),&l->ax)!=CL_SUCCESS ||
+           lis_opencl_amg_enqueue(s,k,&global,local?&local:NULL)!=CL_SUCCESS) return 0;
+        ++s->amg.sell_calls;
+        return 1;
+    }
     return s->cl.clSetKernelArg(k,0,sizeof(n),&n)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,1,sizeof(l->ptr),&l->ptr)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,2,sizeof(l->idx),&l->idx)==CL_SUCCESS &&
@@ -663,6 +771,8 @@ static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl
 {
     lis_opencl_amg *p=&s->amg;
     int event;
+    if(p->ready && p->sa_levels && input && output && input!=output)
+        return lis_opencl_sa_apply(s,n,input,output);
     if(!p->ready || p->level[0].n!=n || !input || !output || input==output) return 0;
     if(!lis_opencl_amg_cmd_prepare(s,n))
         return lis_opencl_amg_apply_direct(s,n,input,output);

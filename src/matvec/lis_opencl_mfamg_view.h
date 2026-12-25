@@ -5,6 +5,7 @@
 #ifndef LIS_OPENCL_MFAMG_VIEW_H
 #define LIS_OPENCL_MFAMG_VIEW_H
 #include <stdint.h>
+#include "../precon/lis_mfamg_sa.h"
 #define LIS_OPENCL_MFAMG_MAX_LEVELS 32
 typedef struct {
     int n, nnz, nc;
@@ -30,5 +31,7 @@ typedef struct {
     int sparse_passes, star_core, star_leaves;
     const int *star_core_rows,*star_leaf_rows,*star_partner;
     const double *star_d_inv,*star_d_cross,*star_f,*star_g;
+    const lis_mfamg_sa *sa; /* replaces every other field when set */
+    int sa_is_operator; /* its finest matrix equals the system matrix */
 } lis_opencl_mfamg_view;
 #endif

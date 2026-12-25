@@ -882,6 +882,21 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
     }
     err=lis_solver_prepare_amg_coarse_basis(A,solver,6,modes,NULL,
         relative_tolerance,diagnostics);
+    if(!err && node_count<=INT32_MAX)
+    {
+        /* The same mapping tells smoothed-aggregation MFAMG which equations
+         * belong together, also where constraints removed some of them. */
+        LIS_INT *node_map=(LIS_INT *)lis_malloc((size_t)A->n*sizeof(LIS_INT),
+            "lis_solver_prepare_amg_rigid_body_basis::node_map");
+        if(!node_map)err=LIS_OUT_OF_MEMORY;
+        else
+        {
+            for(i=0;i<A->n;i++)
+                node_map[i]=dof_class[i]==LIS_AMG_DOF_EXCLUDED?-1:(LIS_INT)equation_node[i];
+            err=lis_solver_set_mfamg_node_map(solver,A->n,node_map);
+            lis_free(node_map);
+        }
+    }
 done:
     for(k=0;k<6;k++)if(modes[k])lis_vector_destroy(modes[k]);
     return err;

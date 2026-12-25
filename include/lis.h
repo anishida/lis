@@ -1255,6 +1255,12 @@ struct LIS_SOLVER_STRUCT
     LIS_INT krylov_lazy; /* -1: legacy environment; 0 eager; 1 lazy FP64 CPU/OpenCL */
     uint64_t opencl_krylov_lazy_max_bytes; /* 0: unlimited */
     unsigned int opencl_krylov_lazy_cap_configured; /* distinguish explicit 0 from legacy */
+    /* MFAMG smoothed aggregation: 0 off, 1..4 Chebyshev smoother degree. */
+    LIS_INT mfamg_smoothed_aggregation, sequence_precon_mfamg_smoothed_aggregation;
+    LIS_INT *mfamg_node_map; /* owned; see lis_solver_set_mfamg_node_map */
+    LIS_INT mfamg_node_map_n, mfamg_node_map_block;
+    LIS_INT projected_maxiter; /* -1 automatic, 0 off */
+    LIS_INT mfamg_sa_refresh; /* keep aggregates when only values change */
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
@@ -1806,6 +1812,12 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	/* Equal labels may aggregate; differing labels define contact boundaries. */
 	extern LIS_INT lis_solver_set_mfamg_contact_partition(LIS_SOLVER solver,
 		LIS_INT nlocal, const LIS_INT *partition);
+	/* Mesh node of every equation, for smoothed-aggregation MFAMG when nodes
+	 * have different numbers of free unknowns. Labels are arbitrary; a negative
+	 * one is a node of its own. nlocal=0 with NULL clears the map. A map whose
+	 * length differs from the matrix is ignored. */
+	extern LIS_INT lis_solver_set_mfamg_node_map(LIS_SOLVER solver,
+		LIS_INT nlocal, const LIS_INT *node);
 	extern LIS_INT lis_solver_clear_near_nullspace(LIS_SOLVER solver);
 	/* Optional MFAMG interpolation basis. Copies caller vectors independently
 	 * of mathematical near-nullspace. With no explicit basis, MFAMG retains

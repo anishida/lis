@@ -422,6 +422,12 @@ testmfamgvcycle_SOURCES = testmfamgvcycle.c
 testmfamgvcycle_LDADD = $(LDADD) -lm
 TESTS += testmfamgvcycle$(EXEEXT)
 
+# Smoothed-aggregation MFAMG with a Chebyshev smoother.
+test_PROGRAMS += testmfamgsmoothed
+testmfamgsmoothed_SOURCES = testmfamgsmoothed.c
+testmfamgsmoothed_LDADD = $(LDADD) -lm
+TESTS += testmfamgsmoothed$(EXEEXT)
+
 # Opt-in first-level multivector MFAMG aggregation regression.
 test_PROGRAMS += testmfamgfineagg
 testmfamgfineagg_SOURCES = testmfamgfineagg.c

@@ -44,6 +44,14 @@ static void mfamg_spai_tracked_free(void *p)
 #endif
 
 
+/* Smoothed aggregation: serial real FP64 with 32-bit indices. */
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_MFAMG_SMOOTHED_AGGREGATION 1
+#include "lis_mfamg_sa.h"
+#include "lis_mfamg_sa.inc"
+#endif
+
 extern uint16_t lis_half_from_double(double value);
 extern double lis_half_to_double(uint16_t value);
 
@@ -228,6 +236,9 @@ struct LIS_MFAMG_STRUCT
 
     LIS_SCALAR *coarse_rhs;
     LIS_SCALAR *coarse_x;
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    lis_mfamg_sa *sa; /* replaces levels entirely when set */
+#endif
 };
 
 
@@ -649,6 +660,9 @@ lis_mfamg_state_free(
     if(state->coarse_x)
         lis_free(state->coarse_x);
 
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    lis_mfamg_sa_free(state->sa);
+#endif
 
     lis_free(state);
 }
@@ -14078,6 +14092,74 @@ lis_precon_mfamg_get_half_storage_info(
     return LIS_SUCCESS;
 }
 
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+static LIS_INT lis_mfamg_sa_supported(LIS_SOLVER solver,LIS_MATRIX A)
+{
+    return A->nprocs==1 && A->matrix_type==LIS_MATRIX_CSR && !A->is_splited &&
+        A->np==A->n && !solver->mfamg_contact_aware &&
+        solver->precon_half_mode==LIS_PRECON_HALF_OFF &&
+        lis_solver_amg_basis_dim(solver)<=16;
+}
+/* Unknowns of a mesh node, and the node map when there is one. */
+static LIS_INT lis_mfamg_sa_block(LIS_SOLVER solver,LIS_MATRIX A,const LIS_INT **node)
+{
+    LIS_INT bs=solver->mfamg_block_size;
+    *node=solver->mfamg_node_map_n==A->n?solver->mfamg_node_map:NULL;
+    if(*node!=NULL && bs==1) bs=solver->mfamg_node_map_block;
+    if(*node==NULL && A->n%bs) bs=1;
+    return bs;
+}
+/* Fingerprint of the setup input other than the matrix: FNV-1a on words. */
+static unsigned long long lis_mfamg_sa_key(LIS_SOLVER solver,LIS_MATRIX A)
+{
+    const LIS_INT *node;
+    LIS_INT i,q,m=lis_solver_amg_basis_dim(solver),bs=lis_mfamg_sa_block(solver,A,&node);
+    unsigned long long h=14695981039346656037ULL,w;
+#define LIS_SA_MIX(v) (h=(h^(unsigned long long)(v))*1099511628211ULL,h^=h>>32)
+    LIS_SA_MIX(A->n);LIS_SA_MIX(bs);LIS_SA_MIX(m);
+    LIS_SA_MIX(solver->mfamg_smoothed_aggregation);LIS_SA_MIX(node!=NULL);
+    for(q=0;q<m;q++)
+    {
+        const LIS_SCALAR *v=lis_solver_amg_basis_vectors(solver)[q]->value;
+        for(i=0;i<A->n;i++) { memcpy(&w,v+i,sizeof(w));LIS_SA_MIX(w); }
+    }
+    if(node!=NULL) for(i=0;i<A->n;i++) LIS_SA_MIX((unsigned int)node[i]);
+#undef LIS_SA_MIX
+    return h;
+}
+/* 1 when the hierarchy now holds the new values, 0 when it must be rebuilt.
+ * It is rebuilt when any other input changed, when an entry lies outside its
+ * pattern, when the aggregates no longer follow the strong couplings, and when the last solve needed clearly more iterations than the
+ * first one after the setup. */
+static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
+{
+    LIS_MATRIX A=solver->A;
+    LIS_INT q,m=lis_solver_amg_basis_dim(solver),iter=solver->iter;
+    if(!solver->mfamg_sa_refresh || !solver->mfamg_smoothed_aggregation || A->n!=h->n ||
+       m<1 || !lis_solver_amg_basis_vectors(solver) || !lis_mfamg_sa_supported(solver,A) ||
+       solver->mfamg_block_size<1 || solver->mfamg_block_size>LIS_MFAMG_BLOCK_MAX_SIZE ||
+       solver->mfamg_terminal_spai || solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE) return 0;
+    for(q=0;q<m;q++) if(!lis_solver_amg_basis_vectors(solver)[q] ||
+                        lis_solver_amg_basis_vectors(solver)[q]->n!=A->n) return 0;
+    if(lis_mfamg_sa_key(solver,A)!=h->key) return 0;
+    if(!h->first_iter) h->first_iter=iter>0?iter:1;
+    else if(iter>h->first_iter+h->first_iter/2+3) return 0;
+    if(!lis_mfamg_sa_refresh(h,A->ptr,A->index,A->value)) return 0;
+    ++h->refreshes;
+    return 1;
+}
+#endif
+
+/* Refreshes since the last full setup, -1 without smoothed aggregation. */
+LIS_INT lis_precon_mfamg_sa_refreshes(LIS_PRECON precon)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(precon && precon->mfamg && precon->mfamg->sa) return precon->mfamg->sa->refreshes;
+#endif
+    return -1;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_precon_create_mfamg"
 static LIS_INT
@@ -14392,6 +14474,66 @@ lis_precon_create_mfamg_impl(
         return LIS_ERR_ILL_ARG;
     }
 
+
+    if(solver->mfamg_smoothed_aggregation)
+    {
+#ifndef LIS_MFAMG_SMOOTHED_AGGREGATION
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "MFAMG smoothed aggregation requires real FP64 and 32-bit indices\n");
+        return LIS_ERR_NOT_IMPLEMENTED;
+#else
+        const char *why=NULL;
+        const LIS_INT *node;
+        LIS_INT bs;
+        if(solver->mfamg_smoothed_aggregation<0 ||
+           solver->mfamg_smoothed_aggregation>LIS_MFAMG_SA_MAX_DEGREE)
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,
+                "MFAMG smoothed aggregation degree must be 0 to 4\n");
+            return LIS_ERR_ILL_ARG;
+        }
+        if(!lis_mfamg_sa_supported(solver,A) || group_target)
+        {
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+                "MFAMG smoothed aggregation supports serial CSR matrices without contact partitions, groups or half storage, and at most 16 modes\n");
+            return LIS_ERR_NOT_IMPLEMENTED;
+        }
+        bs=lis_mfamg_sa_block(solver,A,&node);
+        state=(struct LIS_MFAMG_STRUCT *)lis_malloc(sizeof(*state),
+            "lis_precon_create_mfamg::state");
+        if(state==NULL)
+        {
+            LIS_SETERR_MEM(sizeof(*state));
+            return LIS_OUT_OF_MEMORY;
+        }
+        memset(state,0,sizeof(*state));
+        {
+            const double *basis[16];
+            for(i=0;i<mode_count;i++)
+                basis[i]=lis_solver_amg_basis_vectors(solver)[i]->value;
+            state->sa=lis_mfamg_sa_create(A->n,A->ptr,A->index,A->value,
+                bs,node,mode_count,basis,
+                solver->mfamg_smoothed_aggregation,&why);
+        }
+        if(state->sa==NULL)
+        {
+            lis_mfamg_state_free(state);
+            if(why==NULL)
+            {
+                LIS_SETERR_MEM((size_t)A->nnz*sizeof(LIS_SCALAR));
+                return LIS_OUT_OF_MEMORY;
+            }
+            LIS_SETERR1(LIS_BREAKDOWN,"MFAMG smoothed aggregation: %s\n",why);
+            return LIS_BREAKDOWN;
+        }
+        state->sa->key=lis_mfamg_sa_key(solver,A);
+        precon->A=A;
+        precon->is_copy=LIS_FALSE;
+        precon->mfamg=state;
+        LIS_DEBUG_FUNC_OUT;
+        return LIS_SUCCESS;
+#endif
+    }
 
     state =
         (struct LIS_MFAMG_STRUCT *)
@@ -15985,11 +16127,25 @@ lis_precon_psd_update_mfamg(
      * group map. Do not silently replace it with an ungrouped hierarchy. */
     if(precon->mfamg->group_target)return LIS_ERR_NOT_IMPLEMENTED;
 
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(precon->mfamg->sa && lis_mfamg_sa_update(solver,precon->mfamg->sa))
+    {
+        precon->A=solver->A;
+        precon->is_copy=LIS_FALSE;
+        LIS_DEBUG_FUNC_OUT;
+        return LIS_SUCCESS;
+    }
+#endif
+
     same_pattern =
         LIS_FALSE;
 
 
     if(
+        precon->mfamg->levels!=NULL
+        &&
+        !solver->mfamg_smoothed_aggregation
+        &&
         lis_solver_amg_basis_dim(solver)==1
         &&
         lis_solver_amg_basis_vectors(solver)!=NULL
@@ -16168,6 +16324,17 @@ lis_psolve_mfamg(
     state =
         solver->precon->mfamg;
 
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(state->sa!=NULL)
+    {
+        LIS_INT n=state->sa->n;
+        if(b->n!=n || x->n!=n) return LIS_ERR_ILL_ARG;
+        lis_mfamg_sa_apply(state->sa,b->value,x->value);
+        LIS_DEBUG_FUNC_OUT;
+        return LIS_SUCCESS;
+    }
+#endif
+
 #ifdef LIS_MFAMG_TERMINAL_SPAI_EXPERIMENT
     /* Validate before touching x, including explicit option changes after
      * setup. Refresh rebuilds requested SPAI rather than recycling it. */
@@ -16285,6 +16452,15 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
     int k;
     if(!solver || !v || !solver->precon || !solver->precon->mfamg) return 0;
     s=solver->precon->mfamg;
+    if(s->sa) {
+        memset(v,0,sizeof(*v));
+        v->nlevels=s->sa->nlevels;v->sa=s->sa;
+        /* A reused hierarchy may belong to earlier matrix values. */
+        if(solver->A && solver->A->matrix_type==LIS_MATRIX_CSR && !solver->A->is_splited)
+            v->sa_is_operator=s->sa->pos==NULL && lis_sa_matches_csr(&s->sa->level[0].A,solver->A->n,
+                solver->A->ptr,solver->A->index,solver->A->value);
+        return 1;
+    }
     /* Grouped MFAMG uses packed factors and arbitrary row maps; the
      * OpenCL smoother only supports fixed contiguous blocks. */
     if(s->group_target || s->group_block_smoothing) return 0;
