@@ -33,6 +33,9 @@ partition, explicit groups or half storage. The matrix has to act as positive
 definite; an indefinite one is refused at setup. `vcycle_smooth_steps`,
 `fine_agg_factor` and `deep_sibling_merge` have no effect.
 
+`lis_fea_select_profile` returns these options for a solid without contact
+when `LIS_FEA_PROFILE_AUTO_V3` is requested.
+
 ## New matrix values
 
 `lis_solve_sequence` keeps the hierarchy between solves. After a change of

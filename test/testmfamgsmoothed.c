@@ -11,6 +11,7 @@
 #include <string.h>
 #include "lislib.h"
 #include "lis_nullspace_candidates.h"
+#include "lis_solver_options.h"
 #include "../src/precon/lis_mfamg_sa.h"
 
 #if defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE) || defined(_LONG__LONG)
@@ -254,7 +255,8 @@ done:
 
 /* Nodes with one, two or no removed unknowns, in several equation orders.
  * With the node map the iteration count must stay near that of the full grid.
- * mode 0 passes the map directly, mode 1 lets the rigid body helper set it. */
+ * mode 0 passes the map directly, mode 1 lets the rigid body helper set it and
+ * takes the options from the FEA profile. */
 static int uneven(int order,int mode)
 {
     enum { M=12 };
@@ -293,6 +295,19 @@ static int uneven(int order,int mode)
     CHECK(!lis_solver_create(&s));
     CHECK(!lis_solver_set_option("-i cg -p mfamg -mfamg_smoothed_aggregation 2 -tol 1e-10 -maxiter 300",s));
     if(mode) {
+        LIS_FEA_PROFILE_INPUT in={0};
+        LIS_FEA_PROFILE_DECISION out;
+        in.struct_size=sizeof(in);in.requested=LIS_FEA_PROFILE_AUTO_V3;
+        in.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;in.contact=LIS_FEA_CONTACT_NONE;
+        in.n=n;in.basis_count=6;in.symmetric_psd=1;in.cpu_serial_fp64_csr=1;
+        CHECK(!lis_fea_select_profile(&in,&out));
+#ifdef USE_MPI  /* never selected in this build */
+        CHECK(out.options==NULL);
+#else
+        CHECK(out.profile==LIS_FEA_PROFILE_MFAMG_SA);
+        CHECK(!lis_solver_set_option_replace(out.options,s));
+        CHECK(!lis_solver_set_option("-tol 1e-10 -maxiter 300",s));
+#endif
         CHECK(!lis_solver_prepare_amg_rigid_body_basis(A,s,M*M*M,xyz,eq,cls,NULL,1e-8,NULL));
         CHECK(s->mfamg_node_map_n==n && s->mfamg_node_map_block==3);
     } else {
