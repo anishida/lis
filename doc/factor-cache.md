@@ -42,6 +42,13 @@ them by an iteration count, which makes runs reproducible.
   attempt. Two slots were enough in the measurement below.
 - `A` may be a new object with another pattern in every call; freeing the old one
   is safe. The same object and pattern allow a cheaper numerical factorization.
+- The column indices of a row have to be unique but may be in any order. For
+  unsorted ones, which `lis_matrix_assemble()` leaves as they are, the cache
+  works on a sorted copy that stays in memory.
+- Symbolic ILUTP needs a structurally symmetric pattern: store explicit zeros
+  where only one of `a_ij` and `a_ji` is present, for example with friction.
+- `lis_factor_cache_create()` rejects unsupported combinations of options, such
+  as `-ilutp_reuse` without `-ilutp_md`.
 - `x` is output only. Only `-p ilut` configurations are accepted.
 - Real FP64, int32, no MPI. The ILUTP factorization and its application are serial.
 - If no matrix state comes back, abandoned attempts make the sequence slower.

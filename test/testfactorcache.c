@@ -151,6 +151,45 @@ static void check_abandoned(const char *options)
     lis_matrix_destroy(A);lis_matrix_destroy(B);lis_vector_destroy(b);lis_vector_destroy(x);
 }
 
+/* The rows of the matrix in reverse order: same results, A stays as it is, and
+ * the pattern is recognized again. Duplicate columns are refused. */
+static void check_unsorted(const char *options)
+{
+    static const LIS_INT state[]={0,60,0,3,60,0};
+    LIS_FACTOR_CACHE c[2]={NULL,NULL};
+    LIS_FACTOR_CACHE_REPORT r[2];
+    LIS_INT i,k,s,j,first;
+    CHECK(!lis_factor_cache_create(options,2,1e-8,&c[0]) && !lis_factor_cache_create(options,2,1e-8,&c[1]));
+    CHECK(!lis_factor_cache_set_factor_iterations(c[0],60) && !lis_factor_cache_set_factor_iterations(c[1],60));
+    for(s=0;s<6;s++)
+    {
+        LIS_MATRIX A=contact(20,state[s],0),B=contact(20,state[s],0);
+        LIS_VECTOR b=NULL,x=NULL,y=NULL;
+        CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&y));
+        for(i=0;i<A->n;i++)
+        {
+            b->value[i]=1+(i+s)%4;
+            for(k=A->ptr[i];k<A->ptr[i+1];k++)
+            {
+                j=A->ptr[i]+A->ptr[i+1]-1-k;
+                B->index[j]=A->index[k];B->value[j]=A->value[k];
+            }
+        }
+        first=B->index[0];
+        CHECK(!lis_factor_cache_solve(c[0],A,b,x,&r[0]) && !lis_factor_cache_solve(c[1],B,b,y,&r[1]));
+        CHECK(true_residual(B,b,y)<=1.0001e-8 && B->index[0]==first);
+        CHECK(r[0].factorized==r[1].factorized && r[0].slot==r[1].slot);
+        if(s==5)
+        {
+            B->index[0]=B->index[1];
+            CHECK(lis_factor_cache_solve(c[1],B,b,y,&r[1])==LIS_ERR_ILL_ARG);
+        }
+        lis_matrix_destroy(A);lis_matrix_destroy(B);
+        lis_vector_destroy(b);lis_vector_destroy(x);lis_vector_destroy(y);
+    }
+    lis_factor_cache_destroy(c[0]);lis_factor_cache_destroy(c[1]);
+}
+
 static void check_cache_failure(void)
 {
     LIS_FACTOR_CACHE c=NULL;
@@ -163,6 +202,9 @@ static void check_cache_failure(void)
     for(i=0;i<A->n;i++)x->value[i]=i;
     CHECK(lis_factor_cache_create("-i cg -tol 1",2,1e-8,&c)==LIS_ERR_ILL_ARG && !c);
     CHECK(lis_factor_cache_create("-i cg -p ilut",0,1e-8,&c)==LIS_ERR_ILL_ARG && !c);
+    /* numerical reuse needs an ordering */
+    CHECK(lis_factor_cache_create("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 "
+        "-ilutp_symbolic 1 -ilutp_reuse 1",2,1e-8,&c)!=LIS_SUCCESS && !c);
     CHECK(lis_factor_cache_create("-i fgmres -p mfamg",2,1e-8,&c)==LIS_ERR_ILL_ARG && !c);
     CHECK(!lis_factor_cache_create("-i fgmres -p ilut -ilutp 1 -ilut_drop 0.5 -ilut_rate 1 -maxiter 1",2,1e-8,&c));
     CHECK(lis_factor_cache_solve(c,A,b,x,&r)!=0 && r.slot==-1);
@@ -181,6 +223,8 @@ int main(int argc, char **argv)
     check_cache(0,0,symbolic);
     check_cache(0,1,symbolic);
     check_cache(1,1,full);
+    check_unsorted(symbolic);
+    check_unsorted(full);
     check_abandoned(symbolic);
     check_cache_failure();
     lis_finalize();

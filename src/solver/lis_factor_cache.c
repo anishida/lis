@@ -47,6 +47,7 @@ struct LIS_FACTOR_CACHE_STRUCT {
     FC_SLOT slot[LIS_FACTOR_CACHE_SLOTS];
     double change[FC_SEEN];     /* experience: change and outcome */
     LIS_INT good[FC_SEEN];
+    LIS_MATRIX sorted;          /* copy of a matrix with unsorted columns */
 };
 
 #ifdef FC_ENABLED
@@ -58,6 +59,63 @@ static LIS_INT fc_supported(LIS_MATRIX A)
        A->ptr==NULL || A->index==NULL || A->value==NULL)
         return LIS_ERR_NOT_IMPLEMENTED;
     return LIS_SUCCESS;
+}
+
+/* Symbolic ILUTP needs ascending column indices, but lis_matrix_assemble() does
+ * not sort. *M becomes A itself, or a sorted copy owned by the cache. The object
+ * is kept while the pattern stays, so a numerical refresh remains possible. */
+static LIS_INT fc_sorted(LIS_FACTOR_CACHE c, LIS_MATRIX A, LIS_MATRIX *M)
+{
+    const LIS_INT n=A->n,nnz=A->ptr[n];
+    LIS_INT i,k,err,bad=0,unsorted=0,*ptr=NULL,*index=NULL;
+    LIS_SCALAR *value=NULL;
+#ifdef _OPENMP
+#pragma omp parallel for private(k) schedule(static) reduction(+:bad,unsorted)
+#endif
+    for(i=0;i<n;i++)
+        for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        {
+            if(A->index[k]<0 || A->index[k]>=n)bad++;
+            if(k>A->ptr[i] && A->index[k]<=A->index[k-1])unsorted++;
+        }
+    if(bad)return LIS_ERR_ILL_ARG;
+    *M=A;
+    if(!unsorted)return LIS_SUCCESS;
+    err=lis_matrix_malloc_csr(n,nnz,&ptr,&index,&value);
+    if(err)return err;
+    memcpy(ptr,A->ptr,((size_t)n+1)*sizeof(*ptr));
+    memcpy(index,A->index,(size_t)nnz*sizeof(*index));
+    memcpy(value,A->value,(size_t)nnz*sizeof(*value));
+#ifdef _OPENMP
+#pragma omp parallel for private(k) schedule(static) reduction(+:bad)
+#endif
+    for(i=0;i<n;i++)
+    {
+        lis_sort_id(ptr[i],ptr[i+1]-1,index,value);
+        for(k=ptr[i]+1;k<ptr[i+1];k++)if(index[k]==index[k-1])bad++;
+    }
+    if(bad)err=LIS_ERR_ILL_ARG;                    /* duplicate entries */
+    else if(c->sorted && c->sorted->nnz==nnz &&
+            !memcmp(c->sorted->ptr,ptr,((size_t)n+1)*sizeof(*ptr)) &&
+            !memcmp(c->sorted->index,index,(size_t)nnz*sizeof(*index)))
+        memcpy(c->sorted->value,value,(size_t)nnz*sizeof(*value));
+    else
+    {
+        if(c->sorted)lis_matrix_destroy(c->sorted);
+        c->sorted=NULL;
+        err=lis_matrix_create(A->comm,&c->sorted);
+        if(!err)err=lis_matrix_set_size(c->sorted,0,n);
+        if(!err)err=lis_matrix_set_csr(nnz,ptr,index,value,c->sorted);
+        if(!err)
+        {
+            ptr=index=NULL;value=NULL;             /* owned by the matrix now */
+            err=lis_matrix_assemble(c->sorted);
+        }
+        if(err && c->sorted){lis_matrix_destroy(c->sorted);c->sorted=NULL;}
+    }
+    lis_free2(3,ptr,index,value);
+    if(!err)*M=c->sorted;
+    return err;
 }
 
 static double fc_row(LIS_MATRIX A, LIS_INT i)
@@ -105,11 +163,28 @@ static double fc_residual(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x)
 static LIS_INT fc_check_options(const char *text)
 {
     LIS_SOLVER scratch=NULL;
-    LIS_INT err=lis_solver_create(&scratch);
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_INT i,err=lis_solver_create(&scratch);
     if(err)return err;
     err=lis_solver_set_option_replace(text,scratch);
     if(!err && (scratch->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
                 scratch->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_ILUT))err=LIS_ERR_ILL_ARG;
+    /* ILUT rejects unsupported combinations, such as -ilutp_reuse without
+     * -ilutp_md, only when it is built. Find out now, on a 3x3 identity. */
+    if(!err)err=lis_solver_set_num_threads(scratch,1);
+    if(!err)err=lis_matrix_create(LIS_COMM_WORLD,&A);
+    if(!err)err=lis_matrix_set_size(A,0,3);
+    for(i=0;i<3 && !err;i++)err=lis_matrix_set_value(LIS_INS_VALUE,i,i,1.0,A);
+    if(!err)err=lis_matrix_set_type(A,LIS_MATRIX_CSR);
+    if(!err)err=lis_matrix_assemble(A);
+    if(!err)err=lis_vector_duplicate(A,&b);
+    if(!err)err=lis_vector_duplicate(A,&x);
+    if(!err)err=lis_vector_set_all(1.0,b);
+    if(!err)err=lis_solve(A,b,x,scratch);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
     lis_solver_destroy(scratch);
     return err;
 }
@@ -128,6 +203,8 @@ LIS_INT lis_factor_cache_reset(LIS_FACTOR_CACHE c)
         free(t->rows);
         memset(t,0,sizeof(*t));
     }
+    if(c->sorted)lis_matrix_destroy(c->sorted);
+    c->sorted=NULL;
     c->n=0;c->seen=0;c->factor_seconds=0;
     return LIS_SUCCESS;
 }
@@ -394,6 +471,7 @@ LIS_INT lis_factor_cache_solve(LIS_FACTOR_CACHE c, LIS_MATRIX A, LIS_VECTOR b, L
 #else
     LIS_INT err,i,it,target,zero=1,tried=-1;
     LIS_SCALAR *saved;
+    LIS_MATRIX M=NULL;
     double start=lis_wtime(),change=HUGE_VAL,d,attempt;
     if(c==NULL || b==NULL || x==NULL || report==NULL || b==x)return LIS_ERR_ILL_ARG;
     err=fc_supported(A);
@@ -410,17 +488,19 @@ LIS_INT lis_factor_cache_solve(LIS_FACTOR_CACHE c, LIS_MATRIX A, LIS_VECTOR b, L
     if(c->n!=A->n){lis_factor_cache_reset(c);c->n=A->n;}
     saved=(LIS_SCALAR *)malloc((size_t)A->n*sizeof(*saved));
     if(saved==NULL)return LIS_ERR_OUT_OF_MEMORY;
+    err=fc_sorted(c,A,&M);
+    if(err){free(saved);return err;}
     memcpy(saved,x->value,(size_t)A->n*sizeof(*saved));
 
     for(i=0;i<c->slots;i++)
-        if(c->slot[i].valid && (d=fc_changed_rows(A,c->slot[i].rows))<change){change=d;tried=i;}
+        if(c->slot[i].valid && (d=fc_changed_rows(M,c->slot[i].rows))<change){change=d;tried=i;}
     if(tried>=0)
     {
         report->change=change;
         if(fc_promising(c,change))
         {
             attempt=lis_wtime();
-            it=fc_gmres(c,&c->slot[tried],A,b,x->value);
+            it=fc_gmres(c,&c->slot[tried],M,b,x->value);
             if(it>0)
             {
                 report->residual=fc_residual(A,b,x);
@@ -449,7 +529,7 @@ LIS_INT lis_factor_cache_solve(LIS_FACTOR_CACHE c, LIS_MATRIX A, LIS_VECTOR b, L
     if(target==c->slots)
         for(target=c->slots-1,i=c->slots-2;i>=0;i--)
             if(c->slot[i].uses<c->slot[target].uses)target=i;
-    err=fc_factorize(c,&c->slot[target],A,b,x);
+    err=fc_factorize(c,&c->slot[target],M,b,x);
     report->residual=fc_residual(A,b,x);
     if(!err)lis_solver_get_iter(c->slot[target].solver,&report->iterations);
     if(err || !(report->residual<=c->tolerance))

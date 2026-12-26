@@ -2,7 +2,7 @@
  *
  * Nothing in LIS calls it: existing solvers, defaults and results are
  * unchanged. Supported: real FP64, int32, non-MPI, assembled unscaled unsplit
- * CSR with unique column indices per row. Other builds return
+ * CSR with unique column indices per row, in any order. Other builds return
  * LIS_ERR_NOT_IMPLEMENTED. A cache must not be used by two threads at once.
  */
 #ifndef __LIS_FACTOR_CACHE_H__
@@ -45,7 +45,8 @@ typedef struct {
 
 /* options: a factorization with -p ilut, normally symbolic complete ILUTP with
  * FGMRES; without -tol, -scale and -print. Other preconditioners are rejected
- * because they refer to the matrix they were built from. */
+ * because they refer to the matrix they were built from. An unsupported
+ * combination of ILUTP options is reported here, not by the first solve. */
 extern LIS_INT lis_factor_cache_create(const char *options, LIS_INT slots, LIS_REAL tolerance,
     LIS_FACTOR_CACHE *cache);
 extern LIS_INT lis_factor_cache_destroy(LIS_FACTOR_CACHE cache);
