@@ -424,6 +424,105 @@ done:
     return ok;
 }
 
+/* Thin plate of bricks, two through the thickness, clamped at one end, six
+ * rigid body modes. The nodes through the thickness are smoothed together, so
+ * thin elements cost few more steps than thick ones, also after a refresh. The
+ * device smooths without these groups. */
+static int thin(double hz,int limit)
+{
+    enum { NX=24,NY=12,NZ=2 };
+    const double h[3]={1,1,hz},gp=0.577350269189626;
+    int nn=(NX+1)*(NY+1)*(NZ+1),n=3*nn,g,a,b,i,j,k,q,ok=0,step;
+    double ke[24][24]={{0}},*full=calloc((size_t)n*81,sizeof(double));
+    LIS_INT *ptr=NULL,*idx=NULL,nnz=0,iter,status;
+    LIS_SCALAR *val=NULL;
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b1=NULL,x=NULL,z[6]={NULL};
+    LIS_SOLVER s=NULL;
+    CHECK(full!=NULL);
+    if(getenv("LIS_OPENCL") && strcmp(getenv("LIS_OPENCL"),"0")) limit=200;
+    for(g=0;g<8;++g) {              /* E=1, nu=0.3 */
+        const double lame=0.3/(1.3*0.4),mu=1/2.6;
+        double d[8][3],vol=h[0]*h[1]*h[2]/8;
+        for(a=0;a<8;++a) for(i=0;i<3;++i) {
+            d[a][i]=(a>>i&1?1:-1)/h[i]/4;
+            for(j=0;j<3;++j) if(j!=i) d[a][i]*=1+(a>>j&1?1:-1)*(g>>j&1?gp:-gp);
+        }
+        for(a=0;a<8;++a) for(b=0;b<8;++b) for(i=0;i<3;++i) for(j=0;j<3;++j) {
+            double v=lame*d[a][i]*d[b][j]+mu*d[a][j]*d[b][i];
+            if(i==j) for(k=0;k<3;++k) v+=mu*d[a][k]*d[b][k];
+            ke[3*a+i][3*b+j]+=v*vol;
+        }
+    }
+#define NODE(i,j,k) ((i)*(NY+1)*(NZ+1)+(j)*(NZ+1)+(k))
+    for(i=0;i<NX;++i) for(j=0;j<NY;++j) for(k=0;k<NZ;++k)   /* 27 neighbour slots */
+        for(a=0;a<8;++a) for(b=0;b<8;++b) {
+            int row=NODE(i+(a&1),j+(a>>1&1),k+(a>>2&1)),p,r;
+            int slot=((b&1)-(a&1)+1)*9+((b>>1&1)-(a>>1&1)+1)*3+(b>>2&1)-(a>>2&1)+1;
+            for(p=0;p<3;++p) for(r=0;r<3;++r) full[((size_t)row*3+p)*81+slot*3+r]+=ke[3*a+p][3*b+r];
+        }
+    CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,n));
+    CHECK(!lis_matrix_malloc_csr(n,(LIS_INT)n*81,&ptr,&idx,&val));
+    ptr[0]=0;
+    for(i=0;i<=NX;++i) for(j=0;j<=NY;++j) for(k=0;k<=NZ;++k) for(a=0;a<3;++a) {
+        int row=3*NODE(i,j,k)+a;
+        for(q=0;q<27;++q) {
+            int u=i+q/9-1,v=j+q/3%3-1,w=k+q%3-1;
+            if(u<0 || u>NX || v<0 || v>NY || w<0 || w>NZ) continue;
+            for(b=0;b<3;++b) {
+                int col=3*NODE(u,v,w)+b;
+                double t=full[(size_t)row*81+q*3+b];
+                if(!i || !u) t=row==col;    /* clamped */
+                if(t==0 && row!=col) continue;
+                idx[nnz]=col;val[nnz++]=t;
+            }
+        }
+        ptr[row+1]=nnz;
+    }
+    CHECK(!lis_matrix_set_csr(nnz,ptr,idx,val,A) && !lis_matrix_assemble(A));
+    CHECK(!lis_vector_duplicate(A,&b1) && !lis_vector_duplicate(A,&x));
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 3 -mfamg_smoothed_aggregation 2 "
+                                 "-tol 1e-6 -maxiter 500 -projected_maxiter 0",s));
+    for(q=0;q<6;++q) { CHECK(!lis_vector_duplicate(A,&z[q]));lis_vector_set_all(0.,z[q]); }
+    for(i=0;i<=NX;++i) for(j=0;j<=NY;++j) for(k=0;k<=NZ;++k) {
+        int row=3*NODE(i,j,k);
+        double c[3]={i-NX/2.,j-NY/2.,(k-NZ/2.)*hz};
+        for(q=0;q<3 && i;++q) {
+            z[q]->value[row+q]=1;
+            z[3+q]->value[row+(q+1)%3]=-c[(q+2)%3];z[3+q]->value[row+(q+2)%3]=c[(q+1)%3];
+        }
+        if(i) for(q=0;q<3;++q) b1->value[row+q]=q==2;
+    }
+    CHECK(!lis_solver_set_near_nullspace(s,6,z));
+    for(step=0;step<2;++step) {
+        double r=0,bn=0;
+        lis_vector_set_all(0.,x);
+        CHECK(!lis_solve_sequence(A,b1,x,s));
+        lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
+        printf("thin hz=%g step=%d: %d iterations\n",hz,step,(int)iter);
+        CHECK(status==0 && iter<=limit);
+        for(i=0;i<n;++i) {
+            double t=b1->value[i];
+            for(q=A->ptr[i];q<A->ptr[i+1];++q) t-=A->value[q]*x->value[A->index[q]];
+            r=hypot(r,t);bn=hypot(bn,b1->value[i]);
+        }
+        CHECK(r<=2e-6*bn);
+        for(q=0;q<A->nnz;++q) A->value[q]*=1.5;
+        CHECK(!lis_matrix_mark_values_changed(A));
+    }
+#undef NODE
+    ok=1;
+done:
+    if(s) lis_solver_destroy(s);
+    for(q=0;q<6;++q) if(z[q]) lis_vector_destroy(z[q]);
+    if(b1) lis_vector_destroy(b1);
+    if(x) lis_vector_destroy(x);
+    if(A) lis_matrix_destroy(A);
+    free(full);
+    return ok;
+}
+
 /* A solve projected past the limit ends early with LIS_MAXITER; one that is
  * within it, or has the check switched off, converges as before. */
 static int slow(void)
@@ -483,6 +582,8 @@ int main(int argc,char **argv)
     ok&=refresh(3,1,3,0);   /* isolated node, then another pattern */
     ok&=refresh(3,0,3,1);   /* node map with empty slots */
     ok&=contact(0) & contact(1);
+    ok&=thin(1.,16);
+    ok&=thin(.2,35);
     ok&=slow();
     ok&=refusals();
     puts(ok?"PASS: smoothed-aggregation MFAMG":"FAIL: smoothed-aggregation MFAMG");

@@ -59,7 +59,31 @@ stiffness is relative to the diagonal of the material.
 
 The device does not have this smoother: such a system is solved on the CPU.
 Real contact models have not been measured.
->>>>>>> pr-362
+
+## Thin walls
+
+Nodes through a thin wall are coupled to each other far more than to the rest,
+and the block diagonal alone smooths their common motion slowly. Nodes that
+share a coupling above half of their diagonal entries are now joined, strongest
+first and at most 8, and smoothed as one block with an explicit inverse, on the
+finest level only. No labels or options are needed. A matrix without such
+couplings, and one with a block size of 1, is treated as before. Nodes joined by
+stiff contact springs stay in their own zone.
+
+CG, degree 2, six rigid body modes, node map, `-projected_maxiter 0`, 2 threads,
+relative residual 1e-8, median of three runs, setup included:
+
+| model | before | now |
+|---|---|---|
+| pipe, quadratic bricks, radius/thickness 33, n=68040 | 390 it, 15.6 s | 172 it, 7.3 s |
+| plate, two hex8 through the thickness, 5:1 elements, n=44326 | 138 it, 1.8 s (1) | 71 it, 1.1 s |
+| two quadratic brick blocks, penalty contact, n=33684, four cases | 44-66 it, 1.4-2.0 s | 32-58 it, 1.1-1.7 s |
+| hex8 block, n=151959 (no groups) | 32 it, 2.0 s | 32 it, 2.2 s |
+
+(1) Stopped at 1.2e-8 by the check of the true residual; 1.0e-8 now.
+
+The iteration still needs more steps than for a solid. The device smooths with
+the block diagonal, as before.
 
 ## New matrix values
 

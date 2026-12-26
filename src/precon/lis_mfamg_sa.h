@@ -18,6 +18,16 @@ typedef struct {
     int *ptr,*idx;         /* columns of L below the diagonal */
     double *val,*dinv,*w;  /* blocks of L, inverse blocks of D, work vector */
 } lis_sa_zone;
+/* Small groups of tightly coupled nodes, such as those through a thin wall,
+ * and the explicit inverses of their submatrices. */
+typedef struct {
+    int n;                 /* groups of at least two nodes */
+    int *ptr,*node;        /* level nodes of every group */
+    int *in;               /* 1 for the nodes in a group */
+    size_t *at;            /* start of the inverse of every group */
+    double *inv;
+    double rho;            /* as in lis_sa_level, with the groups */
+} lis_sa_patch;
 typedef struct {
     lis_sa_bsr A,P,R;      /* R is the transpose of P */
     lis_sa_bsr T;          /* unsmoothed P: one block per aggregated node */
@@ -28,6 +38,7 @@ typedef struct {
     double theta;          /* strength threshold of the aggregates */
     int stranded;          /* nodes without a strong coupling in their aggregate */
     lis_sa_zone *zone;     /* level 0 only; NULL without stiff springs */
+    lis_sa_patch *patch;   /* NULL without tightly coupled nodes */
     char *dead;            /* unknowns of modes that vanished; NULL on level 0 */
 } lis_sa_level;
 typedef struct {
