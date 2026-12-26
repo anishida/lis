@@ -27,7 +27,7 @@ test_PROGRAMS = testesubspaceretry etest1 etest2 etest3 etest4 etest5 etest5b et
         getest5 getest5b spmvtest1 spmvtest2 spmvtest2b spmvtest3 spmvtest3b \
         spmvtest4 spmvtest5 test1 test2 test2b test3 test3b test3c \
         test4 test5 test6 test7 testuser testuserrow testuserprecon testmatvecblock \
-        testcapabilities testvectornrm2mpi testoperatorrowprecon testsolvercapabilities testsolveroptionreplace \
+        testcapabilities testvectornrm2mpi testoperatorrowprecon testsolvercapabilities testsolveroptionreplace testfactorcache \
 	testompelastic testmatrixgraph testcomponentnullspace testnullspacelift getestuser testoperator getestoperator testdiagonal \
         testpreconlifecycle testhybridnested testjacobiuser testpreconpsd testpreconreuse testeigenbreakdown testrqirestore \
         testrhistoryerror testrepeatedsystems testpreconpolicy testgmreswork \
@@ -129,6 +129,7 @@ testvectornrm2mpi_SOURCES = testvectornrm2mpi.c
 testoperatorrowprecon_SOURCES = testoperatorrowprecon.c
 testsolvercapabilities_SOURCES = testsolvercapabilities.c
 testsolveroptionreplace_SOURCES = testsolveroptionreplace.c
+testfactorcache_SOURCES = testfactorcache.c
 testompelastic_SOURCES = testompelastic.c
 testmatrixgraph_SOURCES = testmatrixgraph.c
 testcomponentnullspace_SOURCES = testcomponentnullspace.c
@@ -249,7 +250,7 @@ TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \
                     MPIRUN=$(MPIRUN) MPINP=$(MPINP)
 
 TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) testuserprecon$(EXEEXT) testmatvecblock$(EXEEXT) testcapabilities$(EXEEXT) testvectornrm2mpi$(EXEEXT) testoperatorrowprecon$(EXEEXT) testsolvercapabilities$(EXEEXT) \
-	testsolveroptionreplace$(EXEEXT) testompelastic$(EXEEXT) \
+	testsolveroptionreplace$(EXEEXT) testfactorcache$(EXEEXT) testompelastic$(EXEEXT) \
 	testmatrixgraph$(EXEEXT) testcomponentnullspace$(EXEEXT) testnullspacelift$(EXEEXT) \
         testpreconlifecycle$(EXEEXT) testhybridnested$(EXEEXT) testjacobiuser$(EXEEXT) testpreconpsd$(EXEEXT) \
         testpreconreuse$(EXEEXT) testesubspaceretry$(EXEEXT) testprojectedeigen$(EXEEXT) testprojectedhermitian$(EXEEXT) testblockgram$(EXEEXT) testblockorthogonal$(EXEEXT) testblockrank$(EXEEXT) testeigenbreakdown$(EXEEXT) testrqirestore$(EXEEXT) testrhistoryerror$(EXEEXT) \
