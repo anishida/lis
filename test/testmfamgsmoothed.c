@@ -426,8 +426,7 @@ done:
 
 /* Thin plate of bricks, two through the thickness, clamped at one end, six
  * rigid body modes. The nodes through the thickness are smoothed together, so
- * thin elements cost few more steps than thick ones, also after a refresh. The
- * device smooths without these groups. */
+ * thin elements cost few more steps than thick ones, also after a refresh. */
 static int thin(double hz,int limit)
 {
     enum { NX=24,NY=12,NZ=2 };
@@ -440,7 +439,6 @@ static int thin(double hz,int limit)
     LIS_VECTOR b1=NULL,x=NULL,z[6]={NULL};
     LIS_SOLVER s=NULL;
     CHECK(full!=NULL);
-    if(getenv("LIS_OPENCL") && strcmp(getenv("LIS_OPENCL"),"0")) limit=200;
     for(g=0;g<8;++g) {              /* E=1, nu=0.3 */
         const double lame=0.3/(1.3*0.4),mu=1/2.6;
         double d[8][3],vol=h[0]*h[1]*h[2]/8;

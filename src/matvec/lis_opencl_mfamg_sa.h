@@ -96,6 +96,41 @@ static inline int lis_opencl_sa_product(lis_opencl_state *s,const lis_opencl_sa_
         LIS_SA_ARG(8,op->mem[2]) && LIS_SA_ARG(9,op->mem[3]) && LIS_SA_ARG(10,x) &&
         LIS_SA_ARG(11,u) && LIS_SA_ARG(12,y) && lis_opencl_sa_launch(s,k,(size_t)rows*br);
 }
+/* The block diagonal with the inverses of tightly coupled groups in place, as
+ * an ordinary block matrix. */
+static inline int lis_opencl_sa_groups(lis_opencl_state *s,const lis_sa_level *l,int fp32,
+    lis_opencl_sa_op *op)
+{
+    const lis_sa_patch *t=l->patch;
+    int n=l->A.nr,bs=l->A.br,s2=bs*bs,i,j,g,p,q,ok=0;
+    lis_sa_bsr m={n,n,bs,bs,NULL,NULL,NULL};
+    m.ptr=malloc(((size_t)n+1)*sizeof(int));
+    if(!m.ptr) return 0;
+    for(i=0;i<=n;++i) m.ptr[i]=i>0;
+    for(g=0;g<t->n;++g) for(i=t->ptr[g];i<t->ptr[g+1];++i) m.ptr[t->node[i]+1]=t->ptr[g+1]-t->ptr[g];
+    for(i=0;i<n;++i) m.ptr[i+1]+=m.ptr[i];
+    m.idx=malloc((size_t)m.ptr[n]*sizeof(int));m.val=malloc((size_t)m.ptr[n]*s2*sizeof(double));
+    if(!m.idx || !m.val) goto done;
+    for(i=0;i<n;++i) if(!t->in[i]) {
+        m.idx[m.ptr[i]]=i;
+        memcpy(m.val+(size_t)m.ptr[i]*s2,l->dinv+(size_t)i*s2,(size_t)s2*sizeof(double));
+    }
+    for(g=0;g<t->n;++g) {
+        const int *node=t->node+t->ptr[g];
+        const double *v=t->inv+t->at[g];
+        int c=t->ptr[g+1]-t->ptr[g];
+        for(i=0;i<c;++i) for(j=0;j<c;++j) {
+            int to=m.ptr[node[i]]+j;
+            m.idx[to]=node[j];
+            for(p=0;p<bs;++p) for(q=0;q<bs;++q)
+                m.val[((size_t)to*bs+p)*bs+q]=v[(size_t)(i*bs+p)*(c*bs)+j*bs+q];
+        }
+    }
+    ok=lis_opencl_sa_matrix(s,&m,fp32,op);
+done:
+    free(m.ptr);free(m.idx);free(m.val);
+    return ok;
+}
 /* r0 holds b-A*x on entry; with zero set x is the zero vector and r0 is b. */
 static inline int lis_opencl_sa_smooth(lis_opencl_state *s,lis_opencl_sa_level *l,
     cl_mem r0,cl_mem x,int zero)
@@ -109,6 +144,10 @@ static inline int lis_opencl_sa_smooth(lis_opencl_state *s,lis_opencl_sa_level *
         cl_int n=l->n,br=l->A.br,first=i==1,clear=zero && i==1;
         lis_sa_chebyshev(degree,i,l->rho,&a,&b,&c);
         c1=a;c2=b;beta=c;
+        if(l->M.rows) { /* z is complete after this product; the kernel only adds it to x */
+            if(!lis_opencl_sa_product(s,&l->M,first?0.:a,l->z,b,r,l->z)) return 0;
+            c1=1.;c2=0.;first=0;
+        }
         if(!LIS_SA_ARG(0,n) || !LIS_SA_ARG(1,br) || !LIS_SA_ARG(2,first) || !LIS_SA_ARG(3,clear) ||
            !LIS_SA_ARG(4,c1) || !LIS_SA_ARG(5,c2) || !LIS_SA_ARG(6,beta) || !LIS_SA_ARG(7,l->dinv) ||
            !LIS_SA_ARG(8,r) || !LIS_SA_ARG(9,l->z) || !LIS_SA_ARG(10,x) ||
@@ -189,7 +228,7 @@ static inline int lis_opencl_sa_setup(lis_opencl_state *s,const lis_mfamg_sa *h)
         int bs=a->A.br,last=k==h->nlevels-1;
         size_t n=(size_t)a->A.nr*bs,bytes=n*sizeof(double);
         cl_mem *work[]={&l->r,&l->z,&l->b,&l->x};
-        l->n=(int)n;l->rho=a->rho;
+        l->n=(int)n;l->rho=a->patch?a->patch->rho:a->rho;
         for(i=last?2:0;i<(k || h->pos?4:2);++i) {
             *work[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
             if(err!=CL_SUCCESS || !*work[i]) return 0;
@@ -204,6 +243,7 @@ static inline int lis_opencl_sa_setup(lis_opencl_state *s,const lis_mfamg_sa *h)
         if(last) break;
         if(!lis_opencl_sa_matrix(s,&a->A,fp32,&l->A) || !lis_opencl_sa_matrix(s,&a->P,fp32,&l->P) ||
            !lis_opencl_sa_matrix(s,&a->R,fp32,&l->R)) return 0;
+        if(a->patch && !lis_opencl_sa_groups(s,a,fp32,&l->M)) return 0;
         t=malloc(n*bs*sizeof(double));
         if(!t) return 0;
         for(i=0;i<a->A.nr;++i) for(j=0;j<bs;++j) for(q=0;q<bs;++q)

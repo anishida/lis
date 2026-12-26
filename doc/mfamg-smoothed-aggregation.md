@@ -82,8 +82,8 @@ relative residual 1e-8, median of three runs, setup included:
 
 (1) Stopped at 1.2e-8 and 1.1e-8 by the check of the true residual.
 
-The iteration still needs more steps than for a solid. The device smooths with
-the block diagonal, as before.
+The iteration still needs more steps than for a solid. The device smooths the
+same groups; there they are stored as a sparse block matrix.
 
 ## New matrix values
 

@@ -330,6 +330,7 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
         lis_opencl_sa_level *l=&p->sa_level[i];
         cl_mem mem[]={l->A.mem[0],l->A.mem[1],l->A.mem[2],l->A.mem[3],l->P.mem[0],l->P.mem[1],
             l->P.mem[2],l->P.mem[3],l->R.mem[0],l->R.mem[1],l->R.mem[2],l->R.mem[3],
+            l->M.mem[0],l->M.mem[1],l->M.mem[2],l->M.mem[3],
             l->dinv,l->b,l->x,l->r,l->z};
         for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);

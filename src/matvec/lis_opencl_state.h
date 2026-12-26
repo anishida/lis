@@ -65,6 +65,7 @@ typedef struct {
     int n,dinv_fp32;
     double rho;
     lis_opencl_sa_op A,P,R;
+    lis_opencl_sa_op M; /* smoother with groups of nodes; no rows without them */
     cl_mem dinv,b,x,r,z;
 } lis_opencl_sa_level;
 typedef struct {
