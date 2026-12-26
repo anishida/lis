@@ -109,17 +109,18 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserprecon$(EXEEXT) testmatvecblock$(EXEEXT) \
 	testcapabilities$(EXEEXT) testvectornrm2mpi$(EXEEXT) \
 	testoperatorrowprecon$(EXEEXT) testsolvercapabilities$(EXEEXT) \
-	testsolveroptionreplace$(EXEEXT) testfactorcache$(EXEEXT) testompelastic$(EXEEXT) \
-	testmatrixgraph$(EXEEXT) testcomponentnullspace$(EXEEXT) \
-	testnullspacelift$(EXEEXT) getestuser$(EXEEXT) \
-	testoperator$(EXEEXT) getestoperator$(EXEEXT) \
-	testdiagonal$(EXEEXT) testpreconlifecycle$(EXEEXT) \
-	testhybridnested$(EXEEXT) testjacobiuser$(EXEEXT) \
-	testpreconpsd$(EXEEXT) testpreconreuse$(EXEEXT) \
-	testeigenbreakdown$(EXEEXT) testrqirestore$(EXEEXT) \
-	testrhistoryerror$(EXEEXT) testrepeatedsystems$(EXEEXT) \
-	testpreconpolicy$(EXEEXT) testgmreswork$(EXEEXT) \
-	testsolvermonitor$(EXEEXT) testsolvercallbackpaths$(EXEEXT) \
+	testsolveroptionreplace$(EXEEXT) testfactorcache$(EXEEXT) \
+	testompelastic$(EXEEXT) testmatrixgraph$(EXEEXT) \
+	testcomponentnullspace$(EXEEXT) testnullspacelift$(EXEEXT) \
+	getestuser$(EXEEXT) testoperator$(EXEEXT) \
+	getestoperator$(EXEEXT) testdiagonal$(EXEEXT) \
+	testpreconlifecycle$(EXEEXT) testhybridnested$(EXEEXT) \
+	testjacobiuser$(EXEEXT) testpreconpsd$(EXEEXT) \
+	testpreconreuse$(EXEEXT) testeigenbreakdown$(EXEEXT) \
+	testrqirestore$(EXEEXT) testrhistoryerror$(EXEEXT) \
+	testrepeatedsystems$(EXEEXT) testpreconpolicy$(EXEEXT) \
+	testgmreswork$(EXEEXT) testsolvermonitor$(EXEEXT) \
+	testsolvercallbackpaths$(EXEEXT) \
 	testsolvercallbackcert$(EXEEXT) testworkcompat$(EXEEXT) \
 	testworkreuse$(EXEEXT) testprebuiltuser$(EXEEXT) \
 	testshellscale$(EXEEXT) testsymmdiagguard$(EXEEXT) \
@@ -691,6 +692,10 @@ am_testexternalstorage_OBJECTS = testexternalstorage.$(OBJEXT)
 testexternalstorage_OBJECTS = $(am_testexternalstorage_OBJECTS)
 testexternalstorage_LDADD = $(LDADD)
 testexternalstorage_DEPENDENCIES =
+am_testfactorcache_OBJECTS = testfactorcache.$(OBJEXT)
+testfactorcache_OBJECTS = $(am_testfactorcache_OBJECTS)
+testfactorcache_LDADD = $(LDADD)
+testfactorcache_DEPENDENCIES =
 am_testfeastcontour_OBJECTS = testfeastcontour.$(OBJEXT)
 testfeastcontour_OBJECTS = $(am_testfeastcontour_OBJECTS)
 testfeastcontour_LDADD = $(LDADD)
@@ -1032,12 +1037,6 @@ am_testsolvermonitor_OBJECTS = testsolvermonitor.$(OBJEXT)
 testsolvermonitor_OBJECTS = $(am_testsolvermonitor_OBJECTS)
 testsolvermonitor_LDADD = $(LDADD)
 testsolvermonitor_DEPENDENCIES =
-am_testfactorcache_OBJECTS =  \
-	testfactorcache.$(OBJEXT)
-testfactorcache_OBJECTS =  \
-	$(am_testfactorcache_OBJECTS)
-testfactorcache_LDADD = $(LDADD)
-testfactorcache_DEPENDENCIES =
 am_testsolveroptionreplace_OBJECTS =  \
 	testsolveroptionreplace.$(OBJEXT)
 testsolveroptionreplace_OBJECTS =  \
@@ -1287,7 +1286,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testesubspaceretry.Po \
 	./$(DEPDIR)/testexactnullspace.Po \
 	./$(DEPDIR)/testexternalstorage.Po \
-	./$(DEPDIR)/testfeastcontour.Po \
+	./$(DEPDIR)/testfactorcache.Po ./$(DEPDIR)/testfeastcontour.Po \
 	./$(DEPDIR)/testfeastfoundation.Po \
 	./$(DEPDIR)/testfeastshifted.Po ./$(DEPDIR)/testfgcrodr.Po \
 	./$(DEPDIR)/testfgcrodrblocked.Po \
@@ -1347,7 +1346,6 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testsolvercallbackpaths.Po \
 	./$(DEPDIR)/testsolvercapabilities.Po \
 	./$(DEPDIR)/testsolvermonitor.Po \
-	./$(DEPDIR)/testfactorcache.Po \
 	./$(DEPDIR)/testsolveroptionreplace.Po \
 	./$(DEPDIR)/testsplitview.Po ./$(DEPDIR)/testsplitviewi64.Po \
 	./$(DEPDIR)/testsplitviewreal64.Po \
@@ -1467,25 +1465,26 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testcsrtransposeoom_SOURCES) $(testdiagonal_SOURCES) \
 	$(testeigenbreakdown_SOURCES) $(testesolverselection_SOURCES) \
 	$(testesubspaceretry_SOURCES) testexactnullspace.c \
-	$(testexternalstorage_SOURCES) $(testfeastcontour_SOURCES) \
-	$(testfeastfoundation_SOURCES) $(testfeastshifted_SOURCES) \
-	$(testfgcrodr_SOURCES) $(testfgcrodrblocked_SOURCES) \
-	$(testfgcrodrintra_SOURCES) $(testfgcrodrmaxiter_SOURCES) \
-	$(testfgcrodrtransport_SOURCES) $(testfgmresprojected_SOURCES) \
-	$(testfortranargs_SOURCES) $(testfrozenilut_SOURCES) \
-	$(testgcrodrconfig_SOURCES) $(testgcrodroptions_SOURCES) \
-	$(testgcrodrsequence_SOURCES) $(testgesolvepair_SOURCES) \
-	$(testgmreswork_SOURCES) $(testhalfconfig_SOURCES) \
-	$(testhalfconvert_SOURCES) $(testhalfdispatch_SOURCES) \
-	$(testhalfilukmemory_SOURCES) $(testhalfiluksimd_SOURCES) \
-	$(testhalfilut_SOURCES) $(testhalfprobe_SOURCES) \
-	$(testhalfstorage_SOURCES) $(testhybridnested_SOURCES) \
-	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
-	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
-	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
-	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
-	$(testmatrixformats_SOURCES) $(testmatrixgeneration_SOURCES) \
-	$(testmatrixgraph_SOURCES) $(testmatrixmaterialize_SOURCES) \
+	$(testexternalstorage_SOURCES) $(testfactorcache_SOURCES) \
+	$(testfeastcontour_SOURCES) $(testfeastfoundation_SOURCES) \
+	$(testfeastshifted_SOURCES) $(testfgcrodr_SOURCES) \
+	$(testfgcrodrblocked_SOURCES) $(testfgcrodrintra_SOURCES) \
+	$(testfgcrodrmaxiter_SOURCES) $(testfgcrodrtransport_SOURCES) \
+	$(testfgmresprojected_SOURCES) $(testfortranargs_SOURCES) \
+	$(testfrozenilut_SOURCES) $(testgcrodrconfig_SOURCES) \
+	$(testgcrodroptions_SOURCES) $(testgcrodrsequence_SOURCES) \
+	$(testgesolvepair_SOURCES) $(testgmreswork_SOURCES) \
+	$(testhalfconfig_SOURCES) $(testhalfconvert_SOURCES) \
+	$(testhalfdispatch_SOURCES) $(testhalfilukmemory_SOURCES) \
+	$(testhalfiluksimd_SOURCES) $(testhalfilut_SOURCES) \
+	$(testhalfprobe_SOURCES) $(testhalfstorage_SOURCES) \
+	$(testhybridnested_SOURCES) $(testilucbsrsmoke_SOURCES) \
+	$(testilupivot_SOURCES) $(testilutequil_SOURCES) \
+	$(testilutp_SOURCES) $(testilutras_SOURCES) \
+	$(testjacobiuser_SOURCES) $(testkrylovrobust_SOURCES) \
+	$(testmatrixautosession_SOURCES) $(testmatrixformats_SOURCES) \
+	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
+	$(testmatrixmaterialize_SOURCES) \
 	$(testmatrixmaterializeomp_SOURCES) \
 	$(testmatrixoperatorlifecycle_SOURCES) \
 	$(testmatrixoperatormpi_SOURCES) \
@@ -1511,7 +1510,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
-	$(testfactorcache_SOURCES) $(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
+	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
 	$(testsplitviewi64_SOURCES) $(testsplitviewreal64_SOURCES) \
 	$(testsymmdiagguard_SOURCES) $(testthreads_SOURCES) \
 	$(testuser_SOURCES) $(testuserbicgadjoint_SOURCES) \
@@ -1588,11 +1587,11 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testdiagonal_SOURCES) $(testeigenbreakdown_SOURCES) \
 	$(testesolverselection_SOURCES) $(testesubspaceretry_SOURCES) \
 	testexactnullspace.c $(testexternalstorage_SOURCES) \
-	$(testfeastcontour_SOURCES) $(testfeastfoundation_SOURCES) \
-	$(testfeastshifted_SOURCES) $(testfgcrodr_SOURCES) \
-	$(testfgcrodrblocked_SOURCES) $(testfgcrodrintra_SOURCES) \
-	$(testfgcrodrmaxiter_SOURCES) $(testfgcrodrtransport_SOURCES) \
-	$(testfgmresprojected_SOURCES) \
+	$(testfactorcache_SOURCES) $(testfeastcontour_SOURCES) \
+	$(testfeastfoundation_SOURCES) $(testfeastshifted_SOURCES) \
+	$(testfgcrodr_SOURCES) $(testfgcrodrblocked_SOURCES) \
+	$(testfgcrodrintra_SOURCES) $(testfgcrodrmaxiter_SOURCES) \
+	$(testfgcrodrtransport_SOURCES) $(testfgmresprojected_SOURCES) \
 	$(am__testfortranargs_SOURCES_DIST) $(testfrozenilut_SOURCES) \
 	$(testgcrodrconfig_SOURCES) $(testgcrodroptions_SOURCES) \
 	$(testgcrodrsequence_SOURCES) $(testgesolvepair_SOURCES) \
@@ -1634,7 +1633,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
-	$(testfactorcache_SOURCES) $(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
+	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
 	$(testsplitviewi64_SOURCES) $(testsplitviewreal64_SOURCES) \
 	$(testsymmdiagguard_SOURCES) $(testthreads_SOURCES) \
 	$(testuser_SOURCES) $(testuserbicgadjoint_SOURCES) \
@@ -2238,18 +2237,19 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testuserprecon$(EXEEXT) testmatvecblock$(EXEEXT) \
 	testcapabilities$(EXEEXT) testvectornrm2mpi$(EXEEXT) \
 	testoperatorrowprecon$(EXEEXT) testsolvercapabilities$(EXEEXT) \
-	testsolveroptionreplace$(EXEEXT) testfactorcache$(EXEEXT) testompelastic$(EXEEXT) \
-	testmatrixgraph$(EXEEXT) testcomponentnullspace$(EXEEXT) \
-	testnullspacelift$(EXEEXT) testpreconlifecycle$(EXEEXT) \
-	testhybridnested$(EXEEXT) testjacobiuser$(EXEEXT) \
-	testpreconpsd$(EXEEXT) testpreconreuse$(EXEEXT) \
-	testesubspaceretry$(EXEEXT) testprojectedeigen$(EXEEXT) \
-	testprojectedhermitian$(EXEEXT) testblockgram$(EXEEXT) \
-	testblockorthogonal$(EXEEXT) testblockrank$(EXEEXT) \
-	testeigenbreakdown$(EXEEXT) testrqirestore$(EXEEXT) \
-	testrhistoryerror$(EXEEXT) testrepeatedsystems$(EXEEXT) \
-	testpreconpolicy$(EXEEXT) testgmreswork$(EXEEXT) \
-	testsolvermonitor$(EXEEXT) testsolvercallbackpaths$(EXEEXT) \
+	testsolveroptionreplace$(EXEEXT) testfactorcache$(EXEEXT) \
+	testompelastic$(EXEEXT) testmatrixgraph$(EXEEXT) \
+	testcomponentnullspace$(EXEEXT) testnullspacelift$(EXEEXT) \
+	testpreconlifecycle$(EXEEXT) testhybridnested$(EXEEXT) \
+	testjacobiuser$(EXEEXT) testpreconpsd$(EXEEXT) \
+	testpreconreuse$(EXEEXT) testesubspaceretry$(EXEEXT) \
+	testprojectedeigen$(EXEEXT) testprojectedhermitian$(EXEEXT) \
+	testblockgram$(EXEEXT) testblockorthogonal$(EXEEXT) \
+	testblockrank$(EXEEXT) testeigenbreakdown$(EXEEXT) \
+	testrqirestore$(EXEEXT) testrhistoryerror$(EXEEXT) \
+	testrepeatedsystems$(EXEEXT) testpreconpolicy$(EXEEXT) \
+	testgmreswork$(EXEEXT) testsolvermonitor$(EXEEXT) \
+	testsolvercallbackpaths$(EXEEXT) \
 	testsolvercallbackcert$(EXEEXT) testworkcompat$(EXEEXT) \
 	testworkreuse$(EXEEXT) testprebuiltuser$(EXEEXT) \
 	testshellscale$(EXEEXT) testsymmdiagguard$(EXEEXT) \
@@ -2946,6 +2946,10 @@ testexternalstorage$(EXEEXT): $(testexternalstorage_OBJECTS) $(testexternalstora
 	@rm -f testexternalstorage$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testexternalstorage_OBJECTS) $(testexternalstorage_LDADD) $(LIBS)
 
+testfactorcache$(EXEEXT): $(testfactorcache_OBJECTS) $(testfactorcache_DEPENDENCIES) $(EXTRA_testfactorcache_DEPENDENCIES) 
+	@rm -f testfactorcache$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testfactorcache_OBJECTS) $(testfactorcache_LDADD) $(LIBS)
+
 testfeastcontour$(EXEEXT): $(testfeastcontour_OBJECTS) $(testfeastcontour_DEPENDENCIES) $(EXTRA_testfeastcontour_DEPENDENCIES) 
 	@rm -f testfeastcontour$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testfeastcontour_OBJECTS) $(testfeastcontour_LDADD) $(LIBS)
@@ -3274,10 +3278,6 @@ testsolvermonitor$(EXEEXT): $(testsolvermonitor_OBJECTS) $(testsolvermonitor_DEP
 	@rm -f testsolvermonitor$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testsolvermonitor_OBJECTS) $(testsolvermonitor_LDADD) $(LIBS)
 
-testfactorcache$(EXEEXT): $(testfactorcache_OBJECTS) $(testfactorcache_DEPENDENCIES) $(EXTRA_testfactorcache_DEPENDENCIES) 
-	@rm -f testfactorcache$(EXEEXT)
-	$(AM_V_CCLD)$(LINK) $(testfactorcache_OBJECTS) $(testfactorcache_LDADD) $(LIBS)
-
 testsolveroptionreplace$(EXEEXT): $(testsolveroptionreplace_OBJECTS) $(testsolveroptionreplace_DEPENDENCIES) $(EXTRA_testsolveroptionreplace_DEPENDENCIES) 
 	@rm -f testsolveroptionreplace$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testsolveroptionreplace_OBJECTS) $(testsolveroptionreplace_LDADD) $(LIBS)
@@ -3560,6 +3560,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testesubspaceretry.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testexactnullspace.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testexternalstorage.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfactorcache.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastcontour.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastfoundation.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastshifted.Po@am__quote@ # am--include-marker
@@ -3641,7 +3642,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvercallbackpaths.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvercapabilities.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvermonitor.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfactorcache.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolveroptionreplace.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitview.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitviewi64.Po@am__quote@ # am--include-marker
@@ -4066,16 +4066,16 @@ testsolvercapabilities.log: testsolvercapabilities$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
-testfactorcache.log: testfactorcache$(EXEEXT)
-	@p='testfactorcache$(EXEEXT)'; \
-	b='testfactorcache'; \
+testsolveroptionreplace.log: testsolveroptionreplace$(EXEEXT)
+	@p='testsolveroptionreplace$(EXEEXT)'; \
+	b='testsolveroptionreplace'; \
 	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
-testsolveroptionreplace.log: testsolveroptionreplace$(EXEEXT)
-	@p='testsolveroptionreplace$(EXEEXT)'; \
-	b='testsolveroptionreplace'; \
+testfactorcache.log: testfactorcache$(EXEEXT)
+	@p='testfactorcache$(EXEEXT)'; \
+	b='testfactorcache'; \
 	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
@@ -5299,6 +5299,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testesubspaceretry.Po
 	-rm -f ./$(DEPDIR)/testexactnullspace.Po
 	-rm -f ./$(DEPDIR)/testexternalstorage.Po
+	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testfeastcontour.Po
 	-rm -f ./$(DEPDIR)/testfeastfoundation.Po
 	-rm -f ./$(DEPDIR)/testfeastshifted.Po
@@ -5380,7 +5381,6 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testsolvercallbackpaths.Po
 	-rm -f ./$(DEPDIR)/testsolvercapabilities.Po
 	-rm -f ./$(DEPDIR)/testsolvermonitor.Po
-	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testsolveroptionreplace.Po
 	-rm -f ./$(DEPDIR)/testsplitview.Po
 	-rm -f ./$(DEPDIR)/testsplitviewi64.Po
@@ -5548,6 +5548,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testesubspaceretry.Po
 	-rm -f ./$(DEPDIR)/testexactnullspace.Po
 	-rm -f ./$(DEPDIR)/testexternalstorage.Po
+	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testfeastcontour.Po
 	-rm -f ./$(DEPDIR)/testfeastfoundation.Po
 	-rm -f ./$(DEPDIR)/testfeastshifted.Po
@@ -5629,7 +5630,6 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testsolvercallbackpaths.Po
 	-rm -f ./$(DEPDIR)/testsolvercapabilities.Po
 	-rm -f ./$(DEPDIR)/testsolvermonitor.Po
-	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testsolveroptionreplace.Po
 	-rm -f ./$(DEPDIR)/testsplitview.Po
 	-rm -f ./$(DEPDIR)/testsplitviewi64.Po
