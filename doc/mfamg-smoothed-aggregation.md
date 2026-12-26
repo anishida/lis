@@ -36,6 +36,31 @@ definite; an indefinite one is refused at setup. `vcycle_smooth_steps`,
 `lis_fea_select_profile` returns these options for a solid without contact
 when `LIS_FEA_PROFILE_AUTO_V3` is requested.
 
+## Stiff contact springs
+
+Penalty contact adds stiff springs between nodes. The block diagonal alone
+smooths the motion along the contact slowly, and the iteration count grew with
+the penalty. The nodes joined by such springs are now found from the matrix and
+smoothed together, with a sparse block factorization of their submatrix, on the
+finest level only. No labels or options are needed, and a matrix without such
+springs is treated as before. The zone is found and factored again for new
+values. If it cannot be kept below a quarter of the nodes, or its factor would
+exceed the matrix, the block diagonal is used alone.
+
+Two hex8 blocks, n=105840, 520 frictionless node-to-four-node springs on an
+inclined normal, 2 threads, relative residual 1e-8, setup included. The
+stiffness is relative to the diagonal of the material.
+
+| spring stiffness | CA-MFAMG profile | smoothed, before | smoothed, now |
+|---|---|---|---|
+| 1 | 150 it, 4.4 s | 22 it, 1.2 s | 22 it, 1.0 s |
+| 100 | 350 it, 10.6 s | 64 it, 3.3 s | 37 it, 1.8 s |
+| 10000 | not converged in 3000 | 350 it, 20.3 s | 42 it, 2.6 s |
+
+The device does not have this smoother: such a system is solved on the CPU.
+Real contact models have not been measured.
+>>>>>>> pr-362
+
 ## New matrix values
 
 `lis_solve_sequence` keeps the hierarchy between solves. After a change of

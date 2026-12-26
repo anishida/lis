@@ -176,6 +176,7 @@ static inline int lis_opencl_sa_setup(lis_opencl_state *s,const lis_mfamg_sa *h)
     int fp32=storage && !strcmp(storage,"fp32"),i,j,k,q,narrow=0;
     cl_int err;
     double *t;
+    if(h->level[0].zone) return 0; /* the contact zone is solved on the host */
     if(h->nlevels<1 || h->nlevels>LIS_MFAMG_SA_MAX_LEVELS) return 0;
     for(i=0;i<(h->pos?7:5);++i) {
         *kernels[i]=lis_opencl_optional_kernel(s,names[i],&err);
