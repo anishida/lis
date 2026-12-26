@@ -75,12 +75,12 @@ relative residual 1e-8, median of three runs, setup included:
 
 | model | before | now |
 |---|---|---|
-| pipe, quadratic bricks, radius/thickness 33, n=68040 | 390 it, 15.6 s | 172 it, 7.3 s |
-| plate, two hex8 through the thickness, 5:1 elements, n=44326 | 138 it, 1.8 s (1) | 71 it, 1.1 s |
-| two quadratic brick blocks, penalty contact, n=33684, four cases | 44-66 it, 1.4-2.0 s | 32-58 it, 1.1-1.7 s |
-| hex8 block, n=151959 (no groups) | 32 it, 2.0 s | 32 it, 2.2 s |
+| pipe, quadratic bricks, radius/thickness 33, n=68040 | 390 it, 15.3 s | 146 it, 6.1 s |
+| plate, two hex8 through the thickness, 5:1 elements, n=44326 | 138 it, 1.5 s (1) | 113 it, 1.6 s (1) |
+| two quadratic brick blocks, penalty contact, n=33684, four cases | 44-66 it, 1.1-1.5 s | 32-57 it, 0.9-1.4 s |
+| hex8 block, n=151959 (no groups) | 32 it, 2.0 s | 32 it, 2.1 s |
 
-(1) Stopped at 1.2e-8 by the check of the true residual; 1.0e-8 now.
+(1) Stopped at 1.2e-8 and 1.1e-8 by the check of the true residual.
 
 The iteration still needs more steps than for a solid. The device smooths with
 the block diagonal, as before.
