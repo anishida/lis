@@ -26,6 +26,7 @@ static void lis_sa_bsr_free(lis_sa_bsr *m)
     memset(m,0,sizeof(*m));
 }
 static void lis_sa_zone_free(lis_sa_zone *z);
+static void lis_sa_patch_free(lis_sa_patch *p);
 static void lis_mfamg_sa_free(lis_mfamg_sa *h)
 {
     int k;
@@ -37,6 +38,7 @@ static void lis_mfamg_sa_free(lis_mfamg_sa *h)
         lis_sa_free(l->r);lis_sa_free(l->z);
         lis_sa_free(l->ap_ptr);lis_sa_free(l->ap_idx);lis_sa_free(l->dead);
         lis_sa_zone_free(l->zone);
+        lis_sa_patch_free(l->patch);
     }
     lis_sa_free(h->inv);lis_sa_free(h->pos);
     lis_free(h);
@@ -637,6 +639,28 @@ done:
     if(ok) l->zone=z;else lis_sa_zone_free(z);
 }
 
+/* z = c1*z + c2*inverse*r for the nodes in groups */
+static void lis_sa_patch_solve(const lis_sa_patch *t,int bs,const double *r,double c1,double c2,double *z)
+{
+    int g;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(t->n>256)
+#endif
+    for(g=0;g<t->n;++g) {
+        const int *node=t->node+t->ptr[g];
+        int c=t->ptr[g+1]-t->ptr[g],i,j,p,q;
+        const double *v=t->inv+t->at[g];
+        for(i=0;i<c;++i) for(p=0;p<bs;++p) {
+            double s=0,*y=z+(size_t)node[i]*bs+p;
+            for(j=0;j<c;++j) {
+                const double *a=r+(size_t)node[j]*bs;
+                for(q=0;q<bs;++q) s+=*v++*a[q];
+            }
+            *y=c1==0?c2*s:c1**y+c2*s;
+        }
+    }
+}
+
 /* z = dinv*r */
 static void lis_sa_scale(const lis_sa_level *l,const double *r,double *z)
 {
@@ -650,6 +674,7 @@ static void lis_sa_scale(const lis_sa_level *l,const double *r,double *z)
         int p,q;
         for(p=0;p<bs;++p) { double s=0;for(q=0;q<bs;++q) s+=d[p*bs+q]*u[q];v[p]=s; }
     }
+    if(l->patch) lis_sa_patch_solve(l->patch,bs,r,0,1,z);
     if(l->zone) {
         lis_sa_zone_solve(l->zone,r);
         for(i=0;i<l->zone->n;++i)
@@ -714,6 +739,135 @@ static double lis_sa_spectrum(const lis_sa_level *l)
         if(above) lo=mid;else hi=mid;
     }
     return hi>0 && isfinite(hi)?1.1*hi:0;
+}
+
+/* Tight groups. Nodes through a thin wall are coupled to each other far more
+ * than to the rest, and pointwise smoothers damp their common motion slowly.
+ * Nodes whose unknowns share a coupling above LIS_SA_TIGHT, relative to their
+ * diagonal entries, are joined strongest first and smoothed as one block, on
+ * the finest level only. Nodes of the contact zone stay out. */
+#define LIS_SA_TIGHT .5
+#define LIS_SA_GROUP 8      /* nodes in a group at most */
+static void lis_sa_patch_free(lis_sa_patch *t)
+{
+    if(!t) return;
+    lis_sa_free(t->ptr);lis_sa_free(t->node);lis_sa_free(t->in);
+    lis_sa_free(t->at);lis_sa_free(t->inv);lis_free(t);
+}
+typedef struct { double s;int a,b; } lis_sa_edge;
+static int lis_sa_edge_compare(const void *a,const void *b)
+{
+    const lis_sa_edge *p=a,*q=b;
+    if(p->s!=q->s) return p->s<q->s?1:-1;
+    if(p->a!=q->a) return p->a<q->a?-1:1;
+    return (p->b>q->b)-(p->b<q->b);
+}
+/* Couplings above LIS_SA_TIGHT between nodes i<j. NULL without any or without
+ * memory. d holds the diagonal entries of A. */
+static lis_sa_edge *lis_sa_tight_edges(const lis_sa_level *l,const double *d,size_t *count)
+{
+    const lis_sa_bsr *A=&l->A;
+    int i,k,p,q,bs=A->br;
+    size_t n=0,room=0;
+    lis_sa_edge *e=NULL;
+    for(i=0;i<A->nr;++i) for(k=A->ptr[i];k<A->ptr[i+1];++k) {
+        const double *v=A->val+(size_t)k*bs*bs;
+        int j=A->idx[k];
+        double s=0;
+        if(j<=i || (l->zone && (l->zone->at[i]>=0 || l->zone->at[j]>=0))) continue;
+        for(p=0;p<bs;++p) for(q=0;q<bs;++q) {
+            double t=d[(size_t)i*bs+p]*d[(size_t)j*bs+q],u=v[p*bs+q]*v[p*bs+q];
+            if(t>0 && u>s*t) s=u/t;
+        }
+        if(!(s>LIS_SA_TIGHT*LIS_SA_TIGHT) || !isfinite(s)) continue;
+        if(n==room) {
+            lis_sa_edge *w=lis_sa_malloc((room=room?2*room:1024)*sizeof(*w));
+            if(w && n) memcpy(w,e,n*sizeof(*w));
+            lis_sa_free(e);e=w;
+            if(!e) return NULL;
+        }
+        e[n].s=s;e[n].a=i;e[n++].b=j;
+    }
+    *count=n;
+    return e;
+}
+static int lis_sa_root(int *up,int i)
+{
+    while(up[i]!=i) i=up[i]=up[up[i]];
+    return i;
+}
+/* Finds the groups of l and inverts their submatrices. l->rho has to be
+ * current; it keeps describing the block diagonal, which also smooths P. */
+static void lis_sa_patch_setup(lis_sa_level *l)
+{
+    const lis_sa_bsr *A=&l->A;
+    int n=A->nr,bs=A->br,s2=bs*bs,i,k,p,g,bad=0;
+    int *up=NULL,*size=NULL,*local=NULL;
+    double *d=NULL,*dense=NULL;
+    size_t edges=0,m;
+    lis_sa_edge *e=NULL;
+    lis_sa_patch *t=NULL;
+    lis_sa_patch_free(l->patch);l->patch=NULL;
+    if(bs==1) return;
+    d=lis_sa_malloc((size_t)n*bs*sizeof(double));
+    if(!d) return;
+    memset(d,0,(size_t)n*bs*sizeof(double));
+    for(i=0;i<n;++i) for(k=A->ptr[i];k<A->ptr[i+1];++k) if(A->idx[k]==i)
+        for(p=0;p<bs;++p) d[(size_t)i*bs+p]=A->val[((size_t)k*bs+p)*bs+p];
+    e=lis_sa_tight_edges(l,d,&edges);
+    lis_sa_free(d);
+    if(!e) return;
+    qsort(e,edges,sizeof(*e),lis_sa_edge_compare);
+    up=lis_sa_malloc((size_t)n*sizeof(int));size=lis_sa_malloc((size_t)n*sizeof(int));
+    local=lis_sa_malloc((size_t)n*sizeof(int));t=lis_sa_malloc(sizeof(*t));
+    if(t) memset(t,0,sizeof(*t));
+    if(!up || !size || !local || !t) goto done;
+    for(i=0;i<n;++i) { up[i]=i;size[i]=1; }
+    for(m=0;m<edges;++m) {
+        int a=lis_sa_root(up,e[m].a),b=lis_sa_root(up,e[m].b),c=a<b?a:b;
+        if(a==b || size[a]+size[b]>LIS_SA_GROUP) continue;
+        up[a+b-c]=c;size[c]=size[a]+size[b];
+    }
+    for(i=0,k=0;i<n;++i) if(up[i]==i && size[i]>1) { ++t->n;k+=size[i]; }
+    t->ptr=lis_sa_malloc(((size_t)t->n+1)*sizeof(int));t->node=lis_sa_malloc((size_t)k*sizeof(int));
+    t->in=lis_sa_malloc((size_t)n*sizeof(int));t->at=lis_sa_malloc(((size_t)t->n+1)*sizeof(size_t));
+    if(!t->ptr || !t->node || !t->in || !t->at) goto done;
+    t->ptr[0]=0;t->at[0]=0;
+    for(i=0,g=0;i<n;++i) if(up[i]==i && size[i]>1) {
+        t->ptr[g+1]=t->ptr[g]+size[i];t->at[g+1]=t->at[g]+(size_t)size[i]*size[i]*s2;
+        size[i]=-g-1;local[i]=0;++g;            /* root: group number and nodes so far */
+    }
+    for(i=0;i<n;++i) {                          /* a root comes before its nodes */
+        int a=lis_sa_root(up,i);
+        t->in[i]=size[a]<0;
+        if(t->in[i]) { k=local[a]++;t->node[t->ptr[-size[a]-1]+k]=i; }
+    }
+    for(g=0;g<t->n;++g) for(i=t->ptr[g];i<t->ptr[g+1];++i) local[t->node[i]]=i;
+    t->inv=lis_sa_malloc(t->at[t->n]*sizeof(double));dense=lis_sa_malloc(t->at[t->n]*sizeof(double));
+    if(!t->inv || !dense) goto done;
+#ifdef _OPENMP
+#pragma omp parallel for private(i,k,p) schedule(static) reduction(+:bad)
+#endif
+    for(g=0;g<t->n;++g) {
+        int first=t->ptr[g],last=t->ptr[g+1],w=(last-first)*bs,q;
+        double *u=dense+t->at[g],*v=t->inv+t->at[g];
+        memset(u,0,(size_t)w*w*sizeof(double));
+        for(i=first;i<last;++i) for(k=A->ptr[t->node[i]];k<A->ptr[t->node[i]+1];++k) {
+            int j=A->idx[k],c=local[j];
+            if(!t->in[j] || c<first || c>=last) continue;
+            for(p=0;p<bs;++p) for(q=0;q<bs;++q)
+                u[((i-first)*bs+p)*w+(c-first)*bs+q]=A->val[((size_t)k*bs+p)*bs+q];
+        }
+        if(!lis_sa_invert(u,v,w)) { ++bad;continue; }
+        for(p=0;p<w;++p) if(!(v[p*w+p]>0)) { ++bad;break; }
+    }
+    if(bad) goto done;
+    l->patch=t;t=NULL;
+    l->patch->rho=lis_sa_spectrum(l);
+    if(!(l->patch->rho>0)) { t=l->patch;l->patch=NULL; }
+done:
+    lis_sa_free(up);lis_sa_free(size);lis_sa_free(local);lis_sa_free(e);lis_sa_free(dense);
+    lis_sa_patch_free(t);
 }
 
 /* Standard aggregation of nodes. agg[i]=-1 for nodes without neighbours,
@@ -962,6 +1116,7 @@ static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *inde
         if(!k) lis_sa_zone_setup(h,l);
         l->rho=lis_sa_spectrum(l);
         if(!(l->rho>0)) { *why="matrix is not positive definite";goto fail; }
+        if(!k) lis_sa_patch_setup(l);
         next=lis_sa_malloc((size_t)na*m*m*sizeof(double));
         if(!next || !lis_sa_tentative(l->A.nr,l->A.br,m,agg,na,modes,&l->T,next) ||
            !lis_sa_multiply(&l->A,&l->T,&l->P)) goto fail;
@@ -1007,8 +1162,10 @@ static int lis_mfamg_sa_refresh(lis_mfamg_sa *h,const int *ptr,const int *index,
         int ok=lis_sa_stranded(l,l->theta);
         if(ok<0 || ok>l->stranded+(k?l->A.nr/20:0) || !lis_sa_diagonal(l)) return 0;
         if(!k) lis_sa_zone_setup(h,l);
-        if(!((l->rho=lis_sa_spectrum(l))>0) ||
-           !lis_sa_multiply_values(&l->A,&l->T,&l->P)) return 0;
+        lis_sa_patch_free(l->patch);l->patch=NULL;  /* rho is that of the block diagonal */
+        if(!((l->rho=lis_sa_spectrum(l))>0)) return 0;
+        if(!k) lis_sa_patch_setup(l);
+        if(!lis_sa_multiply_values(&l->A,&l->T,&l->P)) return 0;
         lis_sa_smooth_prolongator(l);
         AP.nr=l->A.nr;AP.nc=l->P.nc;AP.br=l->A.br;AP.bc=l->P.bc;
         AP.ptr=l->ap_ptr;AP.idx=l->ap_idx;
@@ -1028,8 +1185,9 @@ static void lis_sa_smooth(const lis_mfamg_sa *h,lis_sa_level *l,int zero)
     int i,e,n=l->A.nr*l->A.br,bs=l->A.br;
     for(i=1;i<=h->degree;++i) {
         double c1,c2,beta;
-        lis_sa_chebyshev(h->degree,i,l->rho,&c1,&c2,&beta);
+        lis_sa_chebyshev(h->degree,i,l->patch?l->patch->rho:l->rho,&c1,&c2,&beta);
         if(l->zone) lis_sa_zone_solve(l->zone,l->r);
+        if(l->patch) lis_sa_patch_solve(l->patch,bs,l->r,i==1?0:c1,c2,l->z);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(n>4096)
 #endif
@@ -1038,6 +1196,10 @@ static void lis_sa_smooth(const lis_mfamg_sa *h,lis_sa_level *l,int zero)
             double *z=l->z+(size_t)e*bs,*x=l->x+(size_t)e*bs;
             const double *w=l->zone && l->zone->at[e]>=0?l->zone->w+(size_t)l->zone->at[e]*bs:NULL;
             int p,q;
+            if(l->patch && l->patch->in[e]) {
+                for(p=0;p<bs;++p) x[p]=zero && i==1?beta*z[p]:x[p]+beta*z[p];
+                continue;
+            }
             for(p=0;p<bs;++p) {
                 double s=0;
                 if(w) s=w[p];else for(q=0;q<bs;++q) s+=d[p*bs+q]*r[q];
