@@ -740,6 +740,36 @@ done:
     return failed;
 }
 
+#define CHECK(e) do { if(!(e)) { failures++; \
+    fprintf(stderr,"%d: %s\n",__LINE__,#e); } } while(0)
+/* Options stored outside options[]/params[] must survive a replacement. */
+static int check_replaced_extra_options(void)
+{
+    int failures=0;
+    static const char text[]="-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 "
+        "-ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1";
+    static const char *const single[]={"-ilutp_symbolic 1","-ilutp_md 2","-ilutp_reuse 1",
+        "-mfamg_terminal_spai 1","-mfamg_sa_refresh 0","-projected_maxiter 7"};
+    LIS_SOLVER s=NULL;
+    LIS_INT changed;
+    size_t i;
+    if(lis_solver_create(&s))return 1;
+    CHECK(!lis_solver_set_option_replace(text,s));
+    CHECK(s->ilutp_symbolic==1 && s->ilutp_md==2 && s->ilutp_reuse==1);
+    CHECK(!lis_solver_set_option_replace_if_changed(text,s,&changed) && !changed);
+    CHECK(!lis_solver_set_option_replace("-mfamg_terminal_spai 1",s));
+    CHECK(s->mfamg_terminal_spai==1 && s->ilutp_symbolic==0);
+    for(i=0;i<sizeof(single)/sizeof(single[0]);i++)
+    {
+        CHECK(!lis_solver_set_option_replace("",s));
+        CHECK(!lis_solver_set_option_replace_if_changed(single[i],s,&changed) && changed);
+        CHECK(!lis_solver_set_option_replace_if_changed(single[i],s,&changed) && !changed);
+    }
+    lis_solver_destroy(s);
+    return failures!=0;
+}
+#undef CHECK
+
 int main(int argc, char **argv)
 {
     if(argc>1 && strcmp(argv[1],"--typed-only")==0)
@@ -1147,6 +1177,7 @@ int main(int argc, char **argv)
 
     failed |= check_fgcrodr_profile_settings();
     failed |= check_ilut_ras_profile();
+    failed |= check_replaced_extra_options();
     failed |= check_fea_profile_selection();
 
     if(x) lis_vector_destroy(x);
