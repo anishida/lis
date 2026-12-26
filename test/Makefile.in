@@ -109,7 +109,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserprecon$(EXEEXT) testmatvecblock$(EXEEXT) \
 	testcapabilities$(EXEEXT) testvectornrm2mpi$(EXEEXT) \
 	testoperatorrowprecon$(EXEEXT) testsolvercapabilities$(EXEEXT) \
-	testsolveroptionreplace$(EXEEXT) testompelastic$(EXEEXT) \
+	testsolveroptionreplace$(EXEEXT) testfactorcache$(EXEEXT) testompelastic$(EXEEXT) \
 	testmatrixgraph$(EXEEXT) testcomponentnullspace$(EXEEXT) \
 	testnullspacelift$(EXEEXT) getestuser$(EXEEXT) \
 	testoperator$(EXEEXT) getestoperator$(EXEEXT) \
@@ -1032,6 +1032,12 @@ am_testsolvermonitor_OBJECTS = testsolvermonitor.$(OBJEXT)
 testsolvermonitor_OBJECTS = $(am_testsolvermonitor_OBJECTS)
 testsolvermonitor_LDADD = $(LDADD)
 testsolvermonitor_DEPENDENCIES =
+am_testfactorcache_OBJECTS =  \
+	testfactorcache.$(OBJEXT)
+testfactorcache_OBJECTS =  \
+	$(am_testfactorcache_OBJECTS)
+testfactorcache_LDADD = $(LDADD)
+testfactorcache_DEPENDENCIES =
 am_testsolveroptionreplace_OBJECTS =  \
 	testsolveroptionreplace.$(OBJEXT)
 testsolveroptionreplace_OBJECTS =  \
@@ -1341,6 +1347,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testsolvercallbackpaths.Po \
 	./$(DEPDIR)/testsolvercapabilities.Po \
 	./$(DEPDIR)/testsolvermonitor.Po \
+	./$(DEPDIR)/testfactorcache.Po \
 	./$(DEPDIR)/testsolveroptionreplace.Po \
 	./$(DEPDIR)/testsplitview.Po ./$(DEPDIR)/testsplitviewi64.Po \
 	./$(DEPDIR)/testsplitviewreal64.Po \
@@ -1504,7 +1511,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
-	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
+	$(testfactorcache_SOURCES) $(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
 	$(testsplitviewi64_SOURCES) $(testsplitviewreal64_SOURCES) \
 	$(testsymmdiagguard_SOURCES) $(testthreads_SOURCES) \
 	$(testuser_SOURCES) $(testuserbicgadjoint_SOURCES) \
@@ -1627,7 +1634,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
-	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
+	$(testfactorcache_SOURCES) $(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
 	$(testsplitviewi64_SOURCES) $(testsplitviewreal64_SOURCES) \
 	$(testsymmdiagguard_SOURCES) $(testthreads_SOURCES) \
 	$(testuser_SOURCES) $(testuserbicgadjoint_SOURCES) \
@@ -2110,6 +2117,7 @@ testvectornrm2mpi_SOURCES = testvectornrm2mpi.c
 testoperatorrowprecon_SOURCES = testoperatorrowprecon.c
 testsolvercapabilities_SOURCES = testsolvercapabilities.c
 testsolveroptionreplace_SOURCES = testsolveroptionreplace.c
+testfactorcache_SOURCES = testfactorcache.c
 testompelastic_SOURCES = testompelastic.c
 testmatrixgraph_SOURCES = testmatrixgraph.c
 testcomponentnullspace_SOURCES = testcomponentnullspace.c
@@ -2230,7 +2238,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testuserprecon$(EXEEXT) testmatvecblock$(EXEEXT) \
 	testcapabilities$(EXEEXT) testvectornrm2mpi$(EXEEXT) \
 	testoperatorrowprecon$(EXEEXT) testsolvercapabilities$(EXEEXT) \
-	testsolveroptionreplace$(EXEEXT) testompelastic$(EXEEXT) \
+	testsolveroptionreplace$(EXEEXT) testfactorcache$(EXEEXT) testompelastic$(EXEEXT) \
 	testmatrixgraph$(EXEEXT) testcomponentnullspace$(EXEEXT) \
 	testnullspacelift$(EXEEXT) testpreconlifecycle$(EXEEXT) \
 	testhybridnested$(EXEEXT) testjacobiuser$(EXEEXT) \
@@ -3266,6 +3274,10 @@ testsolvermonitor$(EXEEXT): $(testsolvermonitor_OBJECTS) $(testsolvermonitor_DEP
 	@rm -f testsolvermonitor$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testsolvermonitor_OBJECTS) $(testsolvermonitor_LDADD) $(LIBS)
 
+testfactorcache$(EXEEXT): $(testfactorcache_OBJECTS) $(testfactorcache_DEPENDENCIES) $(EXTRA_testfactorcache_DEPENDENCIES) 
+	@rm -f testfactorcache$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testfactorcache_OBJECTS) $(testfactorcache_LDADD) $(LIBS)
+
 testsolveroptionreplace$(EXEEXT): $(testsolveroptionreplace_OBJECTS) $(testsolveroptionreplace_DEPENDENCIES) $(EXTRA_testsolveroptionreplace_DEPENDENCIES) 
 	@rm -f testsolveroptionreplace$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testsolveroptionreplace_OBJECTS) $(testsolveroptionreplace_LDADD) $(LIBS)
@@ -3629,6 +3641,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvercallbackpaths.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvercapabilities.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvermonitor.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfactorcache.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolveroptionreplace.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitview.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitviewi64.Po@am__quote@ # am--include-marker
@@ -4049,6 +4062,13 @@ testoperatorrowprecon.log: testoperatorrowprecon$(EXEEXT)
 testsolvercapabilities.log: testsolvercapabilities$(EXEEXT)
 	@p='testsolvercapabilities$(EXEEXT)'; \
 	b='testsolvercapabilities'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testfactorcache.log: testfactorcache$(EXEEXT)
+	@p='testfactorcache$(EXEEXT)'; \
+	b='testfactorcache'; \
 	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
@@ -5360,6 +5380,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testsolvercallbackpaths.Po
 	-rm -f ./$(DEPDIR)/testsolvercapabilities.Po
 	-rm -f ./$(DEPDIR)/testsolvermonitor.Po
+	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testsolveroptionreplace.Po
 	-rm -f ./$(DEPDIR)/testsplitview.Po
 	-rm -f ./$(DEPDIR)/testsplitviewi64.Po
@@ -5608,6 +5629,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testsolvercallbackpaths.Po
 	-rm -f ./$(DEPDIR)/testsolvercapabilities.Po
 	-rm -f ./$(DEPDIR)/testsolvermonitor.Po
+	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testsolveroptionreplace.Po
 	-rm -f ./$(DEPDIR)/testsplitview.Po
 	-rm -f ./$(DEPDIR)/testsplitviewi64.Po

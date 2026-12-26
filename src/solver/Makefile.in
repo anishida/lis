@@ -110,7 +110,7 @@ am_libsolver_la_OBJECTS = lis_solver.lo lis_solver_nearnullspace.lo \
 	lis_solver_nullspace_candidates.lo \
 	lis_solver_component_nullspace.lo lis_solver_nullspace_lift.lo \
 	lis_solver_nullspace_query.lo lis_solver_capabilities.lo \
-	lis_solver_options.lo lis_solver_bicg.lo \
+	lis_solver_options.lo lis_factor_cache.lo lis_solver_bicg.lo \
 	lis_solver_bicgsafe.lo lis_solver_bicgstab.lo \
 	lis_solver_bicgstabl.lo lis_solver_cg.lo lis_solver_cgs.lo \
 	lis_solver_gmres.lo lis_solver_gcrodr.lo lis_solver_fgcrodr.lo \
@@ -156,6 +156,7 @@ am__depfiles_remade = ./$(DEPDIR)/lis_solver.Plo \
 	./$(DEPDIR)/lis_solver_nullspace_candidates.Plo \
 	./$(DEPDIR)/lis_solver_nullspace_lift.Plo \
 	./$(DEPDIR)/lis_solver_nullspace_query.Plo \
+	./$(DEPDIR)/lis_factor_cache.Plo \
 	./$(DEPDIR)/lis_solver_options.Plo \
 	./$(DEPDIR)/lis_solver_orthomin.Plo \
 	./$(DEPDIR)/lis_solver_qmr.Plo ./$(DEPDIR)/lis_solver_sor.Plo
@@ -358,7 +359,7 @@ noinst_LTLIBRARIES = libsolver.la
 libsolver_la_SOURCES = lis_solver.c lis_solver_nearnullspace.c \
 lis_solver_nullspace_candidates.c lis_solver_component_nullspace.c \
 lis_solver_nullspace_lift.c lis_solver_nullspace_query.c \
-lis_solver_capabilities.c lis_solver_options.c \
+lis_solver_capabilities.c lis_solver_options.c lis_factor_cache.c \
 lis_solver_bicg.c \
 lis_solver_bicgsafe.c \
 lis_solver_bicgstab.c \
@@ -465,6 +466,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_nullspace_candidates.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_nullspace_lift.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_nullspace_query.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_factor_cache.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_options.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_orthomin.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_qmr.Plo@am__quote@ # am--include-marker
@@ -650,6 +652,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/lis_solver_nullspace_candidates.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_nullspace_lift.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_nullspace_query.Plo
+	-rm -f ./$(DEPDIR)/lis_factor_cache.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_options.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_orthomin.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_qmr.Plo
@@ -720,6 +723,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/lis_solver_nullspace_candidates.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_nullspace_lift.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_nullspace_query.Plo
+	-rm -f ./$(DEPDIR)/lis_factor_cache.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_options.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_orthomin.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_qmr.Plo
