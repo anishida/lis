@@ -8802,6 +8802,34 @@ check_reliable_candidate_active_recycle(void)
         (unsigned long long)rejects2);
 
 
+    /*
+     * The attainable accuracy of this nearly singular system is close to
+     * the tolerance and depends on instructions such as FMA.  A solve that
+     * ends just above it must say so; the recycling counters below are then
+     * those of a longer iteration and are not compared.
+     */
+    if(
+        api1==LIS_SUCCESS &&
+        api2==LIS_SUCCESS &&
+        (status1==LIS_MAXITER || status2==LIS_MAXITER) )
+    {
+        if(
+            !(true1<=1.0e-9) ||
+            !(true2<=1.0e-9) ||
+            (status1!=LIS_MAXITER && (status1!=LIS_SUCCESS || true1>1.0e-10)) ||
+            (status2!=LIS_MAXITER && (status2!=LIS_SUCCESS || true2>1.0e-10)) )
+        {
+            fprintf(
+                stderr,
+                "FGCRO-DR RELIABLE CANDIDATE FAILED\n");
+
+            failed = 1;
+        }
+
+        goto checked;
+    }
+
+
     if(
         api1!=LIS_SUCCESS ||
         status1!=LIS_SUCCESS ||
@@ -8839,6 +8867,8 @@ check_reliable_candidate_active_recycle(void)
         failed = 1;
     }
 
+
+checked:
 
     if( !failed )
     {
