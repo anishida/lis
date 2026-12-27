@@ -36,7 +36,7 @@ static void lis_mfamg_sa_free(lis_mfamg_sa *h)
         lis_sa_level *l=&h->level[k];
         lis_sa_bsr_free(&l->A);lis_sa_bsr_free(&l->P);lis_sa_bsr_free(&l->R);
         lis_sa_bsr_free(&l->T);lis_sa_free(l->dinv);lis_sa_free(l->b);lis_sa_free(l->x);
-        lis_sa_free(l->r);lis_sa_free(l->z);
+        lis_sa_free(l->r);lis_sa_free(l->z);lis_sa_free(l->top[0]);lis_sa_free(l->top[1]);
         lis_sa_free(l->ap_ptr);lis_sa_free(l->ap_idx);lis_sa_free(l->dead);
         lis_sa_zone_free(l->zone);
         lis_sa_patch_free(l->patch);
@@ -636,40 +636,48 @@ static double lis_sa_dot(const double *a,const double *b,int n)
     return s;
 }
 /* Largest eigenvalue of dinv*A by preconditioned Lanczos, with a margin.
- * Returns 0 unless the diagonal blocks act as positive definite. */
-static double lis_sa_spectrum(const lis_sa_level *l)
+ * Returns 0 unless the diagonal blocks act as positive definite. top, if
+ * given, receives the leading vector; with warm set it also starts from it,
+ * together with a random part that finds a mode the old one does not have. */
+#define LIS_SA_LANCZOS 15
+#define LIS_SA_LANCZOS_WARM 5
+static double lis_sa_lanczos(const lis_sa_level *l,double *top,int warm)
 {
-    enum { STEPS=15 };
-    int n=l->A.nr*l->A.br,i,j,steps=0;
-    double alpha[STEPS],beta[STEPS+1],old=0,lo,hi;
-    double *w=lis_sa_malloc((size_t)n*4*sizeof(double)),*v,*z,*u;
+    int n=l->A.nr*l->A.br,i,j,steps=0,limit=warm?LIS_SA_LANCZOS_WARM:LIS_SA_LANCZOS;
+    double alpha[LIS_SA_LANCZOS],beta[LIS_SA_LANCZOS+1],s[LIS_SA_LANCZOS],lo,hi;
+    double *w=lis_sa_malloc((size_t)n*(3+limit)*sizeof(double)),*z,*u,*V;
     unsigned seed=12345;
     if(!w) return 0;
-    v=w+n;z=v+n;u=z+n;
-    for(i=0;i<n;++i) { seed=seed*1103515245u+12345u;w[i]=(double)((seed>>16)&0x7fff)/16384.-1;v[i]=0; }
-    for(j=0;j<STEPS;++j) {
-        double b2;
+    z=w+n;u=z+n;V=u+n;
+    for(i=0;i<n;++i) { seed=seed*1103515245u+12345u;w[i]=(double)((seed>>16)&0x7fff)/16384.-1; }
+    if(warm) {
+        double a,b,c;           /* equal parts in the inner product of dinv */
+        lis_sa_scale(l,w,z);a=lis_sa_dot(w,z,n);
+        lis_sa_scale(l,top,z);b=lis_sa_dot(top,z,n);
+        c=a>0 && b>0?sqrt(b/a):1;
+        for(i=0;i<n;++i) w[i]=top[i]+c*w[i];
+    }
+    for(j=0;j<limit;++j) {
+        double b2,*v=V+(size_t)j*n,*old=j?v-n:NULL;
         lis_sa_scale(l,w,z);
         b2=lis_sa_dot(w,z,n);
         if(!(b2>=0) || !isfinite(b2)) { lis_sa_free(w);return 0; }
         beta[j]=sqrt(b2);
         if(beta[j]<=1e-12*(j?beta[0]:0) || beta[j]==0) break;
-        /* v_old in v; new v = w/beta, z scaled, then w = A z - beta v_old - alpha v */
+        /* v = w/beta, then w = A z - beta v_old - alpha v */
         lis_sa_product(&l->A,0,NULL,1/beta[j],z,u);
-        old=beta[j];
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(n>4096)
 #endif
-        for(i=0;i<n;++i) { double t=w[i]/old;u[i]-=(j?old:0)*v[i];v[i]=t; }
-        alpha[j]=lis_sa_dot(u,z,n)/old;
+        for(i=0;i<n;++i) { v[i]=w[i]/beta[j];if(old) u[i]-=beta[j]*old[i]; }
+        alpha[j]=lis_sa_dot(u,z,n)/beta[j];
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if(n>4096)
 #endif
         for(i=0;i<n;++i) w[i]=u[i]-alpha[j]*v[i];
         ++steps;
     }
-    lis_sa_free(w);
-    if(!steps) return 0;
+    if(!steps) { lis_sa_free(w);return 0; }
     lo=0;hi=0;
     for(j=0;j<steps;++j) {
         double g=fabs(alpha[j])+(j?beta[j]:0)+(j+1<steps?beta[j+1]:0);
@@ -683,7 +691,33 @@ static double lis_sa_spectrum(const lis_sa_level *l)
         }
         if(above) lo=mid;else hi=mid;
     }
+    if(top && hi>0 && isfinite(hi)) {
+        for(j=0;j<steps;++j)
+            s[j]=j?((hi-alpha[j-1])*s[j-1]-(j>1?beta[j-1]*s[j-2]:0))/beta[j]:1;
+#ifdef _OPENMP
+#pragma omp parallel for private(j) schedule(static) if(n>4096)
+#endif
+        for(i=0;i<n;++i) {
+            double t=0;
+            for(j=0;j<steps;++j) t+=s[j]*V[(size_t)j*n+i];
+            top[i]=t;
+        }
+    }
+    lis_sa_free(w);
     return hi>0 && isfinite(hi)?1.1*hi:0;
+}
+/* A short run from the previous vector is enough while the estimate stays
+ * near that of the last full run. */
+static double lis_sa_spectrum(lis_sa_level *l)
+{
+    int w=l->patch!=NULL;
+    double rho=0;
+    if(!l->top[w]) { l->last[w]=0;l->top[w]=lis_sa_malloc((size_t)l->A.nr*l->A.br*sizeof(double)); }
+    if(l->top[w] && l->last[w]>0) {
+        rho=lis_sa_lanczos(l,l->top[w],1);
+        if(rho>=.98*l->last[w] && rho<=1.05*l->last[w]) return rho;
+    }
+    return l->last[w]=lis_sa_lanczos(l,l->top[w],0);
 }
 
 /* Tight groups. Nodes through a thin wall are coupled to each other far more

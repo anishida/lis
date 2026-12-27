@@ -33,6 +33,8 @@ typedef struct {
     lis_sa_bsr T;          /* unsmoothed P: one block per aggregated node */
     double *dinv;          /* inverse diagonal blocks, br x br each */
     double rho;            /* upper estimate of the spectrum of dinv*A */
+    double *top[2];        /* its leading vector, without and with the groups */
+    double last[2];        /* the estimates of the last full runs, 0: none */
     double *b,*x,*r,*z;    /* native cycle work vectors */
     int *ap_ptr,*ap_idx;   /* pattern of A*P */
     double theta;          /* strength threshold of the aggregates */

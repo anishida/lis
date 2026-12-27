@@ -103,6 +103,12 @@ recomputed. The hierarchy is built anew when
 so do the managed A/P sessions. Setting new rigid body modes after every
 geometry update prevents the refresh.
 
+A refresh estimates the largest eigenvalue of every level with 5 Lanczos steps
+from the vector of the previous estimate instead of 15 from a random one. When
+the result is more than 2 % below or 5 % above that of the last full run, the
+full run is repeated. The preconditioner after a refresh therefore differs
+slightly from a new one for the same values.
+
 Setup alone, hex8 cantilever, n=571320, 2 threads: new hierarchy 1.7 s,
 refresh 1.3 s. (Both use block kernels of fixed size for 3 unknowns per node
 and 3 or 6 modes; without them a new hierarchy took 3.2 s.)

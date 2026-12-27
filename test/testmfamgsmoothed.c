@@ -192,7 +192,8 @@ static int refresh(int modes,int isolated,int block,int map)
         gap=cycle_gap(s,s->sequence_precon,fresh,A);
         lis_precon_destroy(fresh);fresh=NULL;
         /* the unit row of a dependent mode does not scale with the matrix */
-        CHECK(gap<=(step==1 || (step==4 && modes==4)?.2:1e-9));
+        /* a refresh estimates the spectrum with fewer steps than a setup */
+        CHECK(gap<=(step==1 || (step==4 && modes==4)?.2:expect?.02:1e-9));
     }
     CHECK(!lis_solver_set_option("-mfamg_sa_refresh 1",s));
     if(isolated) { /* the full grid does not fit into the pattern */
@@ -380,14 +381,15 @@ static int single(void)
         lis_solver_get_iter(s,&first);
         CHECK(!lis_precon_create(s,&fresh));                    /* FP64 */
         CHECK(!lis_solver_set_option("-mfamg_sa_fp32 1",s));
+        if(step==4) CHECK(!lis_solver_set_option("-mfamg_sa_refresh 0",s));
         lis_vector_set_all(0.,x);CHECK(!lis_solve_sequence(A,b,x,s));
         lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
         CHECK(status==0 && iter<=first+1);
-        CHECK(lis_precon_mfamg_sa_refreshes(s->sequence_precon)==step);
+        CHECK(lis_precon_mfamg_sa_refreshes(s->sequence_precon)==step%4);
         gap=cycle_gap(s,s->sequence_precon,fresh,A);
         printf("binary32 cycle, scale %g: %d iterations, FP64 %d, gap %.1e\n",
             scale[step],(int)iter,(int)first,gap);
-        CHECK(gap<=1e-4 && (step==4?gap<=1e-12:gap>1e-12));
+        CHECK(gap<=(step%4?.02:1e-4) && (step==4?gap<=1e-12:gap>1e-12));
         lis_precon_destroy(fresh);fresh=NULL;
     }
     /* the matrix is unchanged, only the option */
