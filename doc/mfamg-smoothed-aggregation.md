@@ -33,8 +33,14 @@ partition, explicit groups or half storage. The matrix has to act as positive
 definite; an indefinite one is refused at setup. `vcycle_smooth_steps`,
 `fine_agg_factor` and `deep_sibling_merge` have no effect.
 
-`lis_fea_select_profile` returns these options for a solid without contact
-when `LIS_FEA_PROFILE_AUTO_V3` is requested.
+`lis_fea_select_profile` returns these options for a solid without contact or
+with frictionless contact when `LIS_FEA_PROFILE_AUTO_V3` is requested.
+
+No further option is needed. On the CPU the cycle runs in binary32 where that
+is safe. With an OpenCL build, the environment variable `LIS_OPENCL=1` alone
+moves CG or FGMRES with this preconditioner to the device, with the binary32
+cycle, and keeps the hierarchy there during `lis_solve_sequence`. A small
+device can be slower than the CPU: compare both once.
 
 ## Stiff contact springs
 
@@ -115,13 +121,15 @@ and 3 or 6 modes; without them a new hierarchy took 3.2 s.)
 
 ## Single precision cycle
 
-`-mfamg_sa_fp32 1` runs the V-cycle on the CPU with binary32 copies of the
-matrix values. Setup, refresh, the outer CG, its residual and the stopping
-test stay in FP64. The default is `0`. The copies come on top of the FP64
-values, so the option saves time but no memory. The cycle stays in FP64 when
+The V-cycle on the CPU runs with binary32 copies of the matrix values. Setup,
+refresh, the outer CG, its residual and the stopping test stay in FP64. The
+default, `-mfamg_sa_fp32 -1`, makes the copies when the CPU runs its first
+cycle, so not for a solve on the device; `1` makes them at once, and `0` keeps
+the cycle in FP64. The copies come on top of the FP64 values, so they save time
+but no memory. The cycle stays in FP64 when
 stiff contact springs were found, when values are far outside the range of
 binary32, or when there is no memory for the copies. The device has its own
-setting, `LIS_OPENCL_MFAMG_STORAGE`.
+settings, described below.
 
 Hex8, 2 threads, relative residual 1e-8, setup included, one machine, median of
 three runs. The iteration counts are the same in both precisions.
@@ -132,16 +140,18 @@ three runs. The iteration counts are the same in both precisions.
 | cantilever, n=571320 | 14 it, 3.51 s | 3.21 s | +6 % |
 | stiffness jumps, distorted, n=90000 | 19 it, 1.06 s | 0.99 s | +16 % |
 | thin plate, n=121200 (ends at 1.0e-7) | 121 it, 4.51 s | 3.69 s | +6 % |
+
 ## Keeping the hierarchy on the device
 
-`LIS_OPENCL_MFAMG_CACHE=1` keeps the last hierarchy on the OpenCL device
-between solves. The next solve with the same host hierarchy uses it as it is
+The last hierarchy stays on the OpenCL device between the solves of
+`lis_solve_sequence`. The next solve with the same host hierarchy uses it as it is
 when the matrix is unchanged, and writes only the values into the existing
-layout after a refresh. After a new setup it is replaced. This helps
-`lis_solve_sequence`; `lis_solve` builds a new hierarchy every time. The option
-also keeps the OpenCL context, unless `LIS_OPENCL_CONTEXT_CACHE` is set. The
-device memory stays in use until another hierarchy replaces it or
-`lis_finalize`.
+layout after a refresh. After a new setup it is replaced. `lis_solve` builds a
+new hierarchy every time, which is not kept. The OpenCL context is kept with
+the hierarchy, unless `LIS_OPENCL_CONTEXT_CACHE` is set. The device memory stays
+in use until the solver is destroyed, another solve on the device needs no such
+hierarchy or a different one, or `lis_finalize`. `LIS_OPENCL_MFAMG_CACHE=0`
+switches this off, `1` keeps every hierarchy.
 
 When the finest level equals the system matrix, which excludes a node map that
 reorders the equations, the outer CG uses that level and the CSR form is no
@@ -159,12 +169,14 @@ differs; no GPU has been measured.
 
 ## Single precision cycle on the device
 
-`LIS_OPENCL_MFAMG_STORAGE=fp32` stores the coefficients in binary32 but still
-computes in FP64. `LIS_OPENCL_MFAMG_CYCLE=fp32` runs the whole V-cycle in
-binary32, vectors included. The outer CG, its residual, the stopping test and
+The whole V-cycle on the device runs in binary32, vectors included.
+`LIS_OPENCL_MFAMG_CYCLE=fp64` keeps it in FP64. `LIS_OPENCL_MFAMG_STORAGE=fp32`
+stores only the coefficients in binary32 and computes in FP64; when this
+variable is set, the cycle is in binary32 only on request, with
+`LIS_OPENCL_MFAMG_CYCLE=fp32`. The outer CG, its residual, the stopping test and
 the final check on the host stay in FP64. The right-hand side of the cycle is
 scaled by the norm of `b`. When coefficients leave the range 1e-15 to 1e15,
-only the storage is binary32. The default is FP64. The kernels are plain
+only the storage is binary32. The kernels are plain
 OpenCL C; the device still needs FP64 for the outer iteration.
 
 NVIDIA Quadro K1100M, driver 470, `LIS_OPENCL_MFAMG_CACHE=1`, new values in

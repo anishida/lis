@@ -638,23 +638,23 @@ static int check_fea_profile_selection(void)
                   LIS_SUCCESS && policy==LIS_RHS_POLICY_PROJECT);
         FEA_CHECK(lis_solver_check_nullspace_configuration(solver,&issues)==
                   LIS_SUCCESS && issues==0);
-        /* AUTO_V3 differs only without contact and with six modes. */
+        /* AUTO_V3 differs only with six modes. */
         for(k=0;k<4;k++)
         {
             LIS_FEA_PROFILE_DECISION v2;
             in.contact=k<2?LIS_FEA_CONTACT_NONE:LIS_FEA_CONTACT_FRICTIONLESS;
-            in.partition_count=k==2?0:in.n;
-            in.basis_count=k==1?5:6;
+            in.partition_count=in.n;
+            in.basis_count=k&1?5:6;
             in.requested=LIS_FEA_PROFILE_AUTO_V2;
             FEA_CHECK(lis_fea_select_profile(&in,&v2)==LIS_SUCCESS &&
                       v2.profile!=LIS_FEA_PROFILE_MFAMG_SA);
             in.requested=LIS_FEA_PROFILE_AUTO_V3;
             FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
                       strcmp(out.reason,v2.reason)==0);
-            if(k) FEA_CHECK(out.profile==v2.profile && out.options==v2.options);
-            else FEA_CHECK(v2.profile==LIS_FEA_PROFILE_MFAMG &&
+            if(k&1) FEA_CHECK(out.profile==v2.profile && out.options==v2.options);
+            else FEA_CHECK(v2.profile==(k?LIS_FEA_PROFILE_CA_MFAMG:LIS_FEA_PROFILE_MFAMG) &&
                            out.profile==LIS_FEA_PROFILE_MFAMG_SA);
-            if(!k) FEA_CHECK(lis_solver_set_option_replace(out.options,solver)==
+            if(!(k&1)) FEA_CHECK(lis_solver_set_option_replace(out.options,solver)==
                       LIS_SUCCESS && solver->mfamg_smoothed_aggregation==2 &&
                       solver->mfamg_block_size==3 && solver->mfamg_contact_aware==0);
         }

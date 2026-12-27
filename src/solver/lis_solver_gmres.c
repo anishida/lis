@@ -78,7 +78,7 @@ extern int lis_opencl_block_fgmres_trial(void *,LIS_MATRIX,int,LIS_VECTOR [],LIS
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_GMRES_ENABLED
-extern void lis_opencl_gmres_prepare(void);
+extern void lis_opencl_gmres_prepare(LIS_SOLVER);
 extern int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible);
 #endif
 
@@ -267,7 +267,7 @@ LIS_INT lis_gmres(LIS_SOLVER solver)
 
 	/* Initial residual is computed once by the checked shared helper. */
 #ifdef LIS_OPENCL_GMRES_ENABLED
-	lis_opencl_gmres_prepare();
+	lis_opencl_gmres_prepare(solver);
 #endif
 	if( lis_solver_get_initial_residual(solver,NULL,NULL,v[0],&bnrm2) )
 	{
@@ -1667,7 +1667,7 @@ LIS_INT lis_fgmres_with_stop(LIS_SOLVER solver,LIS_FGMRES_STOP stop,void *data)
 
 	/* Initial Residual */
 #ifdef LIS_OPENCL_GMRES_ENABLED
-	if (!stop) lis_opencl_gmres_prepare();
+	if (!stop) lis_opencl_gmres_prepare(solver);
 #endif
 	if( lis_solver_get_initial_residual(solver,NULL,NULL,v[0],&bnrm2) )
 	{

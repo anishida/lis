@@ -117,6 +117,7 @@ typedef struct {
     cl_kernel sa_scatter,sa_gather;
     cl_kernel sa_to_single,sa_from_single;
     double sa_scale; /* brings the right-hand sides of the cycle to order one; 0: 1 */
+    int sa_keep; /* the host hierarchy belongs to a sequence of solves */
     int sa_n,sa_refreshes,sa_fp32,sa_kept; /* sa_kept 1: taken over, 2: with new values */
     unsigned long long sa_id;
     size_t sa_calls,sa_outer_calls;

@@ -90,9 +90,10 @@ typedef struct
  * host must validate exact/left nullspaces and RHS compatibility for a
  * singular tangent. No predictor, RHS policy, fallback or refresh is applied.
  *
- * AUTO_V3 decides like AUTO_V2 with one exception: without contact, and with
- * basis_count equal to 6, it returns MFAMG_SA, CG with smoothed-aggregation
- * MFAMG. By requesting AUTO_V3 the caller states that the equations are
+ * AUTO_V3 decides like AUTO_V2 with one exception: with basis_count equal to 6
+ * it returns MFAMG_SA, CG with smoothed-aggregation MFAMG, without contact and
+ * with frictionless contact. It finds stiff contact springs in the matrix and
+ * needs no partition; partition_count is not evaluated then. By requesting AUTO_V3 the caller states that the equations are
  * displacements of a solid, up to three per mesh node, that the six vectors
  * are its rigid body modes, and that the tangent is positive definite, not
  * only semidefinite. Bind the modes and the node map, for instance with

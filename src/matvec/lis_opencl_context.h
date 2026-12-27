@@ -52,12 +52,30 @@ static inline void lis_opencl_cache_clear(void)
     lis_opencl_idle_release(&old);
 }
 
+/* Whether the idle context holds the MFAMG hierarchy id, or any with id 0. */
+static inline int lis_opencl_idle_holds_sa(unsigned long long id)
+{
+    int yes;
+    if(!lis_opencl_cache_lock()) return 0;
+    yes=lis_opencl_idle.context && lis_opencl_idle.sa.id && (!id || lis_opencl_idle.sa.id==id);
+    lis_opencl_cache_unlock();
+    return yes;
+}
+/* The host hierarchy id is gone, so its copy only occupies device memory. */
+static inline void lis_opencl_idle_forget_sa(unsigned long long id)
+{
+    if(!lis_opencl_cache_lock()) return;
+    if(lis_opencl_idle.context && lis_opencl_idle.sa.id==id)
+        lis_opencl_sa_cache_release(&lis_opencl_idle.cl,&lis_opencl_idle.sa);
+    lis_opencl_cache_unlock();
+}
+
 static inline int lis_opencl_cache_enabled(const lis_opencl_state *s)
 {
     const char *il=getenv("LIS_OPENCL_SPIRV");
     const char *sa=getenv("LIS_OPENCL_MFAMG_CACHE");  /* needs the context, too */
-    int on=lis_opencl_policy_on("LIS_OPENCL_CONTEXT_CACHE",1) ||
-        (sa && !strcmp(sa,"1") && !getenv("LIS_OPENCL_CONTEXT_CACHE"));
+    int on=lis_opencl_policy_on("LIS_OPENCL_CONTEXT_CACHE",1) || (!getenv("LIS_OPENCL_CONTEXT_CACHE") &&
+        (sa?!strcmp(sa,"1"):(s->amg.sa_keep || s->sa_cache.id || lis_opencl_idle_holds_sa(0))));
     return s->cache_allowed && on && (!il || !*il);
 }
 
@@ -488,12 +506,13 @@ static inline void lis_opencl_sell_cache_publish(lis_opencl_state *s,int finishe
 }
 
 
-/* Opt-in, because the hierarchy occupies device memory between solves. */
+/* On for hierarchies of lis_solve_sequence(). Others are never used again, and
+ * keeping them would only occupy device memory. */
 static inline int lis_opencl_sa_cache_requested(const lis_opencl_state *s)
 {
 #ifdef LIS_CL_CONTEXT_CACHE
     const char *opt=getenv("LIS_OPENCL_MFAMG_CACHE");
-    return opt && !strcmp(opt,"1") && lis_opencl_cache_enabled(s);
+    return (opt?!strcmp(opt,"1"):s->amg.sa_keep) && lis_opencl_cache_enabled(s);
 #else
     (void)s;return 0;
 #endif

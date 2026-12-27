@@ -60,6 +60,15 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
         result.reason=LIS_FEA_REASON_DIMENSION;
     else if(input->basis_count==0 || input->basis_count>=input->n)
         result.reason=LIS_FEA_REASON_AMG_BASIS;
+    else if(input->requested==LIS_FEA_PROFILE_AUTO_V3 && input->basis_count==6)
+    {
+        result.profile=LIS_FEA_PROFILE_MFAMG_SA;
+        result.reason=input->contact==LIS_FEA_CONTACT_FRICTIONLESS?
+            LIS_FEA_REASON_FRICTIONLESS_CONTACT:LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
+        result.options=
+            "-i cg -p mfamg -mfamg_contact_aware 0 -mfamg_block_size 3 "
+            "-mfamg_smoothed_aggregation 2 -scale none";
+    }
     else if(input->contact==LIS_FEA_CONTACT_FRICTIONLESS &&
             input->partition_count!=input->n)
         result.reason=LIS_FEA_REASON_CONTACT_PARTITION;
@@ -72,14 +81,6 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
             "-fgcrodr_projected_relative 1 -p ca-mfamg "
             "-mfamg_contact_aware 1 -mfamg_block_size 1 "
             "-mfamg_fine_agg_factor 3 -mfamg_vcycle_smooth_steps 1 -scale none";
-    }
-    else if(input->requested==LIS_FEA_PROFILE_AUTO_V3 && input->basis_count==6)
-    {
-        result.profile=LIS_FEA_PROFILE_MFAMG_SA;
-        result.reason=LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
-        result.options=
-            "-i cg -p mfamg -mfamg_contact_aware 0 -mfamg_block_size 3 "
-            "-mfamg_smoothed_aggregation 2 -scale none";
     }
     else
     {

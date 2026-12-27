@@ -88,7 +88,7 @@ extern int lis_opencl_block_cg_trial(void *,LIS_MATRIX,int,LIS_VECTOR [],LIS_VEC
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CG_ENABLED
-extern void lis_opencl_cg_prepare(void);
+extern void lis_opencl_cg_prepare(LIS_SOLVER);
 extern int lis_opencl_try_cg(LIS_SOLVER solver, LIS_VECTOR r);
 #endif
 
@@ -205,7 +205,7 @@ LIS_INT lis_cg(LIS_SOLVER solver)
 	beta    = (LIS_SCALAR)0.0;
 
 #ifdef LIS_OPENCL_CG_ENABLED
-	lis_opencl_cg_prepare();
+	lis_opencl_cg_prepare(solver);
 #endif
 	if( lis_solver_get_initial_residual(solver,NULL,NULL,r,&bnrm2) )
 	{

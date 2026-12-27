@@ -52,7 +52,8 @@ positive semidefiniteness; frictional, large-sliding, indefinite, mixed
 and unclassified systems are not automatically eligible.
 
 `LIS_FEA_PROFILE_AUTO_V3` decides like `AUTO_V2` with one exception: a
-nonlinear structure without contact and with `basis_count == 6` gets
+nonlinear structure with `basis_count == 6`, without contact or with
+frictionless contact (no partition needed), gets
 CG + smoothed-aggregation MFAMG, degree 2, block size 3
 (`LIS_FEA_PROFILE_MFAMG_SA`). Request it only when
 

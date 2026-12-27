@@ -53,6 +53,8 @@ typedef struct {
     double *inv;           /* its explicit inverse, row-major */
     lis_sa_values_s *single; /* binary32 copy for the native cycle, or NULL */
     float *inv_s;          /* inv in binary32, with single */
+    int want_single;       /* make the copy when the native cycle first runs */
+    int sequence;          /* belongs to lis_solve_sequence(): worth keeping on a device */
     double complexity;
     int n;                 /* unknowns of the system */
     int *pos;              /* system unknown -> level 0 unknown; NULL: identity */

@@ -1158,6 +1158,15 @@ static int lis_mfamg_sa_refresh(lis_mfamg_sa *h,const int *ptr,const int *index,
     return lis_sa_coarse_inverse(h,&why);
 }
 
+/* fp32 1: copy the values now, -1: not before the native cycle needs them, which
+ * never happens while a device does the work. */
+static void lis_mfamg_sa_single_setup(lis_mfamg_sa *h);
+static void lis_mfamg_sa_single_policy(lis_mfamg_sa *h,int fp32)
+{
+    lis_mfamg_sa_single_free(h);
+    h->want_single=fp32<0;
+    if(fp32>0) lis_mfamg_sa_single_setup(h);
+}
 /* Binary32 copy of the values for the cycle; the patterns are shared. Setup and
  * refresh stay in FP64. Without memory, or with values far outside the range of
  * binary32, there is no copy and the cycle uses FP64. So it does with a contact
@@ -1223,6 +1232,7 @@ static void lis_mfamg_sa_apply(lis_mfamg_sa *h,const double *b,double *x)
 {
     lis_sa_values_d v[LIS_MFAMG_SA_MAX_LEVELS];
     int k;
+    if(h->want_single) { h->want_single=0;lis_mfamg_sa_single_setup(h); }
     if(h->single) { lis_sa_cycle_s(h,h->single,h->inv_s,b,x);return; }
     for(k=0;k<h->nlevels;++k) {
         const lis_sa_level *l=&h->level[k];

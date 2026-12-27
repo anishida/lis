@@ -61,7 +61,7 @@ static int run(int m,int modes,int isolated,int degree,int block,int limit)
     }
     CHECK(!lis_solver_create(&s));
     snprintf(options,sizeof(options),"-i cg -p mfamg -mfamg_block_size %d -mfamg_smoothed_aggregation %d "
-             "-tol 1e-10 -maxiter 300",block,degree);
+             "-mfamg_sa_fp32 0 -tol 1e-10 -maxiter 300",block,degree);
     CHECK(!lis_solver_set_option(options,s));
     CHECK(!lis_solver_set_near_nullspace(s,modes,z));
     for(step=0;step<2;++step) {
@@ -160,7 +160,7 @@ static int refresh(int modes,int isolated,int block,int map)
     }
     CHECK(!lis_solver_create(&s));
     CHECK(lis_solver_set_option("-mfamg_sa_refresh 2",s));
-    snprintf(options,sizeof(options),"-i cg -p mfamg -mfamg_block_size %d -mfamg_smoothed_aggregation 2 "
+    snprintf(options,sizeof(options),"-i cg -p mfamg -mfamg_block_size %d -mfamg_smoothed_aggregation 2 -mfamg_sa_fp32 0 "
              "-tol 1e-10 -maxiter 300",block);
     CHECK(!lis_solver_set_option(options,s));
     CHECK(!lis_solver_set_near_nullspace(s,modes,z));
@@ -380,7 +380,7 @@ static int single(void)
         lis_vector_set_all(0.,x);CHECK(!lis_solve(A,b,x,s));
         lis_solver_get_iter(s,&first);
         CHECK(!lis_precon_create(s,&fresh));                    /* FP64 */
-        CHECK(!lis_solver_set_option("-mfamg_sa_fp32 1",s));
+        CHECK(!lis_solver_set_option("-mfamg_sa_fp32 -1",s));
         if(step==4) CHECK(!lis_solver_set_option("-mfamg_sa_refresh 0",s));
         lis_vector_set_all(0.,x);CHECK(!lis_solve_sequence(A,b,x,s));
         lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
@@ -587,12 +587,12 @@ done:
     return ok;
 }
 
-/* Run by hand with LIS_OPENCL=1, LIS_OPENCL_CG=1, LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1
- * and LIS_OPENCL_MFAMG_CACHE=1: the hierarchy stays on the device, takes new
+/* Run by hand with LIS_OPENCL=1, and without switches that disable it: the hierarchy stays on the device, takes new
  * values, and is replaced after a new setup. */
 #if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
 extern void lis_opencl_mfamg_kept(int *unchanged,int *written);
 static int on(const char *name) { const char *v=getenv(name);return v && !strcmp(v,"1"); }
+static int off(const char *name) { return getenv(name) && !on(name); }
 static int device_cache(int map)
 {
     enum { M=12 };
@@ -604,8 +604,8 @@ static int device_cache(int map)
     LIS_INT status,*node=NULL;
     double *start=malloc(A->nnz*sizeof(double));
     int i,q,step,k0,w0,k,w,ok=0,n=A->n;
-    if(!on("LIS_OPENCL") || !on("LIS_OPENCL_CG") || !on("LIS_OPENCL_MFAMG_NEAR_NULLSPACE") ||
-       !on("LIS_OPENCL_MFAMG_CACHE")) { ok=1;goto done; }
+    if(!on("LIS_OPENCL") || off("LIS_OPENCL_CG") || off("LIS_OPENCL_MFAMG_NEAR_NULLSPACE") ||
+       off("LIS_OPENCL_MFAMG_CACHE") || off("LIS_OPENCL_CONTEXT_CACHE")) { ok=1;goto done; }
     CHECK(start && (node=malloc(n*sizeof(*node))));
     memcpy(start,A->value,A->nnz*sizeof(double));
     CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_solver_create(&s));

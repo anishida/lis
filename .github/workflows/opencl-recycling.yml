@@ -118,6 +118,9 @@ jobs:
           done
           LIS_OPENCL_CG=1 LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1 LIS_OPENCL_MFAMG_CACHE=1 LIS_OPENCL_MFAMG_CYCLE=fp32 /tmp/smoothed > /tmp/cycle.log 2>&1 || { cat /tmp/cycle.log; exit 1; }
           grep -q 'whole cycle' /tmp/cycle.log
+          # LIS_OPENCL=1 alone selects the device, the binary32 cycle and the kept hierarchy
+          env -u LIS_OPENCL_CG -u LIS_OPENCL_GMRES -u LIS_OPENCL_MFAMG_NEAR_NULLSPACE -u LIS_OPENCL_MFAMG_CACHE -u LIS_OPENCL_MFAMG_CYCLE -u LIS_OPENCL_MFAMG_STORAGE /tmp/smoothed > /tmp/default.log 2>&1 || { cat /tmp/default.log; exit 1; }
+          for text in 'resident CG certified' 'whole cycle' 'kept on the device'; do grep -q "$text" /tmp/default.log; done
           for precision in fp32 mixed; do LIS_OPENCL_PRECISION=$precision /tmp/cg --recycle-$precision --require-resident; done
           LIS_OPENCL_TRIAL_MAXITER=1 /tmp/cg --recycle > /tmp/reject.log 2>&1
           cat /tmp/reject.log

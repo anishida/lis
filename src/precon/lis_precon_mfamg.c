@@ -48,6 +48,9 @@ static void mfamg_spai_tracked_free(void *p)
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_MFAMG_SMOOTHED_AGGREGATION 1
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
+void lis_opencl_mfamg_sa_forget(unsigned long long id);
+#endif
 #include "lis_mfamg_sa.h"
 #include "lis_mfamg_sa.inc"
 #endif
@@ -661,6 +664,9 @@ lis_mfamg_state_free(
         lis_free(state->coarse_x);
 
 #ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
+    if(state->sa && state->sa->device_id) lis_opencl_mfamg_sa_forget(state->sa->device_id);
+#endif
     lis_mfamg_sa_free(state->sa);
 #endif
 
@@ -14147,7 +14153,7 @@ static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
     if(!h->first_iter) h->first_iter=iter>0?iter:1;
     else if(iter>h->first_iter+h->first_iter/2+3) return 0;
     if(!lis_mfamg_sa_refresh(h,A->ptr,A->index,A->value)) return 0;
-    if(solver->mfamg_sa_fp32) lis_mfamg_sa_single_setup(h);
+    lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
     ++h->refreshes;
     return 1;
 }
@@ -14529,7 +14535,7 @@ lis_precon_create_mfamg_impl(
             return LIS_BREAKDOWN;
         }
         state->sa->key=lis_mfamg_sa_key(solver,A);
-        if(solver->mfamg_sa_fp32) lis_mfamg_sa_single_setup(state->sa);
+        lis_mfamg_sa_single_policy(state->sa,(int)solver->mfamg_sa_fp32);
         precon->A=A;
         precon->is_copy=LIS_FALSE;
         precon->mfamg=state;
@@ -16458,6 +16464,7 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
     if(s->sa) {
         memset(v,0,sizeof(*v));
         v->nlevels=s->sa->nlevels;v->sa=s->sa;
+        s->sa->sequence=solver->precon==solver->sequence_precon;
         /* A reused hierarchy may belong to earlier matrix values. */
         if(solver->A && solver->A->matrix_type==LIS_MATRIX_CSR && !solver->A->is_splited)
             v->sa_is_operator=s->sa->pos==NULL && lis_sa_matches_csr(&s->sa->level[0].A,solver->A->n,

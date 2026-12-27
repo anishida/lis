@@ -340,12 +340,13 @@ static inline int lis_opencl_sa_setup(lis_opencl_state *s,lis_mfamg_sa *h,int ou
     lis_opencl_sa_cache *c=&s->sa_cache;
     if(h->level[0].zone) return 0; /* the contact zone is solved on the host */
     if(h->nlevels<1 || h->nlevels>LIS_MFAMG_SA_MAX_LEVELS) return 0;
-    if(cycle && !strcmp(cycle,"fp32")) fp32=lis_opencl_sa_single_ok(h)?2:1;
+    if(cycle?!strcmp(cycle,"fp32"):!storage) fp32=lis_opencl_sa_single_ok(h)?2:1;
     for(i=0;i<(h->pos || fp32==2?7:5);++i) {
         cl_kernel *to=fp32==2?single_kernels[i]:kernels[i];
         *to=lis_opencl_optional_kernel(s,fp32==2?single[i]:names[i],&err);
         if(err!=CL_SUCCESS || !*to) return 0;
     }
+    p->sa_keep=h->sequence;
     p->sa_levels=h->nlevels;p->sa_degree=h->degree;p->sa_n=h->n;
 #ifdef LIS_CL_CONTEXT_CACHE
     if(lis_opencl_sa_cache_requested(s)) {
