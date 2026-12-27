@@ -155,6 +155,9 @@ miss:
 
 static inline int lis_opencl_sa_product(lis_opencl_state *s,const lis_opencl_sa_op *op,
     double cu,cl_mem u,double sign,cl_mem x,cl_mem y);
+/* The finest level can stand in for the system matrix in block SELL form. */
+static inline int lis_opencl_sa_serves(const lis_opencl_state *s,int n)
+{ return s->spmv_policy==4 && s->amg.sa_outer && s->amg.sa_level[0].n==n; }
 
 /* Bound on the SELL packing and mirror estimate: LIS_OPENCL_SELL_MAX_MB, else
  * half of the device memory but never below the former 128 MiB. The estimate
@@ -289,18 +292,20 @@ static inline int lis_opencl_spmv_device_raw(lis_opencl_state *s, int n,
     size_t lanes=1;
     if (!s || s->disabled || n <= 0 || !x || !y || x == y ||
         !s->kernel || !s->queue ||
-        (size_t)n >= (size_t)-1 / sizeof(cl_int) ||
-        s->sizes[0] != ((size_t)n + 1) * sizeof(cl_int))
-        return 0;
+        (size_t)n >= (size_t)-1 / sizeof(cl_int)) return 0;
+    /* The finest smoothed-aggregation level is the same matrix in block SELL
+     * form. Resident solves then do not upload the CSR form at all. */
+    if(!completion && lis_opencl_sa_serves(s,n)) {
+        lis_opencl_sa_op a=s->amg.sa_level[0].A;
+        if(a.fp32) { a.fp32=0;a.mem[3]=s->amg.sa_level[0].wide; }
+        if(lis_opencl_sa_product(s,&a,0.,NULL,1.,x,y)) {
+            ++s->amg.sa_outer_calls;
+            return 1;
+        }
+    }
+    if(s->sizes[0] != ((size_t)n + 1) * sizeof(cl_int)) return 0;
     for (i = 0; i < 3; ++i)
         if (!s->buffers[i] || !s->valid[i]) return 0;
-    /* The finest smoothed-aggregation level is the same matrix in block SELL
-     * form; a second SELL mirror would only cost memory and setup time. */
-    if(s->spmv_policy==4 && !completion && s->amg.sa_outer && s->amg.sa_level[0].n==n &&
-       lis_opencl_sa_product(s,&s->amg.sa_level[0].A,0.,NULL,1.,x,y)) {
-        ++s->amg.sa_outer_calls;
-        return 1;
-    }
     if(s->spmv_policy==4){
         int result=lis_opencl_sell_device(s,n,x,y,completion);
         if(result)return result>0;

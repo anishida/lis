@@ -585,6 +585,78 @@ done:
     return ok;
 }
 
+/* Run by hand with LIS_OPENCL=1, LIS_OPENCL_CG=1, LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1
+ * and LIS_OPENCL_MFAMG_CACHE=1: the hierarchy stays on the device, takes new
+ * values, and is replaced after a new setup. */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
+extern void lis_opencl_mfamg_kept(int *unchanged,int *written);
+static int on(const char *name) { const char *v=getenv(name);return v && !strcmp(v,"1"); }
+static int device_cache(int map)
+{
+    enum { M=12 };
+    static const int same[]={0,1,1,1,2,2},written[]={0,0,1,2,2,2};
+    static const double scale[]={1,1,4,1,1,1};
+    LIS_MATRIX A=grid(M,0,0);
+    LIS_VECTOR b=NULL,x=NULL,z[3]={NULL};
+    LIS_SOLVER s=NULL;
+    LIS_INT status,*node=NULL;
+    double *start=malloc(A->nnz*sizeof(double));
+    int i,q,step,k0,w0,k,w,ok=0,n=A->n;
+    if(!on("LIS_OPENCL") || !on("LIS_OPENCL_CG") || !on("LIS_OPENCL_MFAMG_NEAR_NULLSPACE") ||
+       !on("LIS_OPENCL_MFAMG_CACHE")) { ok=1;goto done; }
+    CHECK(start && (node=malloc(n*sizeof(*node))));
+    memcpy(start,A->value,A->nnz*sizeof(double));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 3 -mfamg_smoothed_aggregation 2 "
+                                 "-tol 1e-9 -maxiter 100",s));
+    for(q=0;q<3;++q) {
+        CHECK(!lis_vector_duplicate(A,&z[q]));
+        for(i=0;i<n;++i) z[q]->value[i]=i%3==q;
+    }
+    CHECK(!lis_solver_set_near_nullspace(s,3,z));
+    if(map) {
+        for(i=0;i<n;++i) node[i]=i/3%5?n-i/3:-1;
+        CHECK(!lis_solver_set_mfamg_node_map(s,n,node));
+    }
+    lis_opencl_mfamg_kept(&k0,&w0);
+    for(step=0;step<6;++step) { /* 1, 4: new b only; 2, 3: new values; 5: new basis */
+        double r=0,bn=0;
+        if(step==2 || step==3) {
+            for(i=0;i<A->nnz;++i) A->value[i]=scale[step]*start[i];
+            for(i=0;step==2 && i<n;++i) for(q=A->ptr[i];q<A->ptr[i+1];++q)
+                if(A->index[q]==i) A->value[q]+=.1*(1+i%2);
+            CHECK(!lis_matrix_mark_values_changed(A));
+        }
+        if(step==5) {
+            for(i=0;i<n;++i) z[0]->value[i]*=1+i%2;
+            CHECK(!lis_solver_set_near_nullspace(s,3,z));
+        }
+        for(i=0;i<n;++i) b->value[i]=1.+(i*(7+step))%5;
+        lis_vector_set_all(0.,x);
+        CHECK(!lis_solve_sequence(A,b,x,s));
+        lis_solver_get_status(s,&status);
+        for(i=0;i<n;++i) {
+            double t=b->value[i];
+            for(q=A->ptr[i];q<A->ptr[i+1];++q) t-=A->value[q]*x->value[A->index[q]];
+            r=hypot(r,t);bn=hypot(bn,b->value[i]);
+        }
+        lis_opencl_mfamg_kept(&k,&w);
+        printf("device hierarchy map=%d step=%d: kept %d, written %d\n",map,step,k-k0,w-w0);
+        CHECK(status==0 && r<=1e-8*bn && k-k0==same[step] && w-w0==written[step]);
+    }
+    ok=1;
+done:
+    for(q=0;q<3;++q) if(z[q]) lis_vector_destroy(z[q]);
+    if(s) lis_solver_destroy(s);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    lis_matrix_destroy(A);free(start);free(node);
+    return ok;
+}
+#else
+static int device_cache(int map) { (void)map;return 1; }
+#endif
+
 /* A solve projected past the limit ends early with LIS_MAXITER; one that is
  * within it, or has the check switched off, converges as before. */
 static int slow(void)
@@ -648,6 +720,7 @@ int main(int argc,char **argv)
     ok&=thin(.2,35);
     ok&=slow();
     ok&=single();
+    ok&=device_cache(0) & device_cache(1);
     ok&=refusals();
     puts(ok?"PASS: smoothed-aggregation MFAMG":"FAIL: smoothed-aggregation MFAMG");
     lis_finalize();

@@ -55,7 +55,7 @@ jobs:
           fi
           ./configure "$mode" --enable-option-checking=fatal --enable-omp --disable-shared --enable-static --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode
           make -C src -j2
-          for spec in 'test_opencl_cg cg' 'test_opencl_recycle_precon precon' 'test_opencl_recycle_composite composite'; do
+          for spec in 'test_opencl_cg cg' 'test_opencl_recycle_precon precon' 'test_opencl_recycle_composite composite' 'testmfamgsmoothed smoothed'; do
             set -- $spec
             cc -std=c11 $CFLAGS -no-pie -fopenmp -Iinclude -DHAVE_CONFIG_H "test/$1.c" src/.libs/liblis.a -ldl -lm -o "/tmp/$2"
           done
@@ -113,6 +113,9 @@ jobs:
           for mode in recycle recycle-factors recycle-mfamg; do /tmp/cg --"$mode" --require-resident; done
           LIS_OPENCL_CG=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1 /tmp/cg --recycle-mfamg --require-resident
           LIS_OPENCL_RECYCLE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/cg --recycle-cache --require-resident
+          for storage in fp64 fp32; do
+            LIS_OPENCL_CG=1 LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1 LIS_OPENCL_MFAMG_CACHE=1 LIS_OPENCL_MFAMG_STORAGE=$storage /tmp/smoothed
+          done
           for precision in fp32 mixed; do LIS_OPENCL_PRECISION=$precision /tmp/cg --recycle-$precision --require-resident; done
           LIS_OPENCL_TRIAL_MAXITER=1 /tmp/cg --recycle > /tmp/reject.log 2>&1
           cat /tmp/reject.log

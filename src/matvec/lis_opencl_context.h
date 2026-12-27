@@ -14,6 +14,7 @@ typedef struct {
     int api_version,c_version;
     lis_opencl_tune_snapshot tune;
     lis_opencl_sell_cache sell;
+    lis_opencl_sa_cache sa;
     lis_opencl_precon_snapshot precon_choice;
     lis_opencl_recycle_cache recycle;
     lis_opencl_isai_cache isai,fsai;
@@ -29,6 +30,7 @@ static inline void lis_opencl_cache_unlock(void)
 static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
 {
     lis_opencl_sell_cache_release(&c->cl,&c->sell);
+    lis_opencl_sa_cache_release(&c->cl,&c->sa);
     lis_opencl_recycle_cache_release(&c->cl,&c->recycle);
     lis_opencl_isai_cache_release(&c->cl,&c->isai);
     lis_opencl_isai_cache_release(&c->cl,&c->fsai);
@@ -53,7 +55,10 @@ static inline void lis_opencl_cache_clear(void)
 static inline int lis_opencl_cache_enabled(const lis_opencl_state *s)
 {
     const char *il=getenv("LIS_OPENCL_SPIRV");
-    return s->cache_allowed && lis_opencl_policy_on("LIS_OPENCL_CONTEXT_CACHE",1) && (!il || !*il);
+    const char *sa=getenv("LIS_OPENCL_MFAMG_CACHE");  /* needs the context, too */
+    int on=lis_opencl_policy_on("LIS_OPENCL_CONTEXT_CACHE",1) ||
+        (sa && !strcmp(sa,"1") && !getenv("LIS_OPENCL_CONTEXT_CACHE"));
+    return s->cache_allowed && on && (!il || !*il);
 }
 
 static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
@@ -70,7 +75,7 @@ static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
     lis_cl_unload(&s->cl);s->cl=c.cl;
     s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
     s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
-    s->sell_cache=c.sell;
+    s->sell_cache=c.sell;s->sa_cache=c.sa;
     s->precon_choice=c.precon_choice;
     s->recycle=c.recycle;s->isai_cache=c.isai;s->fsai_cache=c.fsai;
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
@@ -167,6 +172,7 @@ static inline void lis_opencl_cache_put_policy(lis_opencl_state *s,int enabled,i
         }
     }
     c.sell=s->sell_cache;memset(&s->sell_cache,0,sizeof(s->sell_cache));
+    c.sa=s->sa_cache;memset(&s->sa_cache,0,sizeof(s->sa_cache));
     c.recycle=s->recycle;memset(&s->recycle,0,sizeof(s->recycle));
     c.isai=s->isai_cache;memset(&s->isai_cache,0,sizeof(s->isai_cache));
     c.fsai=s->fsai_cache;memset(&s->fsai_cache,0,sizeof(s->fsai_cache));
@@ -326,17 +332,7 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
         for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
     }
-    for(i=0;i<LIS_MFAMG_SA_MAX_LEVELS;++i) {
-        lis_opencl_sa_level *l=&p->sa_level[i];
-        cl_mem mem[]={l->A.mem[0],l->A.mem[1],l->A.mem[2],l->A.mem[3],l->P.mem[0],l->P.mem[1],
-            l->P.mem[2],l->P.mem[3],l->R.mem[0],l->R.mem[1],l->R.mem[2],l->R.mem[3],
-            l->M.mem[0],l->M.mem[1],l->M.mem[2],l->M.mem[3],
-            l->dinv,l->b,l->x,l->r,l->z};
-        for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
-            if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
-    }
-    if(p->sa_inv) s->cl.clReleaseMemObject(p->sa_inv);
-    if(p->sa_pos) s->cl.clReleaseMemObject(p->sa_pos);
+    lis_opencl_sa_release(&s->cl,p->sa_level,p->sa_inv,p->sa_pos);
     {
         cl_kernel kernels[]={p->sa_spmv,p->sa_spmv_fp32,p->sa_smooth,p->sa_smooth_fp32,p->sa_dense,p->sa_scatter,p->sa_gather};
         for(j=0;j<(int)(sizeof(kernels)/sizeof(kernels[0]));++j)
@@ -491,6 +487,29 @@ static inline void lis_opencl_sell_cache_publish(lis_opencl_state *s,int finishe
 }
 
 
+/* Opt-in, because the hierarchy occupies device memory between solves. */
+static inline int lis_opencl_sa_cache_requested(const lis_opencl_state *s)
+{
+#ifdef LIS_CL_CONTEXT_CACHE
+    const char *opt=getenv("LIS_OPENCL_MFAMG_CACHE");
+    return opt && !strcmp(opt,"1") && lis_opencl_cache_enabled(s);
+#else
+    (void)s;return 0;
+#endif
+}
+/* Keep the hierarchy of an accepted and finished solve. */
+static inline void lis_opencl_sa_cache_publish(lis_opencl_state *s,int finished)
+{
+    lis_opencl_sa_cache *c=&s->sa_cache;
+    lis_opencl_amg *p=&s->amg;
+    if(!lis_opencl_sa_cache_requested(s)) { lis_opencl_sa_cache_release(&s->cl,c);return; }
+    if(!finished || s->disabled || !s->profile.accepted || !p->ready || !p->sa_id) return;
+    lis_opencl_sa_cache_release(&s->cl,c);
+    c->id=p->sa_id;c->refreshes=p->sa_refreshes;c->levels=p->sa_levels;c->fp32=p->sa_fp32;
+    memcpy(c->level,p->sa_level,sizeof(c->level));memset(p->sa_level,0,sizeof(p->sa_level));
+    c->inv=p->sa_inv;c->pos=p->sa_pos;p->sa_inv=p->sa_pos=NULL;
+}
+
 /* Only retry a rejected unmap enqueue, never one already accepted by the
  * runtime (even if its event was missing or subsequently failed). Avoid
  * requesting an event for recovery; the caller drains the queue.
@@ -529,6 +548,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     lis_opencl_csr_staging_release(s);
     lis_opencl_isai_cache_publish(s,finished);
     lis_opencl_fsai_cache_publish(s,finished);
+    lis_opencl_sa_cache_publish(s,finished);
     lis_opencl_ilu_destroy(s);
     lis_opencl_fsai_destroy(s);
     lis_opencl_block_ilu0_device_free(s,&s->block_ilu0);
@@ -570,6 +590,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if(finished && !s->disabled) lis_opencl_cache_put(s);
     lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
     lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
+    lis_opencl_sa_cache_release(&s->cl,&s->sa_cache);
     lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
     lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);
     if (s->optional_program) s->cl.clReleaseProgram(s->optional_program);

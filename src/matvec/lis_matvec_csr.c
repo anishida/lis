@@ -78,6 +78,11 @@ typedef struct lis_opencl_scope {
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
 
 /* Called by lis_finalize after the application has stopped its solves. */
+/* Accepted solves of this thread that took over the MFAMG hierarchy of an
+ * earlier one, unchanged and with new values. For tests. */
+static _Thread_local int lis_opencl_mfamg_kept_solves[2];
+void lis_opencl_mfamg_kept(int *unchanged,int *written)
+{ *unchanged=lis_opencl_mfamg_kept_solves[0];*written=lis_opencl_mfamg_kept_solves[1]; }
 void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); lis_opencl_fp32_finalize_cache(); }
 #ifndef USE_MPI
 /* Private per-thread witness for the strict integration test. Increment
@@ -226,6 +231,8 @@ void lis_opencl_solve_end(void *token)
     if (lis_opencl_suspended || !scope || scope != lis_opencl_current_scope) return;
     lis_opencl_current_scope = scope->previous;
     lis_opencl_report_spmv(&scope->state);
+    if(scope->state.profile.accepted && scope->state.amg.sa_kept)
+        ++lis_opencl_mfamg_kept_solves[scope->state.amg.sa_kept-1];
     lis_opencl_state_destroy(&scope->state);
 #ifndef USE_MPI
     lis_opencl_multi_destroy(&scope->multi);

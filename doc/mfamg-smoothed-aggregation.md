@@ -126,6 +126,30 @@ three runs. The iteration counts are the same in both precisions.
 | cantilever, n=571320 | 14 it, 3.51 s | 3.21 s | +6 % |
 | stiffness jumps, distorted, n=90000 | 19 it, 1.06 s | 0.99 s | +16 % |
 | thin plate, n=121200 (ends at 1.0e-7) | 121 it, 4.51 s | 3.69 s | +6 % |
+## Keeping the hierarchy on the device
+
+`LIS_OPENCL_MFAMG_CACHE=1` keeps the last hierarchy on the OpenCL device
+between solves. The next solve with the same host hierarchy uses it as it is
+when the matrix is unchanged, and writes only the values into the existing
+layout after a refresh. After a new setup it is replaced. This helps
+`lis_solve_sequence`; `lis_solve` builds a new hierarchy every time. The option
+also keeps the OpenCL context, unless `LIS_OPENCL_CONTEXT_CACHE` is set. The
+device memory stays in use until another hierarchy replaces it or
+`lis_finalize`.
+
+When the finest level equals the system matrix, which excludes a node map that
+reorders the equations, the outer CG uses that level and the CSR form is no
+longer uploaded, with or without the option. With
+`LIS_OPENCL_MFAMG_STORAGE=fp32` the finest level then has FP64 values, too.
+
+Hex8 cantilever, n=571320, new values in every step, 13 iterations, whole step
+including the refresh on the host. PoCL on 2 CPU cores, so the ratio on a GPU
+differs; no GPU has been measured.
+
+| storage | before | no option | `LIS_OPENCL_MFAMG_CACHE=1` |
+|---|---|---|---|
+| fp64 | 6.0 s | 5.4 s | 4.9 s |
+| fp32 | 6.3 s | 4.8 s | 4.5 s |
 
 ## Slow convergence
 

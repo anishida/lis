@@ -60,6 +60,7 @@ typedef struct {
 typedef struct {
     int rows,br,bc,c,fp32;
     cl_mem mem[4]; /* slice offset, (block row,length), block column, value */
+    int *order,*offset; /* host copy of the layout, to write new values later */
 } lis_opencl_sa_op;
 typedef struct {
     int n,dinv_fp32;
@@ -67,7 +68,42 @@ typedef struct {
     lis_opencl_sa_op A,P,R;
     lis_opencl_sa_op M; /* smoother with groups of nodes; no rows without them */
     cl_mem dinv,b,x,r,z;
+    cl_mem wide; /* level 0: FP64 values of A next to binary32 ones, for the outer SpMV */
 } lis_opencl_sa_level;
+/* A smoothed-aggregation hierarchy kept on the device between solves. id names
+ * the host hierarchy it was copied from, refreshes the values it holds. */
+typedef struct {
+    unsigned long long id;
+    int refreshes,levels,fp32;
+    lis_opencl_sa_level level[LIS_MFAMG_SA_MAX_LEVELS];
+    cl_mem inv,pos;
+} lis_opencl_sa_cache;
+static inline void lis_opencl_sa_op_release(lis_cl_api *cl,lis_opencl_sa_op *op)
+{
+    int i;
+    for(i=0;i<4;++i) if(op->mem[i]) cl->clReleaseMemObject(op->mem[i]);
+    free(op->order);free(op->offset);
+    memset(op,0,sizeof(*op));
+}
+static inline void lis_opencl_sa_release(lis_cl_api *cl,lis_opencl_sa_level *level,cl_mem inv,cl_mem pos)
+{
+    int i,j;
+    for(i=0;i<LIS_MFAMG_SA_MAX_LEVELS;++i) {
+        lis_opencl_sa_level *l=&level[i];
+        cl_mem mem[]={l->dinv,l->b,l->x,l->r,l->z,l->wide};
+        lis_opencl_sa_op_release(cl,&l->A);lis_opencl_sa_op_release(cl,&l->P);
+        lis_opencl_sa_op_release(cl,&l->R);lis_opencl_sa_op_release(cl,&l->M);
+        for(j=0;j<6;++j) if(mem[j]) cl->clReleaseMemObject(mem[j]);
+        memset(l,0,sizeof(*l));
+    }
+    if(inv) cl->clReleaseMemObject(inv);
+    if(pos) cl->clReleaseMemObject(pos);
+}
+static inline void lis_opencl_sa_cache_release(lis_cl_api *cl,lis_opencl_sa_cache *c)
+{
+    lis_opencl_sa_release(cl,c->level,c->inv,c->pos);
+    memset(c,0,sizeof(*c));
+}
 typedef struct {
     int ready,nlevels,smooth_steps;
     lis_opencl_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
@@ -79,7 +115,8 @@ typedef struct {
     cl_kernel sa_spmv,sa_spmv_fp32,sa_smooth,sa_smooth_fp32,sa_dense;
     cl_mem sa_inv,sa_pos; /* sa_pos: system unknown -> slot, or NULL */
     cl_kernel sa_scatter,sa_gather;
-    int sa_n;
+    int sa_n,sa_refreshes,sa_fp32,sa_kept; /* sa_kept 1: taken over, 2: with new values */
+    unsigned long long sa_id;
     size_t sa_calls,sa_outer_calls;
     size_t smooth_fused_calls;
     size_t restrict_direct_calls,restrict_fused_calls;
@@ -320,6 +357,7 @@ typedef struct {
     double *sell_host_values;
     size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local,sell_cache_hits;
     lis_opencl_sell_cache sell_cache;
+    lis_opencl_sa_cache sa_cache;
     int sell_tune_done,sell_tune_n,sell_tune_mode,sell_tune_c,sell_tune_sigma;
     int sell_tune_explicit,sell_tune_requested_c,sell_tune_requested_sigma;
     size_t sell_tune_uploads,sell_tune_runs,sell_tune_candidates,sell_tune_hits;
