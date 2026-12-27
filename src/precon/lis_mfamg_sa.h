@@ -41,11 +41,16 @@ typedef struct {
     lis_sa_patch *patch;   /* NULL without tightly coupled nodes */
     char *dead;            /* unknowns of modes that vanished; NULL on level 0 */
 } lis_sa_level;
+/* Values and work vectors of one level as the cycle uses them. */
+typedef struct { double *A,*P,*R,*dinv,*group,*b,*x,*r,*z; } lis_sa_values_d;
+typedef struct { float *A,*P,*R,*dinv,*group,*b,*x,*r,*z; } lis_sa_values_s;
 typedef struct {
     int nlevels,degree,modes;
     lis_sa_level level[LIS_MFAMG_SA_MAX_LEVELS];
     int nd;                /* unknowns of the last level */
     double *inv;           /* its explicit inverse, row-major */
+    lis_sa_values_s *single; /* binary32 copy for the native cycle, or NULL */
+    float *inv_s;          /* inv in binary32, with single */
     double complexity;
     int n;                 /* unknowns of the system */
     int *pos;              /* system unknown -> level 0 unknown; NULL: identity */

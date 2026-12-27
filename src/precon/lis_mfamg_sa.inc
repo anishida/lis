@@ -25,6 +25,7 @@ static void lis_sa_bsr_free(lis_sa_bsr *m)
     lis_sa_free(m->ptr);lis_sa_free(m->idx);lis_sa_free(m->val);
     memset(m,0,sizeof(*m));
 }
+static void lis_mfamg_sa_single_free(lis_mfamg_sa *h);
 static void lis_sa_zone_free(lis_sa_zone *z);
 static void lis_sa_patch_free(lis_sa_patch *p);
 static void lis_mfamg_sa_free(lis_mfamg_sa *h)
@@ -40,6 +41,7 @@ static void lis_mfamg_sa_free(lis_mfamg_sa *h)
         lis_sa_zone_free(l->zone);
         lis_sa_patch_free(l->patch);
     }
+    lis_mfamg_sa_single_free(h);
     lis_sa_free(h->inv);lis_sa_free(h->pos);
     lis_free(h);
 }
@@ -64,35 +66,20 @@ static int lis_sa_int_compare(const void *a,const void *b)
     return (x>y)-(x<y);
 }
 
-/* y = c*u + s*A*x; u may be y, and is not read when c is zero. */
+#define SA_REAL double
+#define SA(name) lis_sa_##name##_d
+#include "lis_mfamg_sa_cycle.inc"
+#undef SA_REAL
+#undef SA
+#define SA_REAL float
+#define SA(name) lis_sa_##name##_s
+#include "lis_mfamg_sa_cycle.inc"
+#undef SA_REAL
+#undef SA
 static void lis_sa_product(const lis_sa_bsr *m,double c,const double *u,double s,
     const double *x,double *y)
 {
-    int i,br=m->br,bc=m->bc;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if((long)m->nr*br>4096)
-#endif
-    for(i=0;i<m->nr;++i) {
-        double t[16]={0};
-        int k,p,q;
-        if(br==3 && bc==3) {
-            double a=0,b=0,d=0;
-            for(k=m->ptr[i];k<m->ptr[i+1];++k) {
-                const double *v=m->val+9*(size_t)k,*w=x+3*(size_t)m->idx[k];
-                a+=v[0]*w[0]+v[1]*w[1]+v[2]*w[2];
-                b+=v[3]*w[0]+v[4]*w[1]+v[5]*w[2];
-                d+=v[6]*w[0]+v[7]*w[1]+v[8]*w[2];
-            }
-            t[0]=a;t[1]=b;t[2]=d;
-        } else for(k=m->ptr[i];k<m->ptr[i+1];++k) {
-            const double *v=m->val+(size_t)br*bc*k,*w=x+(size_t)bc*m->idx[k];
-            for(p=0;p<br;++p) for(q=0;q<bc;++q) t[p]+=v[p*bc+q]*w[q];
-        }
-        for(p=0;p<br;++p) {
-            size_t e=(size_t)i*br+p;
-            y[e]=c!=0.?c*u[e]+s*t[p]:s*t[p];
-        }
-    }
+    lis_sa_product_d(m,m->val,c,u,s,x,y);
 }
 
 /* Values of row i of out = a*b, whose pattern is known. */
@@ -566,27 +553,6 @@ done:
     return ok;
 }
 
-/* w = inverse of the submatrix times r */
-static void lis_sa_zone_solve(const lis_sa_zone *z,const double *r)
-{
-    int n=z->n,bs=z->bs,s2=bs*bs,i,j,p,q;
-    double *w=z->w,t[16];
-    for(i=0;i<n;++i) memcpy(w+(size_t)i*bs,r+(size_t)z->node[i]*bs,(size_t)bs*sizeof(double));
-    for(i=0;i<n;++i) for(j=z->ptr[i];j<z->ptr[i+1];++j) {
-        const double *v=z->val+(size_t)j*s2,*a=w+(size_t)i*bs;
-        double *b=w+(size_t)z->idx[j]*bs;
-        for(p=0;p<bs;++p) for(q=0;q<bs;++q) b[p]-=v[p*bs+q]*a[q];
-    }
-    for(i=n-1;i>=0;--i) {
-        double *a=w+(size_t)i*bs;
-        for(p=0;p<bs;++p) { t[p]=0;for(q=0;q<bs;++q) t[p]+=z->dinv[(size_t)i*s2+p*bs+q]*a[q]; }
-        for(j=z->ptr[i];j<z->ptr[i+1];++j) {
-            const double *v=z->val+(size_t)j*s2,*b=w+(size_t)z->idx[j]*bs;
-            for(p=0;p<bs;++p) for(q=0;q<bs;++q) t[q]-=v[p*bs+q]*b[p];
-        }
-        memcpy(a,t,(size_t)bs*sizeof(double));
-    }
-}
 
 /* Finds and factors the zone of l; dinv must be current. Without stiff
  * springs, with too many of them, or without memory there is no zone and the
@@ -639,27 +605,6 @@ done:
     if(ok) l->zone=z;else lis_sa_zone_free(z);
 }
 
-/* z = c1*z + c2*inverse*r for the nodes in groups */
-static void lis_sa_patch_solve(const lis_sa_patch *t,int bs,const double *r,double c1,double c2,double *z)
-{
-    int g;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if(t->n>256)
-#endif
-    for(g=0;g<t->n;++g) {
-        const int *node=t->node+t->ptr[g];
-        int c=t->ptr[g+1]-t->ptr[g],i,j,p,q;
-        const double *v=t->inv+t->at[g];
-        for(i=0;i<c;++i) for(p=0;p<bs;++p) {
-            double s=0,*y=z+(size_t)node[i]*bs+p;
-            for(j=0;j<c;++j) {
-                const double *a=r+(size_t)node[j]*bs;
-                for(q=0;q<bs;++q) s+=*v++*a[q];
-            }
-            *y=c1==0?c2*s:c1**y+c2*s;
-        }
-    }
-}
 
 /* z = dinv*r */
 static void lis_sa_scale(const lis_sa_level *l,const double *r,double *z)
@@ -674,9 +619,9 @@ static void lis_sa_scale(const lis_sa_level *l,const double *r,double *z)
         int p,q;
         for(p=0;p<bs;++p) { double s=0;for(q=0;q<bs;++q) s+=d[p*bs+q]*u[q];v[p]=s; }
     }
-    if(l->patch) lis_sa_patch_solve(l->patch,bs,r,0,1,z);
+    if(l->patch) lis_sa_patch_solve_d(l->patch,l->patch->inv,bs,r,0,1,z);
     if(l->zone) {
-        lis_sa_zone_solve(l->zone,r);
+        lis_sa_zone_solve_d(l->zone,r);
         for(i=0;i<l->zone->n;++i)
             memcpy(z+(size_t)l->zone->node[i]*bs,l->zone->w+(size_t)i*bs,(size_t)bs*sizeof(double));
     }
@@ -1179,62 +1124,77 @@ static int lis_mfamg_sa_refresh(lis_mfamg_sa *h,const int *ptr,const int *index,
     return lis_sa_coarse_inverse(h,&why);
 }
 
-/* degree steps on l->x; r must hold b-A*x on entry, and is stale on return. */
-static void lis_sa_smooth(const lis_mfamg_sa *h,lis_sa_level *l,int zero)
+/* Binary32 copy of the values for the cycle; the patterns are shared. Setup and
+ * refresh stay in FP64. Without memory, or with values far outside the range of
+ * binary32, there is no copy and the cycle uses FP64. So it does with a contact
+ * zone: residuals along stiff springs cancel, and rounding cost iterations. */
+static void lis_mfamg_sa_single_free(lis_mfamg_sa *h)
 {
-    int i,e,n=l->A.nr*l->A.br,bs=l->A.br;
-    for(i=1;i<=h->degree;++i) {
-        double c1,c2,beta;
-        lis_sa_chebyshev(h->degree,i,l->patch?l->patch->rho:l->rho,&c1,&c2,&beta);
-        if(l->zone) lis_sa_zone_solve(l->zone,l->r);
-        if(l->patch) lis_sa_patch_solve(l->patch,bs,l->r,i==1?0:c1,c2,l->z);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if(n>4096)
-#endif
-        for(e=0;e<l->A.nr;++e) {
-            const double *d=l->dinv+(size_t)e*bs*bs,*r=l->r+(size_t)e*bs;
-            double *z=l->z+(size_t)e*bs,*x=l->x+(size_t)e*bs;
-            const double *w=l->zone && l->zone->at[e]>=0?l->zone->w+(size_t)l->zone->at[e]*bs:NULL;
-            int p,q;
-            if(l->patch && l->patch->in[e]) {
-                for(p=0;p<bs;++p) x[p]=zero && i==1?beta*z[p]:x[p]+beta*z[p];
-                continue;
-            }
-            for(p=0;p<bs;++p) {
-                double s=0;
-                if(w) s=w[p];else for(q=0;q<bs;++q) s+=d[p*bs+q]*r[q];
-                z[p]=i==1?c2*s:c1*z[p]+c2*s;
-                x[p]=zero && i==1?beta*z[p]:x[p]+beta*z[p];
-            }
-        }
-        if(i<h->degree) lis_sa_product(&l->A,1,l->r,-1,l->z,l->r);
+    int k;
+    if(!h->single) return;
+    for(k=0;k<h->nlevels;++k) {
+        lis_sa_values_s *v=&h->single[k];
+        lis_sa_free(v->A);lis_sa_free(v->P);lis_sa_free(v->R);lis_sa_free(v->dinv);
+        lis_sa_free(v->group);lis_sa_free(v->b);lis_sa_free(v->x);lis_sa_free(v->r);lis_sa_free(v->z);
     }
+    lis_sa_free(h->single);lis_sa_free(h->inv_s);
+    h->single=NULL;h->inv_s=NULL;
 }
+static float *lis_sa_single(const double *a,size_t n)
+{
+    float *s=lis_sa_malloc(n*sizeof(float));
+    double top=0;
+    long long i;
+    if(!s) return NULL;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(max:top)
+#endif
+    for(i=0;i<(long long)n;++i) {
+        double v=fabs(a[i]);
+        s[i]=(float)a[i];
+        if(!(v<=top)) top=v;
+    }
+    if(top<=1e30 && (top>=1e-30 || top==0)) return s;
+    lis_sa_free(s);
+    return NULL;
+}
+static void lis_mfamg_sa_single_setup(lis_mfamg_sa *h)
+{
+    int k,ok;
+    lis_mfamg_sa_single_free(h);
+    if(h->level[0].zone) return;
+    h->single=lis_sa_malloc((size_t)h->nlevels*sizeof(*h->single));
+    if(!h->single) return;
+    memset(h->single,0,(size_t)h->nlevels*sizeof(*h->single));
+    ok=(h->inv_s=lis_sa_single(h->inv,(size_t)h->nd*h->nd))!=NULL;
+    for(k=0;k<h->nlevels && ok;++k) {
+        const lis_sa_level *l=&h->level[k];
+        lis_sa_values_s *v=&h->single[k];
+        size_t n=(size_t)l->A.nr*l->A.br;
+        v->b=lis_sa_malloc(n*sizeof(float));v->x=lis_sa_malloc(n*sizeof(float));
+        ok=v->b && v->x;
+        if(k==h->nlevels-1) break;
+        v->r=lis_sa_malloc(n*sizeof(float));v->z=lis_sa_malloc(n*sizeof(float));
+        ok=ok && v->r && v->z &&
+           (v->A=lis_sa_single(l->A.val,(size_t)l->A.ptr[l->A.nr]*l->A.br*l->A.bc)) &&
+           (v->P=lis_sa_single(l->P.val,(size_t)l->P.ptr[l->P.nr]*l->P.br*l->P.bc)) &&
+           (v->R=lis_sa_single(l->R.val,(size_t)l->R.ptr[l->R.nr]*l->R.br*l->R.bc)) &&
+           (v->dinv=lis_sa_single(l->dinv,n*l->A.br)) &&
+           (!l->patch || (v->group=lis_sa_single(l->patch->inv,l->patch->at[l->patch->n])));
+    }
+    if(!ok) lis_mfamg_sa_single_free(h);
+}
+
 static void lis_mfamg_sa_apply(lis_mfamg_sa *h,const double *b,double *x)
 {
-    int k,i,j,n=h->level[0].A.nr*h->level[0].A.br;
-    if(h->pos) {
-        memset(h->level[0].b,0,(size_t)n*sizeof(double));
-        for(i=0;i<h->n;++i) h->level[0].b[h->pos[i]]=b[i];
-    } else memcpy(h->level[0].b,b,(size_t)n*sizeof(double));
-    for(k=0;k<h->nlevels-1;++k) {
-        lis_sa_level *l=&h->level[k];
-        memcpy(l->r,l->b,(size_t)l->A.nr*l->A.br*sizeof(double));
-        lis_sa_smooth(h,l,1);
-        lis_sa_product(&l->A,1,l->b,-1,l->x,l->r);
-        lis_sa_product(&l->R,0,NULL,1,l->r,h->level[k+1].b);
+    lis_sa_values_d v[LIS_MFAMG_SA_MAX_LEVELS];
+    int k;
+    if(h->single) { lis_sa_cycle_s(h,h->single,h->inv_s,b,x);return; }
+    for(k=0;k<h->nlevels;++k) {
+        const lis_sa_level *l=&h->level[k];
+        v[k].A=l->A.val;v[k].P=l->P.val;v[k].R=l->R.val;v[k].dinv=l->dinv;
+        v[k].group=l->patch?l->patch->inv:NULL;
+        v[k].b=l->b;v[k].x=l->x;v[k].r=l->r;v[k].z=l->z;
     }
-    {
-        lis_sa_level *l=&h->level[k];
-        n=h->nd;
-        for(i=0;i<n;++i) { double s=0;for(j=0;j<n;++j) s+=h->inv[(size_t)i*n+j]*l->b[j];l->x[i]=s; }
-    }
-    for(k=h->nlevels-2;k>=0;--k) {
-        lis_sa_level *l=&h->level[k];
-        lis_sa_product(&l->P,1,l->x,1,h->level[k+1].x,l->x);
-        lis_sa_product(&l->A,1,l->b,-1,l->x,l->r);
-        lis_sa_smooth(h,l,0);
-    }
-    if(h->pos) for(i=0;i<h->n;++i) x[i]=h->level[0].x[h->pos[i]];
-    else memcpy(x,h->level[0].x,(size_t)h->n*sizeof(double));
+    lis_sa_cycle_d(h,v,h->inv,b,x);
 }

@@ -749,7 +749,7 @@ static int check_replaced_extra_options(void)
     static const char text[]="-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 "
         "-ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1";
     static const char *const single[]={"-ilutp_symbolic 1","-ilutp_md 2","-ilutp_reuse 1",
-        "-mfamg_terminal_spai 1","-mfamg_sa_refresh 0","-projected_maxiter 7"};
+        "-mfamg_terminal_spai 1","-mfamg_sa_refresh 0","-mfamg_sa_fp32 1","-projected_maxiter 7"};
     LIS_SOLVER s=NULL;
     LIS_INT changed;
     size_t i;

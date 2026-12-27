@@ -107,6 +107,26 @@ Setup alone, hex8 cantilever, n=571320, 2 threads: new hierarchy 1.7 s,
 refresh 1.3 s. (Both use block kernels of fixed size for 3 unknowns per node
 and 3 or 6 modes; without them a new hierarchy took 3.2 s.)
 
+## Single precision cycle
+
+`-mfamg_sa_fp32 1` runs the V-cycle on the CPU with binary32 copies of the
+matrix values. Setup, refresh, the outer CG, its residual and the stopping
+test stay in FP64. The default is `0`. The copies come on top of the FP64
+values, so the option saves time but no memory. The cycle stays in FP64 when
+stiff contact springs were found, when values are far outside the range of
+binary32, or when there is no memory for the copies. The device has its own
+setting, `LIS_OPENCL_MFAMG_STORAGE`.
+
+Hex8, 2 threads, relative residual 1e-8, setup included, one machine, median of
+three runs. The iteration counts are the same in both precisions.
+
+| matrix | FP64 | binary32 | peak memory |
+|---|---|---|---|
+| cantilever, n=90000 | 14 it, 0.51 s | 0.47 s | +4 % |
+| cantilever, n=571320 | 14 it, 3.51 s | 3.21 s | +6 % |
+| stiffness jumps, distorted, n=90000 | 19 it, 1.06 s | 0.99 s | +16 % |
+| thin plate, n=121200 (ends at 1.0e-7) | 121 it, 4.51 s | 3.69 s | +6 % |
+
 ## Slow convergence
 
 `-projected_maxiter N` ends CG early when the iteration count projected from

@@ -14118,6 +14118,7 @@ static unsigned long long lis_mfamg_sa_key(LIS_SOLVER solver,LIS_MATRIX A)
 #define LIS_SA_MIX(v) (h=(h^(unsigned long long)(v))*1099511628211ULL,h^=h>>32)
     LIS_SA_MIX(A->n);LIS_SA_MIX(bs);LIS_SA_MIX(m);
     LIS_SA_MIX(solver->mfamg_smoothed_aggregation);LIS_SA_MIX(node!=NULL);
+    LIS_SA_MIX(solver->mfamg_sa_fp32);
     for(q=0;q<m;q++)
     {
         const LIS_SCALAR *v=lis_solver_amg_basis_vectors(solver)[q]->value;
@@ -14146,6 +14147,7 @@ static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
     if(!h->first_iter) h->first_iter=iter>0?iter:1;
     else if(iter>h->first_iter+h->first_iter/2+3) return 0;
     if(!lis_mfamg_sa_refresh(h,A->ptr,A->index,A->value)) return 0;
+    if(solver->mfamg_sa_fp32) lis_mfamg_sa_single_setup(h);
     ++h->refreshes;
     return 1;
 }
@@ -14527,6 +14529,7 @@ lis_precon_create_mfamg_impl(
             return LIS_BREAKDOWN;
         }
         state->sa->key=lis_mfamg_sa_key(solver,A);
+        if(solver->mfamg_sa_fp32) lis_mfamg_sa_single_setup(state->sa);
         precon->A=A;
         precon->is_copy=LIS_FALSE;
         precon->mfamg=state;

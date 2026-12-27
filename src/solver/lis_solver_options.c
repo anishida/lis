@@ -184,6 +184,7 @@ lis_solver_set_option_replace(
     solver->mfamg_smoothed_aggregation = fresh->mfamg_smoothed_aggregation;
     solver->projected_maxiter = fresh->projected_maxiter;
     solver->mfamg_sa_refresh = fresh->mfamg_sa_refresh;
+    solver->mfamg_sa_fp32 = fresh->mfamg_sa_fp32;
     solver->mfamg_deep_sibling_merge = fresh->mfamg_deep_sibling_merge;
     solver->mfamg_contact_aware = fresh->mfamg_contact_aware;
     solver->ilut_rcm = fresh->ilut_rcm;
@@ -317,6 +318,7 @@ lis_solver_set_option_replace_if_changed(
     if(!different && solver->mfamg_smoothed_aggregation!=fresh->mfamg_smoothed_aggregation)
         different = LIS_TRUE;
     if(!different && (solver->mfamg_sa_refresh!=fresh->mfamg_sa_refresh ||
+                      solver->mfamg_sa_fp32!=fresh->mfamg_sa_fp32 ||
                       solver->mfamg_terminal_spai!=fresh->mfamg_terminal_spai ||
                       solver->projected_maxiter!=fresh->projected_maxiter))
         different = LIS_TRUE;

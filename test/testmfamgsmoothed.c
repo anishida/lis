@@ -345,6 +345,70 @@ done:
     return ok;
 }
 
+/* The cycle in binary32 stays close to that in FP64 and costs no iterations
+ * beyond rounding, also after a refresh. Values outside the range of binary32
+ * keep the FP64 cycle; a change of the option takes effect in a sequence. */
+static int single(void)
+{
+    enum { M=14 };
+    static const double scale[]={1,4,0x1p40,0x1p-40,0x1p116};  /* exact, no new ties */
+    LIS_MATRIX A=grid(M,0,0);
+    LIS_VECTOR b=NULL,x=NULL,z[3]={NULL};
+    LIS_SOLVER s=NULL;
+    LIS_PRECON fresh=NULL;
+    LIS_INT iter,status,first;
+    double *start=malloc(A->nnz*sizeof(double)),gap;
+    int i,q,step,ok=0,n=A->n;
+    CHECK(start);
+    memcpy(start,A->value,A->nnz*sizeof(double));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+    CHECK(!lis_solver_create(&s));
+    CHECK(lis_solver_set_option("-mfamg_sa_fp32 2",s));
+    CHECK(!lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 3 -mfamg_smoothed_aggregation 2 "
+                                 "-tol 1e-10 -maxiter 300",s));
+    for(q=0;q<3;++q) {
+        CHECK(!lis_vector_duplicate(A,&z[q]));
+        for(i=0;i<n;++i) z[q]->value[i]=i%3==q;
+    }
+    CHECK(!lis_solver_set_near_nullspace(s,3,z));
+    for(i=0;i<n;++i) b->value[i]=1.+(i*7)%5;
+    for(step=0;step<5;++step) {
+        for(i=0;i<A->nnz;++i) A->value[i]=scale[step]*start[i];
+        CHECK(!lis_matrix_mark_values_changed(A));
+        CHECK(!lis_solver_set_option("-mfamg_sa_fp32 0",s));
+        lis_vector_set_all(0.,x);CHECK(!lis_solve(A,b,x,s));
+        lis_solver_get_iter(s,&first);
+        CHECK(!lis_precon_create(s,&fresh));                    /* FP64 */
+        CHECK(!lis_solver_set_option("-mfamg_sa_fp32 1",s));
+        lis_vector_set_all(0.,x);CHECK(!lis_solve_sequence(A,b,x,s));
+        lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
+        CHECK(status==0 && iter<=first+1);
+        CHECK(lis_precon_mfamg_sa_refreshes(s->sequence_precon)==step);
+        gap=cycle_gap(s,s->sequence_precon,fresh,A);
+        printf("binary32 cycle, scale %g: %d iterations, FP64 %d, gap %.1e\n",
+            scale[step],(int)iter,(int)first,gap);
+        CHECK(gap<=1e-4 && (step==4?gap<=1e-12:gap>1e-12));
+        lis_precon_destroy(fresh);fresh=NULL;
+    }
+    /* the matrix is unchanged, only the option */
+    memcpy(A->value,start,A->nnz*sizeof(double));
+    CHECK(!lis_matrix_mark_values_changed(A));
+    lis_vector_set_all(0.,x);CHECK(!lis_solve_sequence(A,b,x,s));
+    CHECK(!lis_solver_set_option("-mfamg_sa_fp32 0",s));
+    lis_vector_set_all(0.,x);CHECK(!lis_solve_sequence(A,b,x,s));
+    CHECK(!lis_precon_create(s,&fresh));
+    CHECK(cycle_gap(s,s->sequence_precon,fresh,A)<=1e-12);
+    ok=1;
+done:
+    if(fresh) lis_precon_destroy(fresh);
+    for(q=0;q<3;++q) if(z[q]) lis_vector_destroy(z[q]);
+    if(s) lis_solver_destroy(s);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    lis_matrix_destroy(A);free(start);
+    return ok;
+}
+
 /* Penalty contact without friction: every node of one layer is tied along an
  * inclined normal to four nodes of the next. Closes, stiffens and opens within
  * one pattern. With map, some unknowns are removed and nodes are labelled. */
@@ -583,6 +647,7 @@ int main(int argc,char **argv)
     ok&=thin(1.,16);
     ok&=thin(.2,35);
     ok&=slow();
+    ok&=single();
     ok&=refusals();
     puts(ok?"PASS: smoothed-aggregation MFAMG":"FAIL: smoothed-aggregation MFAMG");
     lis_finalize();
