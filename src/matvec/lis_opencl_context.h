@@ -334,7 +334,8 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     }
     lis_opencl_sa_release(&s->cl,p->sa_level,p->sa_inv,p->sa_pos);
     {
-        cl_kernel kernels[]={p->sa_spmv,p->sa_spmv_fp32,p->sa_smooth,p->sa_smooth_fp32,p->sa_dense,p->sa_scatter,p->sa_gather};
+        cl_kernel kernels[]={p->sa_spmv,p->sa_spmv_fp32,p->sa_smooth,p->sa_smooth_fp32,p->sa_dense,p->sa_scatter,p->sa_gather,
+            p->sa_to_single,p->sa_from_single};
         for(j=0;j<(int)(sizeof(kernels)/sizeof(kernels[0]));++j)
             if(kernels[j]) s->cl.clReleaseKernel(kernels[j]);
     }

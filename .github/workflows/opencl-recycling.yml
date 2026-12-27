@@ -116,6 +116,8 @@ jobs:
           for storage in fp64 fp32; do
             LIS_OPENCL_CG=1 LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1 LIS_OPENCL_MFAMG_CACHE=1 LIS_OPENCL_MFAMG_STORAGE=$storage /tmp/smoothed
           done
+          LIS_OPENCL_CG=1 LIS_OPENCL_MFAMG_NEAR_NULLSPACE=1 LIS_OPENCL_MFAMG_CACHE=1 LIS_OPENCL_MFAMG_CYCLE=fp32 /tmp/smoothed > /tmp/cycle.log 2>&1 || { cat /tmp/cycle.log; exit 1; }
+          grep -q 'whole cycle' /tmp/cycle.log
           for precision in fp32 mixed; do LIS_OPENCL_PRECISION=$precision /tmp/cg --recycle-$precision --require-resident; done
           LIS_OPENCL_TRIAL_MAXITER=1 /tmp/cg --recycle > /tmp/reject.log 2>&1
           cat /tmp/reject.log

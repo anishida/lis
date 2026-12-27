@@ -139,8 +139,8 @@ device memory stays in use until another hierarchy replaces it or
 
 When the finest level equals the system matrix, which excludes a node map that
 reorders the equations, the outer CG uses that level and the CSR form is no
-longer uploaded, with or without the option. With
-`LIS_OPENCL_MFAMG_STORAGE=fp32` the finest level then has FP64 values, too.
+longer uploaded, with or without the option. With binary32 coefficients the
+finest level then has FP64 values, too.
 
 Hex8 cantilever, n=571320, new values in every step, 13 iterations, whole step
 including the refresh on the host. PoCL on 2 CPU cores, so the ratio on a GPU
@@ -150,6 +150,26 @@ differs; no GPU has been measured.
 |---|---|---|---|
 | fp64 | 6.0 s | 5.4 s | 4.9 s |
 | fp32 | 6.3 s | 4.8 s | 4.5 s |
+
+## Single precision cycle on the device
+
+`LIS_OPENCL_MFAMG_STORAGE=fp32` stores the coefficients in binary32 but still
+computes in FP64. `LIS_OPENCL_MFAMG_CYCLE=fp32` runs the whole V-cycle in
+binary32, vectors included. The outer CG, its residual, the stopping test and
+the final check on the host stay in FP64. The right-hand side of the cycle is
+scaled by the norm of `b`. When coefficients leave the range 1e-15 to 1e15,
+only the storage is binary32. The default is FP64. The kernels are plain
+OpenCL C; the device still needs FP64 for the outer iteration.
+
+NVIDIA Quadro K1100M, driver 470, `LIS_OPENCL_MFAMG_CACHE=1`, new values in
+every step. Time per iteration, and per step including the refresh on 4
+threads of a Core i7-4800MQ. The iteration counts are the same.
+
+| matrix | fp64 | fp32 storage | fp32 cycle | CPU, `-mfamg_sa_fp32 1` |
+|---|---|---|---|---|
+| cantilever, n=90000 | 20.9 ms, 0.56 s | 19.4 ms, 0.54 s | 14.5 ms, 0.51 s | 0.46 s |
+| stiffness jumps, distorted, n=90000 | 32.7 ms, 1.14 s | 29.7 ms, 1.08 s | 24.7 ms, 1.00 s | 0.93 s |
+| thin plate, n=121200, 1e-6 | 30.4 ms, 3.56 s | 28.7 ms, 3.42 s | 21.8 ms, 2.74 s | 3.39 s |
 
 ## Slow convergence
 

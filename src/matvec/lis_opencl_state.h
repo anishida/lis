@@ -74,7 +74,7 @@ typedef struct {
  * the host hierarchy it was copied from, refreshes the values it holds. */
 typedef struct {
     unsigned long long id;
-    int refreshes,levels,fp32;
+    int refreshes,levels,fp32; /* fp32: 0 FP64, 1 binary32 coefficients, 2 the whole cycle */
     lis_opencl_sa_level level[LIS_MFAMG_SA_MAX_LEVELS];
     cl_mem inv,pos;
 } lis_opencl_sa_cache;
@@ -115,6 +115,8 @@ typedef struct {
     cl_kernel sa_spmv,sa_spmv_fp32,sa_smooth,sa_smooth_fp32,sa_dense;
     cl_mem sa_inv,sa_pos; /* sa_pos: system unknown -> slot, or NULL */
     cl_kernel sa_scatter,sa_gather;
+    cl_kernel sa_to_single,sa_from_single;
+    double sa_scale; /* brings the right-hand sides of the cycle to order one; 0: 1 */
     int sa_n,sa_refreshes,sa_fp32,sa_kept; /* sa_kept 1: taken over, 2: with new values */
     unsigned long long sa_id;
     size_t sa_calls,sa_outer_calls;

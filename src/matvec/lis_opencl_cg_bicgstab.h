@@ -89,6 +89,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     bytes=(size_t)n*sizeof(cl_double);
     candidate=malloc(bytes);
     if (!candidate) goto done;
+    s->amg.sa_scale=bnrm;
     if(spmv_tune || !lis_opencl_sa_serves(s,n)) {
         for (i=0;i<3;++i)
             if (!lis_opencl_reserve(s,i,sizes[i])) goto done;

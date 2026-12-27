@@ -6,7 +6,7 @@
  * work-item per scalar row. The cycle repeats lis_mfamg_sa_apply(). */
 #define LIS_SA_SIGMA 256
 /* binary32 keeps relative accuracy only inside its normal range. */
-static inline int lis_opencl_sa_narrow_ok(const double *v,size_t n)
+static inline int lis_opencl_sa_range_ok(const double *v,size_t n,double limit)
 {
     double top=0.;
     long long i;
@@ -14,7 +14,24 @@ static inline int lis_opencl_sa_narrow_ok(const double *v,size_t n)
 #pragma omp parallel for schedule(static) reduction(max:top)
 #endif
     for(i=0;i<(long long)n;++i) if(!(fabs(v[i])<=top)) top=fabs(v[i]);
-    return top>1e-30 && top<1e30;
+    return top>1./limit && top<limit;
+}
+static inline int lis_opencl_sa_narrow_ok(const double *v,size_t n)
+{ return lis_opencl_sa_range_ok(v,n,1e30); }
+/* Products and residuals have to fit, too, when the cycle runs in binary32. */
+static inline int lis_opencl_sa_single_ok(const lis_mfamg_sa *h)
+{
+    int k;
+    for(k=0;k<h->nlevels-1;++k) {
+        const lis_sa_level *a=&h->level[k];
+        const lis_sa_bsr *m[]={&a->A,&a->P,&a->R};
+        int i;
+        for(i=0;i<3;++i) if(!lis_opencl_sa_range_ok(m[i]->val,
+            (size_t)m[i]->ptr[m[i]->nr]*m[i]->br*m[i]->bc,1e15)) return 0;
+        if(!lis_opencl_sa_range_ok(a->dinv,(size_t)a->A.nr*a->A.br*a->A.br,1e15) ||
+           (a->patch && !lis_opencl_sa_range_ok(a->patch->inv,a->patch->at[a->patch->n],1e15))) return 0;
+    }
+    return lis_opencl_sa_range_ok(h->inv,(size_t)h->nd*h->nd,1e15);
 }
 
 /* Writes bytes into *mem, or into a new buffer when there is none that fits. */
@@ -201,6 +218,15 @@ static inline int lis_opencl_sa_smooth(lis_opencl_state *s,lis_opencl_sa_level *
     }
     return 1;
 }
+/* Between the FP64 vectors of the solver and the binary32 ones of level 0. */
+static inline int lis_opencl_sa_convert(lis_opencl_state *s,cl_kernel k,cl_int n,cl_double scale,
+    cl_mem from,cl_mem to)
+{
+    cl_int map=s->amg.sa_pos!=NULL;
+    cl_mem pos=map?s->amg.sa_pos:s->amg.sa_inv; /* any buffer: not read without a map */
+    return LIS_SA_ARG(0,n) && LIS_SA_ARG(1,map) && LIS_SA_ARG(2,scale) && LIS_SA_ARG(3,pos) &&
+        LIS_SA_ARG(4,from) && LIS_SA_ARG(5,to) && lis_opencl_sa_launch(s,k,(size_t)n);
+}
 /* Between system order and level 0 slots. Empty slots keep their zeros. */
 static inline int lis_opencl_sa_move(lis_opencl_state *s,cl_kernel k,cl_int n,cl_mem from,cl_mem to)
 {
@@ -213,7 +239,10 @@ static inline int lis_opencl_sa_apply(lis_opencl_state *s,int n,cl_mem input,cl_
     int i;
     cl_mem b,x,system=output;
     if(p->sa_n!=n) return 0;
-    if(p->sa_pos) {
+    if(p->sa_to_single) {
+        if(!lis_opencl_sa_convert(s,p->sa_to_single,n,p->sa_scale>0?p->sa_scale:1.,input,p->sa_level[0].b)) return 0;
+        input=p->sa_level[0].b;output=p->sa_level[0].x;
+    } else if(p->sa_pos) {
         if(!lis_opencl_sa_move(s,p->sa_scatter,n,input,p->sa_level[0].b)) return 0;
         input=p->sa_level[0].b;output=p->sa_level[0].x;
     }
@@ -239,7 +268,9 @@ static inline int lis_opencl_sa_apply(lis_opencl_state *s,int n,cl_mem input,cl_
            !lis_opencl_sa_product(s,&l->A,1.,b,-1.,x,l->r) ||
            !lis_opencl_sa_smooth(s,l,l->r,x,0)) return 0;
     }
-    if(p->sa_pos && !lis_opencl_sa_move(s,p->sa_gather,n,output,system)) return 0;
+    if(p->sa_from_single) {
+        if(!lis_opencl_sa_convert(s,p->sa_from_single,n,p->sa_scale>0?1./p->sa_scale:1.,output,system)) return 0;
+    } else if(p->sa_pos && !lis_opencl_sa_move(s,p->sa_gather,n,output,system)) return 0;
     ++p->sa_calls;
     return 1;
 }
@@ -283,7 +314,7 @@ static inline int lis_opencl_sa_set_values(lis_opencl_state *s,const lis_mfamg_s
     t=malloc((size_t)h->nd*h->nd*sizeof(double));
     if(!t) return 0;
     for(i=0;i<h->nd;++i) for(j=0;j<h->nd;++j) t[(size_t)j*h->nd+i]=h->inv[(size_t)i*h->nd+j];
-    ok=lis_opencl_sa_store(s,t,(size_t)h->nd*h->nd,0,0,&p->sa_inv);
+    ok=lis_opencl_sa_store(s,t,(size_t)h->nd*h->nd,fp32==2,fp32==2,&p->sa_inv);
     free(t);
     return ok;
 }
@@ -295,18 +326,25 @@ static inline int lis_opencl_sa_setup(lis_opencl_state *s,lis_mfamg_sa *h,int ou
 {
     static const char *const names[]={"lis_sa_spmv","lis_sa_spmv_fp32","lis_sa_smooth","lis_sa_smooth_fp32","lis_sa_dense",
         "lis_sa_scatter","lis_sa_gather"};
+    static const char *const single[]={"lis_sa_spmv","lis_sa_spmv_single","lis_sa_smooth","lis_sa_smooth_single",
+        "lis_sa_dense_single","lis_sa_to_single","lis_sa_from_single"};
     lis_opencl_amg *p=&s->amg;
     cl_kernel *kernels[]={&p->sa_spmv,&p->sa_spmv_fp32,&p->sa_smooth,&p->sa_smooth_fp32,&p->sa_dense,
         &p->sa_scatter,&p->sa_gather};
+    cl_kernel *single_kernels[]={&p->sa_spmv,&p->sa_spmv_fp32,&p->sa_smooth,&p->sa_smooth_fp32,&p->sa_dense,
+        &p->sa_to_single,&p->sa_from_single};
     const char *storage=getenv("LIS_OPENCL_MFAMG_STORAGE");
+    const char *cycle=getenv("LIS_OPENCL_MFAMG_CYCLE");
     int fp32=storage && !strcmp(storage,"fp32"),i,k,narrow=0,same=0;
     cl_int err;
     lis_opencl_sa_cache *c=&s->sa_cache;
     if(h->level[0].zone) return 0; /* the contact zone is solved on the host */
     if(h->nlevels<1 || h->nlevels>LIS_MFAMG_SA_MAX_LEVELS) return 0;
-    for(i=0;i<(h->pos?7:5);++i) {
-        *kernels[i]=lis_opencl_optional_kernel(s,names[i],&err);
-        if(err!=CL_SUCCESS || !*kernels[i]) return 0;
+    if(cycle && !strcmp(cycle,"fp32")) fp32=lis_opencl_sa_single_ok(h)?2:1;
+    for(i=0;i<(h->pos || fp32==2?7:5);++i) {
+        cl_kernel *to=fp32==2?single_kernels[i]:kernels[i];
+        *to=lis_opencl_optional_kernel(s,fp32==2?single[i]:names[i],&err);
+        if(err!=CL_SUCCESS || !*to) return 0;
     }
     p->sa_levels=h->nlevels;p->sa_degree=h->degree;p->sa_n=h->n;
 #ifdef LIS_CL_CONTEXT_CACHE
@@ -331,15 +369,15 @@ static inline int lis_opencl_sa_setup(lis_opencl_state *s,lis_mfamg_sa *h,int ou
         const lis_sa_level *a=&h->level[k];
         lis_opencl_sa_level *l=&p->sa_level[k];
         int last=k==h->nlevels-1;
-        size_t n=(size_t)a->A.nr*a->A.br,bytes=n*sizeof(double);
+        size_t n=(size_t)a->A.nr*a->A.br,bytes=n*(fp32==2?sizeof(float):sizeof(double));
         cl_mem *work[]={&l->r,&l->z,&l->b,&l->x};
         l->n=(int)n;
-        for(i=last?2:0;i<(k || h->pos?4:2);++i) {
+        for(i=last?2:0;i<(k || h->pos || fp32==2?4:2);++i) {
             *work[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
             if(err!=CL_SUCCESS || !*work[i]) return 0;
         }
         if(!k && h->pos) { /* zero the slots that no unknown writes */
-            double *zero=calloc(n,sizeof(double));
+            void *zero=calloc(1,bytes);
             int ok=zero && s->cl.clEnqueueWriteBuffer(s->queue,l->b,CL_TRUE,0,bytes,zero,0,NULL,NULL)==CL_SUCCESS;
             free(zero);
             p->sa_pos=lis_opencl_const_buffer(s,(size_t)h->n*sizeof(int),h->pos);
@@ -348,7 +386,7 @@ static inline int lis_opencl_sa_setup(lis_opencl_state *s,lis_mfamg_sa *h,int ou
     }
     if(!lis_opencl_sa_set_values(s,h,fp32,outer,&narrow)) return 0;
     if(lis_opencl_verbose())
-        fprintf(stderr,"LIS OpenCL: MFAMG levels=%d smoothed aggregation degree=%d dense=%d complexity=%.2f (binary32 levels: %d)\n",
-                h->nlevels,h->degree,h->nd,h->complexity,narrow);
+        fprintf(stderr,"LIS OpenCL: MFAMG levels=%d smoothed aggregation degree=%d dense=%d complexity=%.2f (binary32 levels: %d%s)\n",
+                h->nlevels,h->degree,h->nd,h->complexity,narrow,fp32==2?", whole cycle":"");
     return 1;
 }
