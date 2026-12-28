@@ -199,6 +199,24 @@ lis_matrix_connected_components(
         err = lis_precon_row_source_get(&row,i);
         if(err) goto cleanup;
 
+        /* Ascending without duplicates, as assembled by most codes: no copy.
+         * Nearly all neighbours are in the component already. */
+        for(k=1;k<row.nnz && row.index[k-1]<row.index[k];k++) ;
+        if(k>=row.nnz && (row.nnz<=0 ||
+           (row.index[0]>=0 && row.index[row.nnz-1]<active->n)))
+        {
+            root = lis_matrix_graph_find(parent,i);
+            for(k=0;k<row.nnz;k++)
+            {
+                if(parent[row.index[k]]==root ||
+                   !(lis_matrix_graph_scalar_abs(row.value[k])>drop_tolerance))
+                    continue;
+                lis_matrix_graph_union(parent,rank,i,row.index[k]);
+                root = lis_matrix_graph_find(parent,i);
+            }
+            continue;
+        }
+
         if(row.nnz>entry_capacity)
         {
             LIS_MATRIX_GRAPH_ENTRY *tmp;

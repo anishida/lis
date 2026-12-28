@@ -353,6 +353,14 @@ static int lis_sa_matches_csr(const lis_sa_bsr *m,int n,const int *ptr,const int
     return !bad;
 }
 
+static void lis_sa_eliminate(double *a,double *inv,int n,int k,int i)
+{
+    double f=a[i*n+k];
+    int j;
+    if(i==k || f==0) return;
+    for(j=k;j<n;++j) a[i*n+j]-=f*a[k*n+j];
+    for(j=0;j<n;++j) inv[i*n+j]-=f*inv[k*n+j];
+}
 /* Gauss-Jordan with partial pivoting; a is destroyed. */
 static int lis_sa_invert(double *a,double *inv,int n)
 {
@@ -369,13 +377,15 @@ static int lis_sa_invert(double *a,double *inv,int n)
         }
         { double d=1/a[k*n+k];for(j=0;j<n;++j) { a[k*n+j]*=d;inv[k*n+j]*=d; } }
 #ifdef _OPENMP
-#pragma omp parallel for private(j) schedule(static) if(n>128)
-#endif
-        for(i=0;i<n;++i) if(i!=k && a[i*n+k]!=0) {
-            double f=a[i*n+k];
-            for(j=k;j<n;++j) a[i*n+j]-=f*a[k*n+j];
-            for(j=0;j<n;++j) inv[i*n+j]-=f*inv[k*n+j];
+        /* No region at all for the small blocks inverted within one: even a
+         * team of one thread is set up and torn down at every pivot. */
+        if(n>128 && !omp_in_parallel()) {
+#pragma omp parallel for schedule(static)
+            for(i=0;i<n;++i) lis_sa_eliminate(a,inv,n,k,i);
+            continue;
         }
+#endif
+        for(i=0;i<n;++i) lis_sa_eliminate(a,inv,n,k,i);
     }
     return 1;
 }
