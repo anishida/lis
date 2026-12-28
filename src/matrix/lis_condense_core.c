@@ -20,9 +20,6 @@ struct lis_sc_plan {
     double pivot_tol;
 };
 
-typedef struct { size_t block, phys; } link_pair;
-typedef struct { size_t row, col; } matrix_pair;
-
 static int size_mul(size_t a, size_t b, size_t *out) {
     if (a && b > SIZE_MAX/a) return 0;
     *out = a*b;
@@ -50,15 +47,9 @@ static void *calloc_n(size_t n, size_t item) {
 #endif
     return calloc(n ? n : 1, item);
 }
-static int compare_link(const void *ap, const void *bp) {
-    const link_pair *a=ap, *b=bp;
-    if(a->block!=b->block) return (a->block>b->block)-(a->block<b->block);
-    return (a->phys>b->phys)-(a->phys<b->phys);
-}
-static int compare_pair(const void *ap, const void *bp) {
-    const matrix_pair *a=ap, *b=bp;
-    if(a->row!=b->row) return (a->row>b->row)-(a->row<b->row);
-    return (a->col>b->col)-(a->col<b->col);
+static int compare_size(const void *ap, const void *bp) {
+    const size_t a=*(const size_t*)ap, b=*(const size_t*)bp;
+    return (a>b)-(a<b);
 }
 
 static lis_sc_status check_csr(const lis_sc_csr *a) {
@@ -161,85 +152,119 @@ static lis_sc_status check_locality(const lis_sc_plan *p) {
     return LIS_SC_OK;
 }
 
+/* Physical unknowns coupled to each block, ascending. Neighbors are structural, not
+ * numerical: an explicitly stored zero can become nonzero during a Newton update
+ * without a change of the sparsity pattern. Keep its potential Schur fill. */
 static lis_sc_status build_neighbors(lis_sc_plan *p) {
-    size_t k,i,count=0,cap=p->a.nnz,unique=0,b;
-    link_pair *ls=(link_pair*)calloc_n(cap,sizeof(link_pair));
-    if(!ls)return LIS_SC_OUT_OF_MEMORY;
+    size_t b,i,k,total=0,unique=0;
+    size_t *start=(size_t*)calloc_n(p->nb+1,sizeof(size_t));
+    size_t *fill=(size_t*)calloc_n(p->nb,sizeof(size_t));
+    size_t *seen=(size_t*)calloc_n(p->nb,sizeof(size_t));   /* 1 + last row */
+    size_t *mark=(size_t*)calloc_n(p->nphys,sizeof(size_t)); /* 1 + last block */
+    size_t *list=NULL;
+    lis_sc_status st=LIS_SC_OUT_OF_MEMORY;
+    if(!start||!fill||!seen||!mark)goto done;
+    /* Room for the columns of the block rows and the rows that refer to the block. */
     for(i=0;i<p->a.n;i++){
         size_t bi=p->block_of[i];
         for(k=p->a.rowptr[i];k<p->a.rowptr[i+1];k++){
             size_t j=p->a.colind[k],bj=p->block_of[j];
-            /* Neighbors are structural, not numerical: an explicitly stored
-             * zero can become nonzero during a Newton update without a
-             * sparsity-pattern change.  Keep its potential Schur fill. */
-            if(bi!=SIZE_MAX && bj==SIZE_MAX){ls[count].block=bi;ls[count++].phys=p->full2u[j];}
-            else if(bi==SIZE_MAX && bj!=SIZE_MAX){ls[count].block=bj;ls[count++].phys=p->full2u[i];}
+            if(bi!=SIZE_MAX && bj==SIZE_MAX){
+                if(mark[p->full2u[j]]!=bi+1){mark[p->full2u[j]]=bi+1;fill[bi]++;}
+            }else if(bi==SIZE_MAX && bj!=SIZE_MAX && seen[bj]!=i+1){seen[bj]=i+1;fill[bj]++;}
         }
     }
-    qsort(ls,count,sizeof(link_pair),compare_link);
-    p->neighbors_ptr=(size_t*)calloc_n(p->nb+1,sizeof(size_t));
-    p->neighbors=(size_t*)calloc_n(count,sizeof(size_t));
-    if(!p->neighbors_ptr||!p->neighbors){free(ls);return LIS_SC_OUT_OF_MEMORY;}
-    k=0;
     for(b=0;b<p->nb;b++){
-        p->neighbors_ptr[b]=unique;
-        while(k<count&&ls[k].block==b){
-            if(unique==p->neighbors_ptr[b]||ls[k].phys!=p->neighbors[unique-1])
-                p->neighbors[unique++]=ls[k].phys;
-            k++;
+        start[b]=total;total+=fill[b]; /* at most nnz */
+        fill[b]=start[b];seen[b]=0;
+    }
+    start[p->nb]=total;
+    list=(size_t*)calloc_n(total,sizeof(size_t));
+    p->neighbors_ptr=(size_t*)calloc_n(p->nb+1,sizeof(size_t));
+    if(!list||!p->neighbors_ptr)goto done;
+    memset(mark,0,p->nphys*sizeof(size_t));
+    for(i=0;i<p->a.n;i++){
+        size_t bi=p->block_of[i];
+        for(k=p->a.rowptr[i];k<p->a.rowptr[i+1];k++){
+            size_t j=p->a.colind[k],bj=p->block_of[j];
+            if(bi!=SIZE_MAX && bj==SIZE_MAX){
+                if(mark[p->full2u[j]]!=bi+1){mark[p->full2u[j]]=bi+1;list[fill[bi]++]=p->full2u[j];}
+            }else if(bi==SIZE_MAX && bj!=SIZE_MAX && seen[bj]!=i+1){
+                seen[bj]=i+1;list[fill[bj]++]=p->full2u[i];
+            }
         }
+    }
+    for(b=0;b<p->nb;b++){
+        size_t first=unique;
+        qsort(list+start[b],start[b+1]-start[b],sizeof(size_t),compare_size);
+        p->neighbors_ptr[b]=first;
+        for(k=start[b];k<start[b+1];k++)
+            if(unique==first||list[k]!=list[unique-1])list[unique++]=list[k];
     }
     p->neighbors_ptr[p->nb]=unique;
-    free(ls);
-    return LIS_SC_OK;
+    p->neighbors=(size_t*)calloc_n(unique,sizeof(size_t));
+    if(!p->neighbors)goto done;
+    memcpy(p->neighbors,list,unique*sizeof(size_t));
+    st=LIS_SC_OK;
+done:
+    free(start);free(fill);free(seen);free(mark);free(list);
+    return st;
 }
 
+/* Row i of the condensed pattern: the entries of A between physical unknowns, the
+ * diagonal, and all neighbors of every block that is coupled to i. */
 static lis_sc_status build_symbolic(lis_sc_plan *p){
-    size_t i,j,k,b,ntr=0,cap=p->nphys,uniq=0;
-    matrix_pair *tr;
-    size_t *rowptr=NULL,*colind=NULL;
+    size_t i,j,k,b,at=0,links=p->neighbors_ptr[p->nb];
+    int pass;
+    size_t *mark=(size_t*)calloc_n(p->nphys,sizeof(size_t));
+    size_t *ptr=(size_t*)calloc_n(p->nphys+1,sizeof(size_t)); /* blocks of each row */
+    size_t *blk=(size_t*)calloc_n(links,sizeof(size_t));
+    size_t *rowptr=(size_t*)calloc_n(p->nphys+1,sizeof(size_t)),*colind=NULL;
     double *values=NULL;
-    for(i=0;i<p->nphys;i++){
-        size_t row=p->u2full[i];
-        for(k=p->a.rowptr[row];k<p->a.rowptr[row+1];k++)
-            if(p->full2u[p->a.colind[k]]!=SIZE_MAX){if(!size_add(cap,1,&cap))return LIS_SC_SIZE;}
+    if(!mark||!ptr||!blk||!rowptr)goto fail;
+    for(k=0;k<links;k++)ptr[p->neighbors[k]+1]++;
+    for(i=0;i<p->nphys;i++)ptr[i+1]+=ptr[i];
+    for(b=0;b<p->nb;b++)for(k=p->neighbors_ptr[b];k<p->neighbors_ptr[b+1];k++){
+        i=p->neighbors[k];blk[ptr[i]+mark[i]++]=b;
     }
-    for(b=0;b<p->nb;b++){
-        size_t nu=p->neighbors_ptr[b+1]-p->neighbors_ptr[b],sq;
-        if(!size_mul(nu,nu,&sq)||!size_add(cap,sq,&cap))return LIS_SC_SIZE;
-    }
-    tr=(matrix_pair*)calloc_n(cap,sizeof(matrix_pair));
-    if(!tr)return LIS_SC_OUT_OF_MEMORY;
-    for(i=0;i<p->nphys;i++){
-        size_t row=p->u2full[i];
-        tr[ntr++]=(matrix_pair){i,i}; /* structural diagonal */
-        for(k=p->a.rowptr[row];k<p->a.rowptr[row+1];k++){
-            j=p->full2u[p->a.colind[k]];
-            if(j!=SIZE_MAX)tr[ntr++]=(matrix_pair){i,j};
+    /* Pass 0 counts, pass 1 stores. mark holds the stamp of the last row. */
+    for(pass=0;pass<2;pass++){
+        memset(mark,0,p->nphys*sizeof(size_t));
+        for(at=0,i=0;i<p->nphys;i++){
+            size_t row=p->u2full[i],from=at;
+            int sorted=1;
+#define LIS_SC_ADD(c) do{ if(mark[c]!=i+1){ mark[c]=i+1; \
+        if(pass){ if(at>from&&colind[at-1]>(c))sorted=0; colind[at]=(c); } \
+        if(!size_add(at,1,&at))goto too_large; } }while(0)
+            for(k=p->a.rowptr[row];k<p->a.rowptr[row+1];k++){
+                j=p->full2u[p->a.colind[k]];
+                if(j!=SIZE_MAX)LIS_SC_ADD(j);
+            }
+            LIS_SC_ADD(i);
+            for(k=ptr[i];k<ptr[i+1];k++)
+                for(j=p->neighbors_ptr[blk[k]];j<p->neighbors_ptr[blk[k]+1];j++)
+                    LIS_SC_ADD(p->neighbors[j]);
+#undef LIS_SC_ADD
+            if(pass){
+                if(!sorted)qsort(colind+from,at-from,sizeof(size_t),compare_size);
+                rowptr[i+1]=at;
+            }
+        }
+        if(!pass){
+            colind=(size_t*)calloc_n(at,sizeof(size_t));
+            values=(double*)calloc_n(at,sizeof(double));
+            if(!colind||!values)goto fail;
         }
     }
-    for(b=0;b<p->nb;b++){
-        for(i=p->neighbors_ptr[b];i<p->neighbors_ptr[b+1];i++)
-          for(j=p->neighbors_ptr[b];j<p->neighbors_ptr[b+1];j++)
-            tr[ntr++]=(matrix_pair){p->neighbors[i],p->neighbors[j]};
-    }
-    qsort(tr,ntr,sizeof(matrix_pair),compare_pair);
-    for(k=0;k<ntr;k++)
-        if(!k||compare_pair(&tr[k],&tr[k-1])!=0) uniq++;
-    rowptr=(size_t*)calloc_n(p->nphys+1,sizeof(size_t));
-    colind=(size_t*)calloc_n(uniq,sizeof(size_t));
-    values=(double*)calloc_n(uniq,sizeof(double));
-    if(!rowptr||!colind||!values){free(tr);free(rowptr);free(colind);free(values);return LIS_SC_OUT_OF_MEMORY;}
-    size_t at=0;
-    for(k=0;k<ntr;k++) if(!k||compare_pair(&tr[k],&tr[k-1])!=0){
-        size_t r=tr[k].row;
-        colind[at++]=tr[k].col;
-        rowptr[r+1]++;
-    }
-    for(i=0;i<p->nphys;i++)rowptr[i+1]+=rowptr[i];
-    free(tr);
-    p->s=(lis_sc_csr){p->nphys,uniq,rowptr,colind,values};
+    free(mark);free(ptr);free(blk);
+    p->s=(lis_sc_csr){p->nphys,at,rowptr,colind,values};
     return LIS_SC_OK;
+too_large:
+    free(mark);free(ptr);free(blk);free(rowptr);free(colind);free(values);
+    return LIS_SC_SIZE;
+fail:
+    free(mark);free(ptr);free(blk);free(rowptr);free(colind);free(values);
+    return LIS_SC_OUT_OF_MEMORY;
 }
 
 /* Complete pivoting: PAQ=LU. pr and pc track original row/col indices. */
@@ -288,15 +313,17 @@ static lis_sc_status solve_gecp(size_t n,const double *lu,const size_t *pr,
 }
 
 static lis_sc_status build_numeric(lis_sc_plan *p){
-    size_t b,i,j,k,nlu=0;
+    size_t b,i,j,k,nlu=0,mmax=0,numax=0,entries;
+    double *kuq,*kqu,*w,*rhs,*sol,*work,*row;
     lis_sc_status st;
-    /* Copy Kuu into structural Schur. */
+    /* Copy Kuu into structural Schur. Both rows ascend. */
     for(i=0;i<p->nphys;i++){
-        size_t full=p->u2full[i];
+        size_t full=p->u2full[i],pos=p->s.rowptr[i],end=p->s.rowptr[i+1];
         for(k=p->a.rowptr[full];k<p->a.rowptr[full+1];k++){
             size_t fcol=p->full2u[p->a.colind[k]];
-            if(fcol!=SIZE_MAX){size_t pos=csr_find(&p->s,i,fcol);
-                if(pos==SIZE_MAX)return LIS_SC_BAD_CSR;
+            if(fcol!=SIZE_MAX){
+                while(pos<end&&p->s.colind[pos]<fcol)pos++;
+                if(pos>=end||p->s.colind[pos]!=fcol)return LIS_SC_BAD_CSR;
                 ((double*)p->s.values)[pos]+=p->a.values[k];}
         }
     }
@@ -311,66 +338,75 @@ static lis_sc_status build_numeric(lis_sc_plan *p){
     }
     p->lu=(double*)calloc_n(nlu,sizeof(double));
     if(!p->lu)return LIS_SC_OUT_OF_MEMORY;
+    /* One workspace for the largest block. */
+    for(b=0;b<p->nb;b++){
+        size_t m=p->block_ptr[b+1]-p->block_ptr[b],nu=p->neighbors_ptr[b+1]-p->neighbors_ptr[b];
+        if(m>mmax)mmax=m;
+        if(nu>numax)numax=nu;
+    }
+    if(!size_mul(mmax,numax,&entries)||!size_mul(entries,3,&k)||!size_mul(mmax,3,&i)||
+       !size_add(k,i,&k)||!size_add(k,numax,&k))return LIS_SC_SIZE;
+    kuq=(double*)calloc_n(k,sizeof(double));
+    if(!kuq)return LIS_SC_OUT_OF_MEMORY;
+    kqu=kuq+entries;w=kqu+entries;rhs=w+entries;sol=rhs+mmax;work=sol+mmax;row=work+mmax;
+    st=LIS_SC_OK;
     for(b=0;b<p->nb;b++){
         size_t start=p->block_ptr[b],m=p->block_ptr[b+1]-start;
         size_t from=p->neighbors_ptr[b],nu=p->neighbors_ptr[b+1]-from;
-        double *lu=p->lu+p->lu_ptr[b],*kuq=NULL,*kqu=NULL,*rhs=NULL,*sol=NULL,*work=NULL;
+        const size_t *nb=p->neighbors+from;
+        double *lu=p->lu+p->lu_ptr[b];
         size_t *pr=p->piv_r+start,*pc=p->piv_c+start;
-        size_t entries;
-        if(nu){
-            if(!size_mul(m,nu,&entries))return LIS_SC_SIZE;
-            kuq=(double*)calloc_n(entries,sizeof(double));
-            kqu=(double*)calloc_n(entries,sizeof(double));
-            rhs=(double*)calloc_n(m,sizeof(double));
-            sol=(double*)calloc_n(m,sizeof(double));
-            work=(double*)calloc_n(m,sizeof(double));
-            if(!kuq||!kqu||!rhs||!sol||!work){st=LIS_SC_OUT_OF_MEMORY;goto fail_block;}
-        }
+        memset(kuq,0,m*nu*sizeof(double));memset(kqu,0,m*nu*sizeof(double));
+        /* Columns of a row and neighbors both ascend: walk them together. */
         for(i=0;i<m;i++){
-            size_t full=p->block_dof[start+i];
+            size_t full=p->block_dof[start+i],off=0;
             for(k=p->a.rowptr[full];k<p->a.rowptr[full+1];k++){
                 size_t col=p->a.colind[k];
                 if(p->block_of[col]==b)lu[i*m+p->local_of[col]]=p->a.values[k];
                 else if(p->full2u[col]!=SIZE_MAX){
-                    size_t off=from, hi=from+nu, phys=p->full2u[col];
-                    while(off<hi){size_t mid=off+(hi-off)/2;
-                        if(p->neighbors[mid]<phys)off=mid+1;else hi=mid;}
-                    if(off>=from+nu||p->neighbors[off]!=phys){st=LIS_SC_BAD_CSR;goto fail_block;}
-                    kqu[i*nu+off-from]=p->a.values[k];
+                    size_t phys=p->full2u[col];
+                    while(off<nu&&nb[off]<phys)off++;
+                    if(off>=nu||nb[off]!=phys){st=LIS_SC_BAD_CSR;goto done;}
+                    kqu[i*nu+off]=p->a.values[k];
                 }
             }
         }
         st=factor_gecp(m,lu,pr,pc,p->pivot_tol);
-        if(st!=LIS_SC_OK)goto fail_block;
+        if(st!=LIS_SC_OK)goto done;
         /* Build Kuq independently, handling structurally nonsymmetric matrices. */
         for(i=0;i<nu;i++){
-            size_t full=p->u2full[p->neighbors[from+i]];
+            size_t full=p->u2full[nb[i]];
             for(j=0;j<m;j++){
                 size_t pos=csr_find(&p->a,full,p->block_dof[start+j]);
                 if(pos!=SIZE_MAX)kuq[i*m+j]=p->a.values[pos];
             }
         }
+        /* w = inverse(Kqq)*Kqu, by columns, then S -= Kuq*w by rows. */
         for(j=0;j<nu;j++){
             for(i=0;i<m;i++)rhs[i]=kqu[i*nu+j];
             st=solve_gecp(m,lu,pr,pc,rhs,sol,work);
-            if(st!=LIS_SC_OK)goto fail_block;
-            for(i=0;i<nu;i++){
-                double dot=0;
-                for(k=0;k<m;k++)dot+=kuq[i*m+k]*sol[k];
-                if(!isfinite(dot)){st=LIS_SC_NONFINITE;goto fail_block;}
-                size_t row=p->neighbors[from+i],col=p->neighbors[from+j];
-                size_t pos=csr_find(&p->s,row,col);
-                if(pos==SIZE_MAX){st=LIS_SC_BAD_CSR;goto fail_block;}
-                ((double*)p->s.values)[pos]-=dot;
-                if(!isfinite(p->s.values[pos])){st=LIS_SC_NONFINITE;goto fail_block;}
+            if(st!=LIS_SC_OK)goto done;
+            for(i=0;i<m;i++)w[i*nu+j]=sol[i];
+        }
+        for(i=0;i<nu;i++){
+            size_t pos=p->s.rowptr[nb[i]],end=p->s.rowptr[nb[i]+1];
+            for(j=0;j<nu;j++)row[j]=0;
+            for(k=0;k<m;k++){
+                const double f=kuq[i*m+k],*wk=w+k*nu;
+                for(j=0;j<nu;j++)row[j]+=f*wk[j];
+            }
+            for(j=0;j<nu;j++){
+                while(pos<end&&p->s.colind[pos]<nb[j])pos++;
+                if(pos>=end||p->s.colind[pos]!=nb[j]){st=LIS_SC_BAD_CSR;goto done;}
+                if(!isfinite(row[j])){st=LIS_SC_NONFINITE;goto done;}
+                ((double*)p->s.values)[pos]-=row[j];
+                if(!isfinite(p->s.values[pos])){st=LIS_SC_NONFINITE;goto done;}
             }
         }
-        st=LIS_SC_OK;
-fail_block:
-        free(kuq);free(kqu);free(rhs);free(sol);free(work);
-        if(st!=LIS_SC_OK)return st;
     }
-    return LIS_SC_OK;
+done:
+    free(kuq);
+    return st;
 }
 
 /* Clone only the symbolic state for a same-pattern numerical update.

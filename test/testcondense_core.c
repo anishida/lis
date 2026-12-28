@@ -291,6 +291,54 @@ static void test_numeric_pattern_reuse(void){
 
 static unsigned rndstate=0xC0FFEEu;
 static unsigned rng(void){rndstate=rndstate*1664525u+1013904223u;return rndstate;}
+/* The condensed pattern against its definition: entries between physical unknowns,
+ * the diagonal, and all pairs of neighbors of a block. Values may be zero. */
+static void test_condensed_pattern(void){
+    unsigned int state=2024,trial;
+#define RND() (state=state*1664525u+1013904223u,(state>>16)&0x7fff)
+    for(trial=0;trial<400;trial++){
+        enum { M=12 };
+        /* Two blocks, interleaved with the physical unknowns. */
+        static const size_t bp[3]={0,2,5},bd[5]={7,1,10,4,3};
+        static const int block[M]={-1,0,-1,1,1,-1,-1,0,-1,-1,1,-1};
+        lis_sc_blocks B={2,bp,bd};
+        size_t rp[M+1]={0},ci[M*M],i,j,b,nz=0,wrong=0;
+        double v[M*M];
+        int has[M][M],near[2][M]={{0}};
+        lis_sc_csr a={M,0,rp,ci,v};
+        lis_sc_plan *p=NULL;
+        for(i=0;i<M;i++){
+            for(j=0;j<M;j++){
+                has[i][j]=i==j?block[i]>=0||RND()%4!=0:RND()%100<10+trial%60;
+                if(block[i]>=0&&block[j]>=0&&block[i]!=block[j])has[i][j]=0;
+                if(!has[i][j])continue;
+                ci[nz]=j;v[nz++]=i==j?20:RND()%5?1+(double)(RND()%9)/9:0;
+                if(block[i]>=0&&block[j]<0)near[block[i]][j]=1;
+                if(block[j]>=0&&block[i]<0)near[block[j]][i]=1;
+            }
+            rp[i+1]=nz;
+        }
+        a.nnz=nz;
+        CHECK(lis_sc_build(&p,&a,&B,LIS_SC_FULL,1e-13)==LIS_SC_OK);
+        if(p){
+            const lis_sc_csr *S=lis_sc_matrix(p);
+            const size_t *map=lis_sc_physical_to_full(p);
+            for(i=0;i<S->n;i++){
+                size_t k=S->rowptr[i];
+                for(j=0;j<S->n;j++){
+                    int want=i==j||has[map[i]][map[j]];
+                    for(b=0;b<2;b++)want|=near[b][map[i]]&&near[b][map[j]];
+                    if(want&&(k>=S->rowptr[i+1]||S->colind[k++]!=j))wrong++;
+                }
+                if(k!=S->rowptr[i+1])wrong++;
+            }
+            CHECK(wrong==0);
+        }
+        lis_sc_free(p);
+    }
+#undef RND
+}
+
 static void randomized_properties(void){
     for(size_t seed=0;seed<100;seed++){
         size_t n=8+(rng()%19),nb=1+(rng()%3),nq=nb+(rng()%3);
@@ -348,6 +396,7 @@ static void randomized_properties(void){
 
 int main(void){
     randomized_properties();
+    test_condensed_pattern();
     test_numeric_pattern_reuse();
     exercise_mixed(0,0);exercise_mixed(1,0);exercise_mixed(1,1);
     test_one_way();test_atomic_errors();test_no_internal();
