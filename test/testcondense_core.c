@@ -339,6 +339,52 @@ static void test_condensed_pattern(void){
 #undef RND
 }
 
+/* One physical unknown shared by many blocks, so its row is long, and blocks of very
+ * different size and number of neighbors. Checked with S = Kuu - Kuq*inverse(Kqq)*Kqu,
+ * where every Kqq is a multiple of the identity, for two sets of values. */
+static void test_long_rows(void){
+    enum { SMALL=600, PHYS=301, N=PHYS+SMALL+40+2 };
+    /* physical: 0 hub, 1..300. blocks: SMALL of one unknown (hub, 1+b%300), one of 40
+     * unknowns (hub), one of 2 unknowns (all physical ones). */
+    size_t *bp=calloc(SMALL+3,sizeof(*bp)),*bd=calloc(N,sizeof(*bd)),b,i,j,wrong=0,step;
+    double *D=calloc((size_t)N*N,sizeof(*D)),*want=calloc((size_t)PHYS*PHYS,sizeof(*want));
+    lis_sc_plan *p=NULL;
+    if(!bp||!bd||!D||!want)exit(2);
+    for(i=0;i<N-PHYS;i++)bd[i]=PHYS+i;
+    for(b=0;b<=SMALL;b++)bp[b]=b;
+    bp[SMALL+1]=SMALL+40;bp[SMALL+2]=SMALL+42;
+    for(step=0;step<2;step++){
+        lis_sc_csr a;
+        lis_sc_blocks B={SMALL+2,bp,bd};
+        double c=step?0.5:0.25;
+        memset(D,0,(size_t)N*N*sizeof(*D));
+        for(i=0;i<N;i++)D[i*N+i]=i<PHYS?4096:8;
+#define LINK(q,u) (D[(q)*N+(u)]=c,D[(u)*N+(q)]=2*c)
+        for(b=0;b<SMALL;b++){LINK(PHYS+b,0);LINK(PHYS+b,1+b%300);}
+        for(i=0;i<40;i++)LINK(PHYS+SMALL+i,0);
+        for(i=0;i<2;i++)for(j=0;j<PHYS;j++)LINK(PHYS+SMALL+40+i,j);
+#undef LINK
+        for(i=0;i<PHYS;i++)for(j=0;j<PHYS;j++){
+            /* internal unknowns linked to both i and j */
+            double both=2;
+            if(!i&&!j)both+=SMALL+40;
+            else if(!i||!j||i==j)both+=SMALL/300;
+            want[i*PHYS+j]=(i==j?4096:0)-both*2*c*c/8;
+        }
+        csr_from_dense(N,D,&a);
+        CHECK(lis_sc_build(&p,&a,&B,step?LIS_SC_NUMERIC:LIS_SC_FULL,1e-13)==LIS_SC_OK);
+        if(p){
+            const lis_sc_csr *S=lis_sc_matrix(p);
+            CHECK(S->n==PHYS && S->nnz==(size_t)PHYS*PHYS);
+            for(i=0;i<S->n;i++)for(j=S->rowptr[i];j<S->rowptr[i+1];j++)
+                if(S->values[j]!=want[i*PHYS+S->colind[j]])wrong++; /* exact in binary */
+        }
+        csr_free(&a);
+    }
+    CHECK(wrong==0);
+    lis_sc_free(p);
+    free(bp);free(bd);free(D);free(want);
+}
 static void randomized_properties(void){
     for(size_t seed=0;seed<100;seed++){
         size_t n=8+(rng()%19),nb=1+(rng()%3),nq=nb+(rng()%3);
@@ -397,6 +443,7 @@ static void randomized_properties(void){
 int main(void){
     randomized_properties();
     test_condensed_pattern();
+    test_long_rows();
     test_numeric_pattern_reuse();
     exercise_mixed(0,0);exercise_mixed(1,0);exercise_mixed(1,1);
     test_one_way();test_atomic_errors();test_no_internal();

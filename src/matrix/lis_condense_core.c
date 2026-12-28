@@ -93,9 +93,13 @@ void lis_sc_free(lis_sc_plan *p) {
     free(p->lu_ptr);free(p->piv_r);free(p->piv_c);free(p->lu);free(p);
 }
 
-static size_t csr_find(const lis_sc_csr *a,size_t row,size_t col) {
-    size_t lo=a->rowptr[row],hi=a->rowptr[row+1];
+/* First entry in lo..hi-1 with a column of at least col, hi if there is none. */
+static size_t csr_lower(const lis_sc_csr *a,size_t lo,size_t hi,size_t col) {
     while(lo<hi){size_t mid=lo+(hi-lo)/2;if(a->colind[mid]<col)lo=mid+1;else hi=mid;}
+    return lo;
+}
+static size_t csr_find(const lis_sc_csr *a,size_t row,size_t col) {
+    size_t lo=csr_lower(a,a->rowptr[row],a->rowptr[row+1],col);
     return (lo<a->rowptr[row+1] && a->colind[lo]==col)?lo:SIZE_MAX;
 }
 
@@ -233,9 +237,18 @@ static lis_sc_status build_symbolic(lis_sc_plan *p){
         for(at=0,i=0;i<p->nphys;i++){
             size_t row=p->u2full[i],from=at;
             int sorted=1;
-#define LIS_SC_ADD(c) do{ if(mark[c]!=i+1){ mark[c]=i+1; \
-        if(pass){ if(at>from&&colind[at-1]>(c))sorted=0; colind[at]=(c); } \
-        if(!size_add(at,1,&at))goto too_large; } }while(0)
+            /* Adds column c to row i unless it is there already. */
+#define LIS_SC_ADD(c) do{ \
+                const size_t col_=(c); \
+                if(mark[col_]!=i+1){ \
+                    mark[col_]=i+1; \
+                    if(pass){ \
+                        if(at>from&&colind[at-1]>col_)sorted=0; \
+                        colind[at]=col_; \
+                    } \
+                    if(!size_add(at,1,&at))goto too_large; \
+                } \
+            }while(0)
             for(k=p->a.rowptr[row];k<p->a.rowptr[row+1];k++){
                 j=p->full2u[p->a.colind[k]];
                 if(j!=SIZE_MAX)LIS_SC_ADD(j);
@@ -313,7 +326,7 @@ static lis_sc_status solve_gecp(size_t n,const double *lu,const size_t *pr,
 }
 
 static lis_sc_status build_numeric(lis_sc_plan *p){
-    size_t b,i,j,k,nlu=0,mmax=0,numax=0,entries;
+    size_t b,i,j,k,nlu=0,mmax=0,numax=0,entries=0;
     double *kuq,*kqu,*w,*rhs,*sol,*work,*row;
     lis_sc_status st;
     /* Copy Kuu into structural Schur. Both rows ascend. */
@@ -341,10 +354,12 @@ static lis_sc_status build_numeric(lis_sc_plan *p){
     /* One workspace for the largest block. */
     for(b=0;b<p->nb;b++){
         size_t m=p->block_ptr[b+1]-p->block_ptr[b],nu=p->neighbors_ptr[b+1]-p->neighbors_ptr[b];
+        if(!size_mul(m,nu,&k))return LIS_SC_SIZE;
+        if(k>entries)entries=k;
         if(m>mmax)mmax=m;
         if(nu>numax)numax=nu;
     }
-    if(!size_mul(mmax,numax,&entries)||!size_mul(entries,3,&k)||!size_mul(mmax,3,&i)||
+    if(!size_mul(entries,3,&k)||!size_mul(mmax,3,&i)||
        !size_add(k,i,&k)||!size_add(k,numax,&k))return LIS_SC_SIZE;
     kuq=(double*)calloc_n(k,sizeof(double));
     if(!kuq)return LIS_SC_OUT_OF_MEMORY;
@@ -395,8 +410,11 @@ static lis_sc_status build_numeric(lis_sc_plan *p){
                 const double f=kuq[i*m+k],*wk=w+k*nu;
                 for(j=0;j<nu;j++)row[j]+=f*wk[j];
             }
+            /* A row shared by many blocks is much longer than nu: search, do not scan. */
+            const int search=(end-pos)/16>nu;
             for(j=0;j<nu;j++){
-                while(pos<end&&p->s.colind[pos]<nb[j])pos++;
+                if(search)pos=csr_lower(&p->s,pos,end,nb[j]);
+                else while(pos<end&&p->s.colind[pos]<nb[j])pos++;
                 if(pos>=end||p->s.colind[pos]!=nb[j]){st=LIS_SC_BAD_CSR;goto done;}
                 if(!isfinite(row[j])){st=LIS_SC_NONFINITE;goto done;}
                 ((double*)p->s.values)[pos]-=row[j];
