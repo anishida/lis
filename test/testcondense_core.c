@@ -1,5 +1,8 @@
 #include "lis_condense_core.h"
 #include <math.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -470,7 +473,64 @@ static void randomized_properties(void){
     }
 }
 
+#ifdef _OPENMP
+/* Every row group has three writers, with varying block sizes and one-way
+ * edges. Compare FULL, map construction and repeated map reads bitwise. */
+static void test_parallel_blocks(void){
+    enum { GROUPS=64, U=GROUPS*4, BLOCKS=GROUPS*3, N=U+GROUPS*6 };
+    int saved=omp_get_max_threads();
+    size_t bp[BLOCKS+1],bd[N-U],b,i,j,q=0,step;
+    double *D=calloc((size_t)N*N,sizeof(*D));
+    lis_sc_blocks B={BLOCKS,bp,bd};
+    lis_sc_plan *serial=NULL,*parallel=NULL;
+    if(!D)exit(2);
+    for(i=0;i<N;i++)D[i*N+i]=12.5;
+    for(b=0;b<BLOCKS;b++){
+        size_t first=4*(b%GROUPS),m=1+b/GROUPS;
+        bp[b]=q;
+        for(i=0;i<m;i++){
+            size_t row=U+q;
+            bd[q++]=row;
+            for(j=0;j<=m;j++){
+                size_t u=first+j;
+                D[row*N+u]=(double)(b+i+1)/201;
+                if(j!=1)D[u*N+row]=-0.3/(1+i+j);
+            }
+        }
+    }
+    bp[BLOCKS]=q;
+    for(step=0;step<4;step++){
+        lis_sc_csr A;
+        lis_sc_reuse_mode mode=step?LIS_SC_NUMERIC:LIS_SC_FULL;
+        D[U*N]+=0.125;
+        csr_from_dense(N,D,&A);
+        omp_set_num_threads(1);
+        CHECK(lis_sc_build(&serial,&A,&B,mode,1e-13)==LIS_SC_OK);
+        omp_set_num_threads(step%2?4:2);
+        CHECK(lis_sc_build(&parallel,&A,&B,mode,1e-13)==LIS_SC_OK);
+        if(serial && parallel){
+            const lis_sc_csr *x=lis_sc_matrix(serial),*y=lis_sc_matrix(parallel);
+            CHECK(x->nnz==y->nnz && !memcmp(x->values,y->values,x->nnz*sizeof(double)));
+            if(step==3){
+                lis_sc_plan *old=parallel;
+                size_t r=U+bp[GROUPS];
+                /* Make a block in the second color singular. */
+                ((double*)A.values)[A.rowptr[r+1]-1]=0;
+                CHECK(lis_sc_build(&parallel,&A,&B,mode,1e-13)==LIS_SC_SINGULAR_BLOCK);
+                CHECK(parallel==old && !memcmp(x->values,y->values,x->nnz*sizeof(double)));
+            }
+        }
+        csr_free(&A);
+    }
+    omp_set_num_threads(saved);
+    lis_sc_free(serial);lis_sc_free(parallel);free(D);
+}
+#endif
+
 int main(void){
+#ifdef _OPENMP
+    test_parallel_blocks();
+#endif
     randomized_properties();
     test_condensed_pattern();
     test_long_rows();

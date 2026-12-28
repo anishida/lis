@@ -1,4 +1,7 @@
-/* Optional serial double-precision static condensation core for LIS.
+/* Optional double-precision static condensation core for LIS.
+ * With OpenMP, large numeric builds use the current OpenMP team limit.
+ * Conflicting blocks retain their serial order. Small and highly coupled
+ * block sets, nested calls and unavailable parallel scratch use serial blocks.
  * No dependency on LIS, SuperLU, BLAS, LAPACK or other numerical libraries.
  * All sparse rows must contain strictly ascending, unique column indices.
  */
