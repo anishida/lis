@@ -144,6 +144,49 @@ groups took 0.01 s.
 | the same, hardest of five steps with plasticity | 732 it, 5.9 s | 357 it, 4.1 s |
 | the same, the other four | 106-266 it, 1.0-2.4 s | 75-156 it, 0.9-1.5 s |
 
+## Bending modes for a flat plate
+
+For a flat plate made of displacement-only solid elements, supply one finite,
+nonzero normal and a point near the centre of the midsurface. In the local
+tangent frame the three additional displacement fields are
+`w n - z grad(w)` for `w = x²/2, y²/2, xy`. Here n is the unit normal and z
+is signed distance from the midsurface. These fields describe two bending
+directions and twist. They are interpolation candidates, not exact null vectors.
+Use the rigid body helper for curved surfaces or independent rotational DOFs.
+
+```c
+const double normal[3] = {0, 0, 1};
+LIS_AMG_BASIS_DIAGNOSTICS diag;
+err = lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 6 "
+                            "-mfamg_smoothed_aggregation 2", solver);
+if (!err) err = lis_solver_set_mfamg_node_map(solver, A->n, pair);
+if (!err) err = lis_solver_prepare_amg_shell_basis(A, solver, node_count,
+    xyz, equation_node, dof_class, centre, normal, 1e-10, &diag);
+```
+
+Use a separate physical node index for each face in `equation_node` and
+the same group label for both faces in `pair`. Set clamped rows to
+`LIS_AMG_DOF_EXCLUDED` and use TX, TY or TZ for active rows. The single-process
+helper preserves the node map and filters dependent columns from the nine
+candidates. The tolerance passed here controls rank filtering.
+
+A clamped 48 by 24 by 1 HEX8 plate (7350 unknowns, unit in-plane spacing),
+CG at 1e-6, paired nodes and degree 2 in both cases. Median CPU time of five
+serial runs including hierarchy setup or refresh, excluding assembly and
+candidate preparation. The second solve scales the stiffness by 1.5 and
+starts again from zero.
+
+| thickness | modes | iterations (both solves) | first solve | refreshed solve |
+|---|---|---|---|---|
+| 0.125 | rigid | 48 | 107 ms | 90 ms |
+| 0.125 | rigid + bending | 15 | 96 ms | 83 ms |
+| 0.25 | rigid | 40 | 77 ms | 71 ms |
+| 0.25 | rigid + bending | 13 | 84 ms | 75 ms |
+
+Extra columns increase coarse work. Compare total time and check solver status.
+At thickness 0.0625 on this grid and 0.125 on a 72 by 36 by 1 grid, both
+bases returned LIS_BREAKDOWN at 1e-6. Both passed a separate run at 1e-5.
+
 ## New matrix values
 
 `lis_solve_sequence` keeps the hierarchy between solves. After a change of

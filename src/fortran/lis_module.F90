@@ -1343,6 +1343,7 @@ PUBLIC :: lis_solver_classify_component_nullspace_candidates
 PUBLIC :: lis_solver_prepare_amg_coarse_basis
 PUBLIC :: lis_solver_prepare_amg_coarse_basis_ex
 PUBLIC :: lis_solver_prepare_amg_rigid_body_basis
+PUBLIC :: lis_solver_prepare_amg_shell_basis
 PUBLIC :: lis_solver_get_nullspace_dim
 PUBLIC :: lis_solver_copy_nullspace_vector
 PUBLIC :: lis_solver_build_nullspace_lift
@@ -5035,6 +5036,24 @@ INTERFACE
     TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_prepare_amg_rigid_body_basis
+
+  FUNCTION lis_solver_prepare_amg_shell_basis(A, solver, node_count, xyz, &
+      equation_node, dof_class, reference_xyz, normal, relative_tolerance, &
+      diagnostics) &
+    RESULT(ans) BIND(C, NAME="lis_solver_prepare_amg_shell_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(C_INT64_T), VALUE :: node_count
+    REAL(C_DOUBLE), INTENT(IN) :: xyz(*)
+    INTEGER(C_INT64_T), INTENT(IN) :: equation_node(*)
+    INTEGER(C_INT32_T), INTENT(IN) :: dof_class(*)
+    REAL(C_DOUBLE), OPTIONAL, INTENT(IN) :: reference_xyz(*)
+    REAL(C_DOUBLE), INTENT(IN) :: normal(*)
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_prepare_amg_shell_basis
 
   FUNCTION lis_solver_get_nullspace_dim(solver, nvec) &
     RESULT(ans) BIND(C, NAME="lis_solver_get_nullspace_dim")

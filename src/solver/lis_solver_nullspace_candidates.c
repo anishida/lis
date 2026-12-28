@@ -802,15 +802,39 @@ LIS_INT lis_solver_prepare_amg_coarse_basis(
         groups,relative_tolerance,diagnostics,LIS_AMG_BASIS_DIAGNOSTICS_V1_SIZE);
 }
 
+/* Form a reproducible tangent frame using the coordinate axis least
+ * aligned with the normal. Scale before normalizing to avoid overflow. */
+static int lis_amg_shell_frame(const double *normal,double *n,double *u,double *v)
+{
+    int i,k=0;
+    double scale=0,norm;
+    for(i=0;i<3;i++){
+        if(!isfinite(normal[i]))return 0;
+        scale=fmax(scale,(fabs)(normal[i]));
+        if((fabs)(normal[i])<(fabs)(normal[k]))k=i;
+    }
+    if(!scale)return 0;
+    for(i=0;i<3;i++)n[i]=normal[i]/scale;
+    norm=hypot(hypot(n[0],n[1]),n[2]);
+    for(i=0;i<3;i++)n[i]/=norm;
+    for(i=0;i<3;i++)u[i]=(i==k)-n[k]*n[i];
+    norm=hypot(hypot(u[0],u[1]),u[2]);
+    for(i=0;i<3;i++)u[i]/=norm;
+    for(i=0;i<3;i++)v[i]=n[(i+1)%3]*u[(i+2)%3]-n[(i+2)%3]*u[(i+1)%3];
+    return 1;
+}
+
 #undef __FUNC__
-#define __FUNC__ "lis_solver_prepare_amg_rigid_body_basis"
-LIS_INT lis_solver_prepare_amg_rigid_body_basis(
+#define __FUNC__ "lis_prepare_elastic_basis"
+static LIS_INT lis_prepare_elastic_basis(
     LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
     const int64_t *equation_node,const int32_t *dof_class,
-    const double *reference_xyz,LIS_REAL relative_tolerance,
+    const double *reference_xyz,const double *normal,LIS_REAL relative_tolerance,
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
 {
-    LIS_VECTOR modes[6]={NULL,NULL,NULL,NULL,NULL,NULL};
+    LIS_VECTOR modes[9]={NULL};
+    double n[3]={0},u[3]={0},v[3]={0};
+    LIS_INT count=normal?9:6;
     double origin[3]={0,0,0},r[3];
     LIS_INT i,k,err=LIS_ERR_ILL_ARG;
     int32_t axis;
@@ -831,20 +855,21 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
             origin[k]=reference_xyz[k];
         }
 
+    if(normal && !lis_amg_shell_frame(normal,n,u,v))return LIS_ERR_ILL_ARG;
     /* Validate mapping and all referenced coordinates before allocation. */
     for(i=0;i<A->n;i++)
     {
         axis=dof_class[i];
         if(axis==LIS_AMG_DOF_EXCLUDED)continue;
         node=equation_node[i];
-        if(axis<0 || axis>LIS_AMG_DOF_RZ || node<0 || node>=node_count)
+        if(axis<0 || axis>(normal?LIS_AMG_DOF_TZ:LIS_AMG_DOF_RZ) || node<0 || node>=node_count)
             return LIS_ERR_ILL_ARG;
         off=3*(size_t)node;
         for(k=0;k<3;k++)
             if(!isfinite(xyz[off+k]) || !isfinite(xyz[off+k]-origin[k]))
                 return LIS_ERR_ILL_ARG;
     }
-    for(k=0;k<6;k++)
+    for(k=0;k<count;k++)
     {
         err=lis_vector_duplicate(A,&modes[k]);
         if(err)goto done;
@@ -879,10 +904,24 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
             modes[LIS_AMG_DOF_RY]->value[i]=(LIS_SCALAR)-r[0];
             break;
         }
+        if(normal){
+            double x=0,y=0,z=0,bend[3];
+            for(k=0;k<3;k++){
+                x+=u[k]*r[k];y+=v[k]*r[k];z+=n[k]*r[k];
+            }
+            /* w*n - z*grad(w) for w=x*x/2, y*y/2, x*y. */
+            bend[0]=x*(0.5*x*n[axis]-z*u[axis]);
+            bend[1]=y*(0.5*y*n[axis]-z*v[axis]);
+            bend[2]=x*y*n[axis]-z*(y*u[axis]+x*v[axis]);
+            for(k=0;k<3;k++){
+                if(!isfinite(bend[k])){err=LIS_ERR_ILL_ARG;goto done;}
+                modes[6+k]->value[i]=(LIS_SCALAR)bend[k];
+            }
+        }
     }
-    err=lis_solver_prepare_amg_coarse_basis(A,solver,6,modes,NULL,
+    err=lis_solver_prepare_amg_coarse_basis(A,solver,count,modes,NULL,
         relative_tolerance,diagnostics);
-    if(!err && node_count<=INT32_MAX)
+    if(!err && !normal && node_count<=INT32_MAX)
     {
         /* The same mapping tells smoothed-aggregation MFAMG which equations
          * belong together, also where constraints removed some of them. */
@@ -898,6 +937,27 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
         }
     }
 done:
-    for(k=0;k<6;k++)if(modes[k])lis_vector_destroy(modes[k]);
+    for(k=0;k<count;k++)if(modes[k])lis_vector_destroy(modes[k]);
     return err;
+}
+
+LIS_INT lis_solver_prepare_amg_rigid_body_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *reference_xyz,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    return lis_prepare_elastic_basis(A,solver,node_count,xyz,equation_node,dof_class,
+                                     reference_xyz,NULL,relative_tolerance,diagnostics);
+}
+
+LIS_INT lis_solver_prepare_amg_shell_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *reference_xyz,const double *normal,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    if(!normal)return LIS_ERR_ILL_ARG;
+    return lis_prepare_elastic_basis(A,solver,node_count,xyz,equation_node,dof_class,
+                                     reference_xyz,normal,relative_tolerance,diagnostics);
 }
