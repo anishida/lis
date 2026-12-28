@@ -227,7 +227,8 @@ lis_matrix_connected_components(
             entries[k].value = row.value[k];
         }
 
-        if(row.nnz>1)
+        for(k=1;k<row.nnz && row.index[k-1]<=row.index[k];k++) ;
+        if(k<row.nnz)
             qsort(entries,(size_t)row.nnz,sizeof(*entries),
                   lis_matrix_graph_entry_compare);
 
