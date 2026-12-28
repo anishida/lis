@@ -142,6 +142,11 @@ Both controls must be positive, with a finite linear tolerance in (0,1).
 The budget controls future setup work. It does not relax the independently
 checked physical residual or replace `-maxiter`.
 
+Use this policy when the matrix changes slowly, as in elastic steps or late
+Newton corrections. When the stiffness changes a lot between solves, as at the
+onset of plasticity, a refresh for every matrix is faster: that is the default,
+without `lis_solver_set_sequence_mfamg_adaptive`.
+
 - After a fresh build, the first nontrivial certified solve establishes a
   reference cost in iterations per requested decimal digit. The number of
   digits is max(1, -log10(tolerance)). This allows the tolerance to change
@@ -150,6 +155,9 @@ checked physical residual or replace `-maxiter`.
   numeric refresh at the next value change when iterations exceed the budget
   or exceed 1.5 times the reference cost times the current digits plus three.
   The existing MFAMG updater can choose a full rebuild if necessary.
+- Give up a stale hierarchy at twice that iteration count (not counting the
+  budget). The same call then refreshes the hierarchy and continues from the
+  iterate reached, with the original target for the residual.
 - Rebuild on the next value change if the refreshed hierarchy is still
   slow. The stale-age limit takes priority. A failed residual check with a
   reused or refreshed hierarchy still allows one immediate rebuild and retry.

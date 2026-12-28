@@ -149,6 +149,7 @@ extern void lis_precon_operator_row_source_destroy(
     typedef struct {
         double iterations_per_decade;
         LIS_INT next, refreshed;
+        LIS_INT limited; /* the last solve ran with an iteration limit */
     } LIS_MFAMG_FEEDBACK;
     extern LIS_MFAMG_FEEDBACK *lis_precon_mfamg_feedback(LIS_PRECON precon);
 	extern LIS_INT lis_precon_mfamg_sa_refreshes(LIS_PRECON precon); /* internal diagnostic */
