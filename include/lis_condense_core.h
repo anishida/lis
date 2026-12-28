@@ -60,8 +60,9 @@ void lis_sc_test_fail_after(long allocation_index);
  * REUSE_ALL returns NULL on success if the full operator and metadata match;
  * this means the base is reusable and must remain alive.
  * The first NUMERIC update may cache Kuq and Schur CSR positions for
- * subsequent updates. The per-map limit is 64 MiB by default. Compile the
- * core with LIS_SC_SCATTER_MAX_BYTES=0 to disable this optional cache.
+ * subsequent updates. A map may use 64 MiB or as much as the entries of the
+ * condensed matrix, whichever is larger. Compile the core with
+ * LIS_SC_SCATTER_MAX_BYTES=0 to disable this optional cache.
  * On error *candidate is always NULL and base remains valid.
  */
 lis_sc_status lis_sc_stage(lis_sc_plan **candidate, const lis_sc_plan *base,

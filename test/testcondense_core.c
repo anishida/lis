@@ -477,7 +477,8 @@ static void randomized_properties(void){
 /* Every row group has three writers, with varying block sizes and one-way
  * edges. Compare FULL, map construction and repeated map reads bitwise. */
 static void test_parallel_blocks(void){
-    enum { GROUPS=64, U=GROUPS*4, BLOCKS=GROUPS*3, N=U+GROUPS*6 };
+    /* Large enough for LIS_SC_PARALLEL_GRAIN. */
+    enum { GROUPS=64, WIDTH=12, U=GROUPS*WIDTH, BLOCKS=GROUPS*3, N=U+GROUPS*24 };
     int saved=omp_get_max_threads();
     size_t bp[BLOCKS+1],bd[N-U],b,i,j,q=0,step;
     double *D=calloc((size_t)N*N,sizeof(*D));
@@ -486,7 +487,7 @@ static void test_parallel_blocks(void){
     if(!D)exit(2);
     for(i=0;i<N;i++)D[i*N+i]=12.5;
     for(b=0;b<BLOCKS;b++){
-        size_t first=4*(b%GROUPS),m=1+b/GROUPS;
+        size_t first=WIDTH*(b%GROUPS),m=6+2*(b/GROUPS);
         bp[b]=q;
         for(i=0;i<m;i++){
             size_t row=U+q;

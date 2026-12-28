@@ -14,6 +14,10 @@
 /* The first numerical refresh records CSR positions in traversal order:
  * per block, nu*m Kuq sources (UINT32_MAX means absent), then nu*nu Schur
  * destinations. The map contains no pointers into either matrix. */
+#ifndef LIS_SC_PARALLEL_GRAIN
+/* Least work of one thread between two barriers, in units of block_work. */
+#define LIS_SC_PARALLEL_GRAIN 20000.0
+#endif
 #ifndef LIS_SC_SCATTER_MAX_BYTES
 #define LIS_SC_SCATTER_MAX_BYTES (64u * 1024u * 1024u)
 #endif
@@ -361,6 +365,7 @@ static lis_sc_status solve_gecp(size_t n,const double *lu,const size_t *pr,
  * a solve. C99 builds keep independent copies for staged candidates. */
 static scatter_map *prepare_map(const lis_sc_plan *base){
     size_t b,count=0,bytes;
+    const size_t limit=LIS_SC_SCATTER_MAX_BYTES;
     scatter_map *map;
     if(base->scatter){
 #ifdef LIS_SC_SHARED_MAP
@@ -381,8 +386,10 @@ static scatter_map *prepare_map(const lis_sc_plan *base){
             return NULL;
     }
     if(!count || !size_mul(count,sizeof(uint32_t),&bytes) ||
-       !size_add(bytes,sizeof(*map),&bytes) || bytes>LIS_SC_SCATTER_MAX_BYTES)
-        return NULL;
+       !size_add(bytes,sizeof(*map),&bytes))return NULL;
+    /* Large meshes may use as much as the condensed matrix itself. */
+    if(!limit || (bytes>limit &&
+       bytes/(sizeof(double)+sizeof(size_t))>=base->s.nnz))return NULL;
     map=calloc_n(1,bytes);
     if(!map)return NULL;
 #ifdef LIS_SC_SHARED_MAP
@@ -477,6 +484,13 @@ static lis_sc_status numeric_block(lis_sc_plan *p,size_t b,double *kuq,
 }
 
 #ifdef _OPENMP
+/* Approximate operations of numeric_block: factorization, solution, product,
+ * and a constant for the searches of a small block. */
+static double block_work(size_t m,size_t nu){
+    const double a=(double)m,b=(double)nu;
+    return a*a*a+a*a*b+a*b*b+64.0;
+}
+
 /* Ordered coloring of the block conflict graph without forming its edges.
  * last[u] is one past the last color reaching physical row u. Each later
  * writer gets a strictly higher color, preserving serial summation order. */
@@ -485,7 +499,7 @@ static int parallel_blocks(lis_sc_plan *p,double *first,size_t stride,size_t ent
                            lis_sc_status *result){
     size_t n=p->nb,b,k,colors=0,count,at=0,first_error=n;
     size_t *last,*color,*ptr,*order,*offset;
-    double *scratch;
+    double *scratch,work=0;
     int threads=omp_get_max_threads();
     if(threads<2 || n<128 || omp_in_parallel() || !stride)return 0;
     /* Bound per-team workspace even with one unusually large block. */
@@ -509,12 +523,17 @@ static int parallel_blocks(lis_sc_plan *p,double *first,size_t stride,size_t ent
         if(level>=colors)colors=level+1;
         color[b]=level;
         ptr[level+1]++;
+        work+=block_work(p->block_ptr[b+1]-p->block_ptr[b],end-from);
         offset[b]=at;
         /* prepare_map validated the total size when a map is present. */
         if(read_pos || write_pos)
             at+=(end-from)*((end-from)+(p->block_ptr[b+1]-p->block_ptr[b]));
     }
     if((size_t)threads>n/colors)threads=(int)(n/colors);
+    /* A barrier follows each color. Few or cheap blocks do not pay for it. */
+    work/=(double)colors*LIS_SC_PARALLEL_GRAIN;
+    if(work<2.0){free(last);return 0;}
+    if((double)threads>work)threads=(int)work;
     for(k=1;k<=colors;k++)ptr[k]+=ptr[k-1];
     for(b=n;b>0;b--)order[--ptr[color[b-1]+1]]=b-1;
     /* The insertion cursors now point to the starts of the buckets. */
