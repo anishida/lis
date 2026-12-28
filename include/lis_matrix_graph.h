@@ -28,6 +28,30 @@ extern LIS_INT lis_matrix_connected_components(
     LIS_INT *labels,
     LIS_INT *component_count);
 
+/*
+ * Join mesh nodes with the same neighbours, as the two sides of a wall that is
+ * one linear element thick, for lis_solver_set_mfamg_node_map.
+ *
+ * node[A->n] labels the mesh node of every equation; labels are arbitrary and a
+ * negative one is a node of its own. node=NULL means consecutive nodes of block
+ * equations; block=1 then finds the nodes of a mesh without stiff springs, too.
+ * block is ignored if node is given.
+ *
+ * group[A->n] returns labels 0,1,... in the order of the first equation, and
+ * *size the unknowns per group, to be used for -mfamg_block_size. A group has at
+ * most *size unknowns. Smaller ones are padded in the preconditioner; nodes are
+ * joined only up to a size, at most max_size, with at most 10 % padding.
+ * Otherwise the groups are the given nodes and *size is that of the largest.
+ *
+ * Only the pattern is used. Serial, assembled and unsplit CSR only.
+ */
+extern LIS_INT lis_matrix_find_node_groups(
+    LIS_MATRIX A,
+    LIS_INT block,
+    const LIS_INT *node,
+    LIS_INT max_size,
+    LIS_INT *group,
+    LIS_INT *size);
 
 /* Read-only diagnostics; these flags are warnings, not a rank certificate. */
 #define LIS_SINGULAR_ZERO_ROW        0x01

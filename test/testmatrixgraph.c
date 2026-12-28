@@ -3,6 +3,7 @@
 #endif
 #include "lislib.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "lis_matrix_graph.h"
 #include <stdio.h>
@@ -225,6 +226,124 @@ done:
 }
 #endif
 
+/* Pattern of a mesh of nx x ny x nz bricks with three unknowns per node. order 0: by
+ * node, 1: by component. drop: the first node keeps one unknown only. spring>0 couples
+ * the first unknown of that many nodes of the lower side to one far node.
+ * *node receives the mesh node of every equation. */
+static LIS_INT brick_pattern(int nx,int ny,int nz,int order,int drop,int spring,
+                             LIS_MATRIX *A,LIS_INT *node)
+{
+    int mx=nx+1,my=ny+1,mz=nz+1,nn=mx*my*mz,all=3*nn,i,j,row,n=0,far=nn-1;
+    int *of=(int *)malloc((size_t)all*sizeof(int)),*at=(int *)malloc((size_t)all*sizeof(int));
+    LIS_INT err=LIS_OUT_OF_MEMORY;
+    *A=NULL;
+    if(!of || !at) goto done;
+    for(i=0;i<all;i++)
+    {
+        int k=order?i%nn:i/3,c=order?i/nn:i%3;
+        if(drop && k==0 && c) continue;
+        node[n]=5000-7*k;of[n]=k;at[n++]=c;
+    }
+    err=lis_matrix_create(LIS_COMM_WORLD,A);
+    if(!err) err=lis_matrix_set_size(*A,0,n);
+    for(row=0;row<n && !err;row++) for(j=n-1;j>=0 && !err;j--)
+    {
+        int p=of[row],q=of[j];
+        int near=abs(p%mz-q%mz)<=1 && abs(p/mz%my-q/mz%my)<=1 && abs(p/mz/my-q/mz/my)<=1;
+        int low=q==far?p:q,high=q==far?q:p;
+        if(high==far && low%mz==0 && low/mz<spring && !at[row] && !at[j]) near=1;
+        if(near) err=lis_matrix_set_value(LIS_INS_VALUE,row,j,(LIS_SCALAR)(row==j?81.0:-1.0),*A);
+    }
+    if(!err) err=lis_matrix_set_type(*A,LIS_MATRIX_CSR);
+    if(!err) err=lis_matrix_assemble(*A);
+done:
+    free(of);free(at);
+    return err;
+}
+
+/* 1 when equations with equal labels in a have equal ones in b. */
+static int refines(const LIS_INT *a,const LIS_INT *b,LIS_INT n)
+{
+    LIS_INT i,j;
+    for(i=0;i<n;i++) for(j=0;j<i;j++) if(a[i]==a[j] && b[i]!=b[j]) return 0;
+    return 1;
+}
+
+static int check_node_groups(void)
+{
+#define NEED(e) do { if(!(e)) { fprintf(stderr,"node groups line %d: %s\n",__LINE__,#e);goto done; } } while(0)
+    enum { MAX=600 };
+    LIS_MATRIX A=NULL;
+    LIS_INT node[MAX],group[MAX],side[MAX],size,i,n;
+    int order,failed=1;
+    for(order=0;order<2;order++)
+    {
+        /* One layer: both sides of the wall join. */
+        NEED(!brick_pattern(7,5,1,order,0,0,&A,node));n=A->n;
+        for(i=0;i<n;i++) side[i]=((5000-node[i])/7)/2;
+        NEED(!lis_matrix_find_node_groups(A,3,node,8,group,&size) && size==6);
+        NEED(labels_same_partition(group,side,n) && group[0]==0);
+        NEED(!lis_matrix_find_node_groups(A,1,NULL,8,group,&size) && size==6);
+        NEED(labels_same_partition(group,side,n));
+        NEED(!lis_matrix_find_node_groups(A,3,node,5,group,&size) && size==3);
+        NEED(labels_same_partition(group,node,n));
+        if(!order)
+        {
+            NEED(!lis_matrix_find_node_groups(A,3,NULL,16,group,&size) && size==6);
+            NEED(labels_same_partition(group,side,n));
+        }
+        lis_matrix_destroy(A);A=NULL;
+        /* A removed unknown changes neither the nodes nor the pairs. */
+        NEED(!brick_pattern(7,5,1,order,1,0,&A,node));n=A->n;
+        for(i=0;i<n;i++) side[i]=((5000-node[i])/7)/2;
+        NEED(!lis_matrix_find_node_groups(A,1,node,16,group,&size) && size==6);
+        NEED(labels_same_partition(group,side,n));
+        lis_matrix_destroy(A);A=NULL;
+        /* Three layers: the nodes stay as they are, and are found without labels. */
+        NEED(!brick_pattern(4,3,3,order,0,0,&A,node));n=A->n;
+        NEED(!lis_matrix_find_node_groups(A,3,node,16,group,&size) && size==3);
+        NEED(labels_same_partition(group,node,n));
+        NEED(!lis_matrix_find_node_groups(A,1,NULL,16,group,&size) && size==3);
+        NEED(labels_same_partition(group,node,n));
+        lis_matrix_destroy(A);A=NULL;
+        /* One spring among many nodes: its nodes stay whole, the others join. */
+        NEED(!brick_pattern(9,7,1,order,0,1,&A,node));n=A->n;
+        NEED(!lis_matrix_find_node_groups(A,3,node,6,group,&size) && size==6);
+        NEED(refines(node,group,n));
+        lis_matrix_destroy(A);A=NULL;
+        /* Springs at half of the nodes: too much padding, so nothing is joined. */
+        NEED(!brick_pattern(9,7,1,order,0,40,&A,node));n=A->n;
+        NEED(!lis_matrix_find_node_groups(A,3,node,6,group,&size) && size==3);
+        NEED(labels_same_partition(group,node,n));
+        lis_matrix_destroy(A);A=NULL;
+        /* A row of bricks: four nodes join, or two pairs of nodes if limited. */
+        NEED(!brick_pattern(20,1,1,order,0,0,&A,node));n=A->n;
+        NEED(!lis_matrix_find_node_groups(A,3,node,16,group,&size) && size==12);
+        NEED(refines(node,group,n));
+        NEED(!lis_matrix_find_node_groups(A,3,node,6,group,&size) && size==3);
+        lis_matrix_destroy(A);A=NULL;
+    }
+    /* Negative labels are nodes of their own. */
+    NEED(!brick_pattern(3,3,1,0,0,0,&A,node));n=A->n;
+    for(i=0;i<n;i++) node[i]=-1;
+    NEED(!lis_matrix_find_node_groups(A,3,node,1,group,&size) && size==1);
+    for(i=0;i<n;i++) NEED(group[i]==i);
+    size=77;group[0]=55;
+    NEED(lis_matrix_find_node_groups(NULL,3,NULL,6,group,&size)==LIS_ERR_ILL_ARG);
+    NEED(lis_matrix_find_node_groups(A,0,NULL,6,group,&size)==LIS_ERR_ILL_ARG);
+    NEED(lis_matrix_find_node_groups(A,5,NULL,6,group,&size)==LIS_ERR_ILL_ARG);
+    NEED(lis_matrix_find_node_groups(A,3,NULL,0,group,&size)==LIS_ERR_ILL_ARG);
+    NEED(lis_matrix_find_node_groups(A,3,NULL,6,NULL,&size)==LIS_ERR_ILL_ARG);
+    NEED(lis_matrix_find_node_groups(A,3,NULL,6,group,NULL)==LIS_ERR_ILL_ARG);
+    NEED(size==77 && group[0]==55);
+    puts("MATRIX_NODE_GROUPS PASSED");
+    failed=0;
+done:
+    if(A) lis_matrix_destroy(A);
+    return failed;
+#undef NEED
+}
+
 int main(int argc, char **argv)
 {
     LIS_MATRIX A=NULL,C=NULL,U=NULL,O=NULL;
@@ -359,6 +478,8 @@ int main(int argc, char **argv)
         fprintf(stderr,"operator components were not rejected\n");
         failed=1;
     }
+
+    if(check_node_groups()) failed=1;
 
     if(O) lis_matrix_destroy(O);
 #ifdef _COMPLEX

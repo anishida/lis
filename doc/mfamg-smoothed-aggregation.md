@@ -91,6 +91,42 @@ relative residual 1e-8, median of three runs, setup included:
 The iteration still needs more steps than for a solid. The device smooths the
 same groups; there they are stored as a sparse block matrix.
 
+## Walls of one linear element
+
+The two nodes through a wall of one linear element have the same neighbours.
+Treated as one node with six unknowns they are also coarsened together.
+`lis_matrix_find_node_groups` (`lis_matrix_graph.h`) joins such nodes. It is not
+called by default.
+
+```c
+LIS_INT size;
+lis_matrix_find_node_groups(A, 3, node, 6, group, &size);  /* node may be NULL */
+lis_solver_set_mfamg_node_map(solver, A->n, group);
+/* then set -mfamg_block_size to size */
+```
+
+`node` is the map described above, or `NULL` for three consecutive unknowns per
+node. Nodes are joined only if at most 10 % of padding results. Otherwise, as for
+solids, quadratic elements and models with few such walls, the given nodes are
+returned with their own size, so the call is safe for a model of unknown kind.
+Nodes that touch a contact spring on one side are not joined. Eliminate unknowns
+inside elements first. The groups depend on the pattern only and remain valid for
+new values.
+
+A block of 1 and no labels finds the nodes themselves. If `size` is then smaller
+than the number of unknowns per node, the pattern did not show them, as with
+springs along one axis: do not use the result.
+
+CG, degree 2, six rigid body modes, 2 threads, relative residual 1e-6, best of
+five runs or more, setup included. Finding the groups took 0.02 s or less.
+
+| model | size 3 | size 6 |
+|---|---|---|
+| curved shell, one hex8 through the thickness, n=32940 | 107 it, 0.57 s | 43 it, 0.37 s |
+| buckling shell, hex8, n=60544, elastic | 58 it, 0.70 s | 32 it, 0.59 s |
+| the same, hardest of five steps with plasticity | 732 it, 6.5 s | 357 it, 4.2 s |
+| the same, the other four | 106-266 it, 1.2-2.5 s | 75-156 it, 1.0-2.0 s |
+
 ## New matrix values
 
 `lis_solve_sequence` keeps the hierarchy between solves. After a change of
