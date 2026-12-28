@@ -1885,7 +1885,8 @@ extern LIS_INT lis_vector_export_real64_tolerant(
         extern LIS_INT lis_solver_get_rhistory(LIS_SOLVER solver, LIS_VECTOR v);
     /* Set RHS-relative L2 tolerance for this Newton correction. Pass (0,0)
      * for the first step, then the previous accepted norm and forcing term.
-     * The settings persist. See doc/inexact-newton.md. */
+     * Select the solver and initial guess first. The settings persist.
+     * See doc/inexact-newton.md. */
     extern LIS_INT lis_solver_set_eisenstat_walker(
         LIS_SOLVER solver, double fnorm, double previous_norm, double previous_eta,
         double eta_min, double eta_max, double *eta);

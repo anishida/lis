@@ -2,9 +2,9 @@
 
 Use a dedicated linear solver for corrections J(u) d = -F(u). The application
 owns the Newton loop, stopping test and globalization. Call the setter after
-configuring the solver and before each linear solve. It sets persistent
-RHS-relative L2 convergence and the linear tolerance. Ordinary solves do not
-enable this policy automatically.
+configuring the solver and before each linear solve. It sets a persistent
+RHS-relative L2 convergence test and the linear tolerance. Ordinary solves do
+not enable this policy automatically.
 
 For each new nonlinear solve or load increment, initialize previous_norm and
 previous_eta to zero. At an accepted iterate use the finite positive global
@@ -20,6 +20,8 @@ double eta;
 LIS_INT status, err;
 err = lis_solver_set_eisenstat_walker(solver, fnorm, previous_norm,
                                        previous_eta, 1e-8, 0.1, &eta);
+if (err) return err;
+err = lis_vector_set_all(0.0, correction);
 if (err) return err;
 err = lis_solve_sequence(J, rhs, correction, solver);
 if (err) return err;
@@ -48,12 +50,44 @@ An increase in the norm can loosen the tolerance. The driver remains
 responsible for stagnation, failed linear solves and load cutbacks.
 
 The target is ||rhs - J d||_2 <= eta ||rhs||_2 even with a warm start.
-Use an iterative method supporting LIS_CONV_COND_NRM2_B. Custom convergence
-callbacks and solver scaling are rejected. For condensed or externally
-scaled systems the solver tests the supplied system. Verify the full
-residual after reconstruction before accepting a step and tighten if needed.
+Solvers that implement LIS_CONV_COND_NRM2_B use it. GMRES, FGMRES, GCRO-DR,
+FGCRO-DR, MINRES, TFQMR, Jacobi, Gauss-Seidel and SOR implement only
+LIS_CONV_COND_NRM2_R. They use it with a zero initial guess (the default),
+where both tests are the same. With `-initx_zeros false` the setter returns
+LIS_ERR_NOT_IMPLEMENTED for them.
 
-For standalone MFAMG a change to the outer tolerance alone leaves the
-sequence setup eligible for reuse. Other parameters, matrix generation
-and reuse policies still apply. The first change of convergence norm can
-invalidate a pre-existing setup.
+lis_solve_sequence keeps the supplied x whenever its residual is smaller than
+||rhs||, whatever `-initx_zeros` says. NRM2_R is then relative to that smaller
+residual, so the solve is stricter than requested, never looser. From a nearly
+exact x the target can be below rounding error and the solver runs to its
+iteration limit. Zero the correction before each call, as above.
+
+Select the solver and the initial guess before calling the setter, and call it
+again after changing either. Custom convergence callbacks and solver scaling
+are rejected. For condensed or externally scaled systems the solver tests the
+supplied system. Verify the full residual after reconstruction before accepting
+a step and tighten if needed.
+
+## Avoiding an unnecessarily accurate last step
+
+Near the solution choice 2 can ask for more accuracy than the nonlinear
+stopping test needs. With an absolute target tau for ||F||, the driver can
+raise the lower bound for the current step (Kelley, 1995):
+
+```c
+double lower = fmax(1e-8, fmin(0.1, 0.5 * tau / fnorm));
+err = lis_solver_set_eisenstat_walker(solver, fnorm, previous_norm,
+                                       previous_eta, lower, 0.1, &eta);
+```
+
+## Preconditioner reuse
+
+In lis_solve_sequence a change to the outer tolerance alone keeps the setup of
+the built-in preconditioners. Hybrid and user-defined preconditioners are
+rebuilt, because their setup may depend on it. Other parameters, matrix
+generation and reuse policies still apply. The first change of convergence
+norm can invalidate a pre-existing setup.
+
+The iteration budget of lis_solver_set_sequence_mfamg_adaptive does not scale
+with the forcing term. Choose it for the tightest tolerance expected, or a
+small eta can trigger a rebuild of a hierarchy that is still good.

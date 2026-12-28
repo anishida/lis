@@ -3010,6 +3010,7 @@ LIS_INT lis_solver_set_eisenstat_walker(
     double eta_min, double eta_max, double *eta)
 {
     double next, guard, ratio;
+    LIS_INT nsolver, conv = LIS_CONV_COND_NRM2_B;
     if (!solver || !eta || !isfinite(fnorm) || fnorm <= 0 ||
         !isfinite(previous_norm) || previous_norm < 0 ||
         !isfinite(previous_eta) || previous_eta < 0 || previous_eta >= 1 ||
@@ -3021,6 +3022,18 @@ LIS_INT lis_solver_set_eisenstat_walker(
     if (solver->convergence || solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE)
         return LIS_ERR_NOT_IMPLEMENTED;
 
+    /* GMRES, FGMRES, (F)GCRO-DR and others implement only NRM2_R. With a zero
+     * initial guess r0 = b, so it is the same test. lis_solve_sequence keeps
+     * x only if ||r0|| < ||b||, which makes the test stricter, not looser. */
+    nsolver = solver->options[LIS_OPTIONS_SOLVER];
+    if (nsolver < 1 || nsolver > LIS_SOLVERS_LEN)
+        return LIS_ERR_ILL_ARG;
+    if (lis_solver_execute_conv_cond[nsolver] == NULL) {
+        if (!solver->options[LIS_OPTIONS_INITGUESS_ZEROS])
+            return LIS_ERR_NOT_IMPLEMENTED;
+        conv = LIS_CONV_COND_NRM2_R;
+    }
+
     next = eta_max;
     if (previous_norm > 0 && fnorm * 0.5 < previous_norm) {
         ratio = fnorm / previous_norm;
@@ -3030,7 +3043,7 @@ LIS_INT lis_solver_set_eisenstat_walker(
         if (next < eta_min) next = eta_min;
         if (next > eta_max) next = eta_max;
     }
-    solver->options[LIS_OPTIONS_CONV_COND] = LIS_CONV_COND_NRM2_B;
+    solver->options[LIS_OPTIONS_CONV_COND] = conv;
     solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] = next;
     *eta = next;
     return LIS_SUCCESS;
@@ -3047,14 +3060,17 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 		return LIS_FALSE;
 	}
 
-	/* Standalone MFAMG setup is independent of the outer stopping tolerance.
-	 * Preserve the complete key for other PCs, including user callbacks. */
+	/* Setup of the built-in PCs is independent of the outer stopping tolerance.
+	 * Keep the complete key for Hybrid, whose inner solver is configured from
+	 * the parent, and for user-defined PCs, which may read it. */
 	{
 		size_t i;
+		LIS_INT pc = solver->options[LIS_OPTIONS_PRECON];
+		LIS_INT ignore_tol = pc!=LIS_PRECON_TYPE_HYBRID &&
+			pc<LIS_PRECON_TYPE_USERDEF;
 		for(i=0;i<LIS_PARAMS_LEN;i++)
 		{
-			if(i==LIS_PARAMS_RESID-LIS_OPTIONS_LEN &&
-			   solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG)
+			if(i==LIS_PARAMS_RESID-LIS_OPTIONS_LEN && ignore_tol)
 				continue;
 			if(memcmp(&solver->sequence_precon_params[i],&solver->params[i],
 			          sizeof(solver->params[i]))!=0)

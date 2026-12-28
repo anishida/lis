@@ -411,6 +411,116 @@ done:
 static int check_structural_reuse(void){return 0;}
 #endif
 
+/* Every solver must meet the requested RHS-relative tolerance or be refused
+ * by the setter, never by the solve. */
+static int check_eisenstat_walker_solvers(void)
+{
+    static const char *names[] = {"cg","bicgstab","tfqmr","gmres","jacobi",
+        "gs","sor","fgmres","minres","gcrodr","fgcrodr"};
+    static const int rhs_norm[] = {1,1,0,0,0,0,0,0,0,0,0};
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR b = NULL, x = NULL, r = NULL;
+    LIS_REAL rn, bn;
+    LIS_INT status;
+    double eta;
+    char text[128];
+    int i, failed = 1;
+#define EW_CHECK(c) do { if (!(c)) { fprintf(stderr,"EW solver %s failure at %d: %s\n",names[i],__LINE__,#c); goto done; } } while (0)
+    for (i = 0; i < (int)(sizeof(names)/sizeof(names[0])); i++) {
+        EW_CHECK(!create_matrix(4.0,&A));
+        EW_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+                 !lis_vector_duplicate(A,&r));
+        EW_CHECK(!lis_vector_set_all(3.0,b) && !lis_vector_set_all(7.0,x));
+        EW_CHECK(!lis_solver_create(&s));
+        sprintf(text,"-i %s -p none -maxiter 200",names[i]);
+        EW_CHECK(!lis_solver_set_option(text,s));
+        EW_CHECK(!lis_solver_set_eisenstat_walker(s,1,0,0,1e-8,1e-3,&eta));
+        EW_CHECK(!lis_solve_sequence(A,b,x,s));
+        EW_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+        EW_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r));
+        EW_CHECK(!lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn));
+        EW_CHECK((double)rn <= eta*(1+1e-10)*(double)bn);
+        /* A warm start needs a real NRM2_B test. */
+        EW_CHECK(!lis_solver_set_option("-initx_zeros false -tol 1e-5",s));
+        eta = -1;
+        EW_CHECK(lis_solver_set_eisenstat_walker(s,1,0,0,1e-8,1e-3,&eta) ==
+                 (rhs_norm[i] ? LIS_SUCCESS : LIS_ERR_NOT_IMPLEMENTED));
+        if (!rhs_norm[i])
+            EW_CHECK(eta == -1 && s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] == 1e-5);
+        lis_solver_destroy(s); s = NULL;
+        lis_vector_destroy(r); r = NULL;
+        lis_vector_destroy(x); x = NULL;
+        lis_vector_destroy(b); b = NULL;
+        lis_matrix_destroy(A); A = NULL;
+    }
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (r) lis_vector_destroy(r);
+    if (x) lis_vector_destroy(x);
+    if (b) lis_vector_destroy(b);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef EW_CHECK
+}
+
+/* A new tolerance alone must keep the setup of built-in PCs. A mark left in
+ * the cached object shows whether it survived; an address could be reused. */
+static int check_eisenstat_walker_reuse(void)
+{
+    static const char *pcs[] = {"jacobi","ilut","mfamg","hybrid"};
+    static const int kept[] = {1,1,1,0};
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR b = NULL, x = NULL, one = NULL;
+    LIS_INT n = 512, is, ie, row, status;
+    double eta, eta2;
+    char text[128];
+    int i, failed = 1;
+#define EW_CHECK(c) do { if (!(c)) { fprintf(stderr,"EW reuse %s failure at %d: %s\n",pcs[i],__LINE__,#c); goto done; } } while (0)
+    i = 0;
+    EW_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,n));
+    EW_CHECK(!lis_matrix_get_range(A,&is,&ie));
+    for (row = is; row < ie; row++) {
+        EW_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row,2.1,A));
+        if (row > 0) EW_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row-1,-1.0,A));
+        if (row < n-1) EW_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row+1,-1.0,A));
+    }
+    EW_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    EW_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&one));
+    EW_CHECK(!lis_vector_set_all(1.0,b) && !lis_vector_set_all(1.0,one));
+    for (i = 0; i < (int)(sizeof(pcs)/sizeof(pcs[0])); i++) {
+        EW_CHECK(!lis_solver_create(&s));
+        sprintf(text,"-i fgmres -p %s -maxiter 1000",pcs[i]);
+        EW_CHECK(!lis_solver_set_option(text,s));
+        EW_CHECK(!lis_solver_set_near_nullspace(s,1,&one));
+        EW_CHECK(!lis_solver_set_eisenstat_walker(s,1,0,0,1e-8,0.1,&eta));
+        EW_CHECK(!lis_solve_sequence(A,b,x,s));
+        EW_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+        EW_CHECK(s->sequence_precon != NULL);
+        s->sequence_precon->user_data = &eta; /* unused by built-in PCs */
+        EW_CHECK(!lis_solver_set_eisenstat_walker(s,0.1,1,eta,1e-8,0.1,&eta2));
+        EW_CHECK(eta2 < eta);
+        EW_CHECK(!lis_solve_sequence(A,b,x,s));
+        EW_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+        EW_CHECK((double)s->resid <= eta2);
+        EW_CHECK((s->sequence_precon->user_data == &eta) == kept[i]);
+        s->sequence_precon->user_data = NULL;
+        lis_solver_destroy(s); s = NULL;
+    }
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (one) lis_vector_destroy(one);
+    if (x) lis_vector_destroy(x);
+    if (b) lis_vector_destroy(b);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef EW_CHECK
+}
+
 static int check_eisenstat_walker(void)
 {
     LIS_SOLVER s = NULL;
@@ -2107,6 +2217,8 @@ cleanup:
 		destroy_count);
 
 	failed |= check_eisenstat_walker();
+	failed |= check_eisenstat_walker_solvers();
+	failed |= check_eisenstat_walker_reuse();
 	failed |= check_adaptive_ilutp();
 	failed |= check_adaptive_ilutp_pilot();
 	failed |= check_native_nd_solver();
