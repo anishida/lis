@@ -79,6 +79,86 @@ static lis_sc_status check_csr(const lis_sc_csr *a) {
     return LIS_SC_OK;
 }
 
+/* Rows ordered by a hash of their pattern, then by index. */
+typedef struct { uint64_t hash; size_t row; } pattern_key;
+static int compare_pattern(const void *ap,const void *bp){
+    const pattern_key *a=ap,*b=bp;
+    if(a->hash!=b->hash)return (a->hash>b->hash)-(a->hash<b->hash);
+    return (a->row>b->row)-(a->row<b->row);
+}
+static size_t row_length(const lis_sc_csr *a,size_t i){return a->rowptr[i+1]-a->rowptr[i];}
+
+lis_sc_status lis_sc_find_blocks(const lis_sc_csr *a,size_t min_size,size_t max_size,
+                                 size_t *nblocks,size_t *block_ptr,size_t *block_dof){
+    /* first[i]: smallest row with the pattern of row i. size[first]: number of such
+     * rows, 0 once the set is ruled out. mark/seen hold row index+1 of the last visit. */
+    size_t *first=NULL,*size=NULL,*mark=NULL,*seen=NULL;
+    pattern_key *key=NULL;
+    size_t n,i,j,k,nb=0,nq=0;
+    lis_sc_status st=check_csr(a);
+    if(st!=LIS_SC_OK)return st;
+    if(!nblocks||!block_ptr||!block_dof||!min_size||min_size>max_size)
+        return LIS_SC_BAD_ARGUMENT;
+    n=a->n;
+    key=(pattern_key*)calloc_n(n,sizeof(*key));
+    first=(size_t*)calloc_n(n,sizeof(*first));size=(size_t*)calloc_n(n,sizeof(*size));
+    mark=(size_t*)calloc_n(n,sizeof(*mark));seen=(size_t*)calloc_n(n,sizeof(*seen));
+    if(!key||!first||!size||!mark||!seen){st=LIS_SC_OUT_OF_MEMORY;goto done;}
+
+    /* 1. Sets of equal patterns. */
+    for(i=0;i<n;i++){
+        uint64_t h=UINT64_C(1469598103934665603);
+        for(k=a->rowptr[i];k<a->rowptr[i+1];k++)
+            h=(h^(uint64_t)a->colind[k])*UINT64_C(1099511628211);
+        key[i].hash=h;key[i].row=i;first[i]=n;
+    }
+    qsort(key,n,sizeof(*key),compare_pattern);
+    for(i=0;i<n;i++){
+        size_t r=key[i].row,len=row_length(a,r);
+        if(first[r]!=n)continue;
+        for(j=i;j<n&&key[j].hash==key[i].hash;j++){
+            size_t s=key[j].row;
+            if(first[s]==n&&row_length(a,s)==len&&
+               !memcmp(a->colind+a->rowptr[r],a->colind+a->rowptr[s],len*sizeof(size_t))){
+                first[s]=r;size[r]++;
+            }
+        }
+    }
+    /* 2. The size fits, the set is part of its own pattern and has other neighbours. */
+    for(i=0;i<n;i++)if(first[i]==i){
+        size_t own=0;
+        for(k=a->rowptr[i];k<a->rowptr[i+1];k++)own+=first[a->colind[k]]==i;
+        if(size[i]<min_size||size[i]>max_size||own!=size[i]||own==row_length(a,i))size[i]=0;
+    }
+    /* 3. No fill: a row that refers to the set must contain its whole pattern. */
+    for(i=0;i<n;i++){
+        for(k=a->rowptr[i];k<a->rowptr[i+1];k++)mark[a->colind[k]]=i+1;
+        for(k=a->rowptr[i];k<a->rowptr[i+1];k++){
+            size_t f=first[a->colind[k]];
+            if(f==first[i]||!size[f]||seen[f]==i+1)continue;
+            seen[f]=i+1;
+            for(j=a->rowptr[f];j<a->rowptr[f+1]&&mark[a->colind[j]]==i+1;j++);
+            if(j<a->rowptr[f+1])size[f]=0;
+        }
+    }
+    /* Remaining sets are not coupled if the pattern is symmetric. If it is not, a set
+     * that another one refers to is left out. */
+    for(i=0;i<n;i++)if(size[first[i]])for(k=a->rowptr[i];k<a->rowptr[i+1];k++){
+        size_t f=first[a->colind[k]];
+        if(f!=first[i])size[f]=0;
+    }
+    /* 4. Output. mark becomes the next free position of each set. */
+    block_ptr[0]=0;
+    for(i=0;i<n;i++)if(first[i]==i&&size[i]){
+        mark[i]=nq;nq+=size[i];block_ptr[++nb]=nq;
+    }
+    for(i=0;i<n;i++)if(size[first[i]])block_dof[mark[first[i]]++]=i;
+    *nblocks=nb;
+done:
+    free(key);free(first);free(size);free(mark);free(seen);
+    return st;
+}
+
 static lis_sc_status copy_csr(lis_sc_csr *dst,const lis_sc_csr *src) {
     size_t i;
     size_t *rp=(size_t*)calloc_n(src->n+1,sizeof(size_t));
