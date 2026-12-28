@@ -53,8 +53,12 @@ typedef struct lis_sc_plan lis_sc_plan;
  * min_size..max_size equations with the same pattern, whose elimination adds no entry
  * to the remaining matrix. (For an unsymmetric pattern lis_sc_build may still store
  * explicit zeros.) Blocks are not coupled to each other. An isolated set with no other
- * neighbour is not reported. Unknowns of a node that belongs to a single element
- * qualify, too: choose min_size above the unknowns per node to leave them alone.
+ * neighbour is not reported.
+ * The meaning of the unknowns is not known: a node that belongs to a single element
+ * has the pattern of the internal unknowns of that element and is put in their block.
+ * Without such unknowns it is a block of its own, which min_size can exclude.
+ * All equations with the same pattern are one candidate; one that is too large or
+ * would cause fill is left out as a whole, not reduced.
  * Caller-owned output: *nblocks, block_ptr[n+1] and block_dof[n], in ascending order,
  * as lis_sc_blocks expects them. On error nothing is written. The values must be
  * finite but are not used otherwise: a singular block is reported by lis_sc_build. */

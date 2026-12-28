@@ -456,6 +456,45 @@ static void test_find_blocks_special(void){
     CHECK(lis_sc_find_blocks(&a,1,3,&nb,bp,bd)==LIS_SC_OK && nb==0);
     csr_free(&a);
 }
+/* Nodes of a single element join its internal unknowns; max_size keeps them apart. */
+static void test_find_blocks_limits(void){
+    size_t nb,bp[400],bd[400],i,nodal=0;
+    int kind[400]={0};
+    lis_sc_csr a;
+    /* 0..2 internal, 3 and 4 kept; the entry 0,1 is stored as zero. */
+    double D[25]={9,0,1,1,1, 0,9,1,1,1, 1,1,9,1,1, 1,1,1,9,0, 1,1,1,0,9};
+    size_t rp[6],ci[25];
+    lis_sc_blocks B;
+    lis_sc_plan *p=NULL;
+    element_mesh(4,3,3,9,&a,kind);
+    CHECK(lis_sc_find_blocks(&a,4,32,&nb,bp,bd)==LIS_SC_OK && nb==12 && bp[nb]==120);
+    for(i=0;i<bp[nb];i++)nodal+=!kind[bd[i]];
+    CHECK(nodal==12);
+    check_no_fill(1,&a,nb,bp,bd);
+    CHECK(lis_sc_find_blocks(&a,4,9,&nb,bp,bd)==LIS_SC_OK && nb==8 && bp[nb]==72);
+    for(nodal=0,i=0;i<bp[nb];i++)nodal+=!kind[bd[i]];
+    CHECK(nodal==0);
+    check_no_fill(1,&a,nb,bp,bd);
+    csr_free(&a);
+    /* Stored zeros count as entries, omitted ones do not. */
+    for(i=0;i<25;i++)ci[i]=i%5;
+    for(i=0;i<6;i++)rp[i]=5*i;
+    a=(lis_sc_csr){5,25,rp,ci,D};
+    CHECK(lis_sc_find_blocks(&a,1,5,&nb,bp,bd)==LIS_SC_OK && nb==0); /* all equal: isolated */
+    csr_from_dense(5,D,&a);
+    CHECK(lis_sc_find_blocks(&a,1,5,&nb,bp,bd)==LIS_SC_OK);
+    check_no_fill(1,&a,nb,bp,bd);
+    csr_free(&a);
+    /* A singular block is found and refused by the elimination. */
+    {
+        double E[16]={1,1,1,0, 1,1,1,0, 1,1,9,1, 0,0,1,9};
+        csr_from_dense(4,E,&a);
+        CHECK(lis_sc_find_blocks(&a,2,2,&nb,bp,bd)==LIS_SC_OK && nb==1 && bd[0]==0 && bd[1]==1);
+        B=(lis_sc_blocks){nb,bp,bd};
+        CHECK(lis_sc_build(&p,&a,&B,LIS_SC_FULL,1e-13)==LIS_SC_SINGULAR_BLOCK && !p);
+        csr_free(&a);
+    }
+}
 /* Random patterns against the definition; for symmetric ones the result is complete. */
 static void test_find_blocks_random(void){
     unsigned int state=12345,trial;
@@ -498,7 +537,7 @@ static void test_find_blocks_random(void){
 }
 
 int main(void){
-    test_find_blocks();test_find_blocks_special();test_find_blocks_random();
+    test_find_blocks();test_find_blocks_special();test_find_blocks_limits();test_find_blocks_random();
     randomized_properties();
     test_numeric_pattern_reuse();
     exercise_mixed(0,0);exercise_mixed(1,0);exercise_mixed(1,1);

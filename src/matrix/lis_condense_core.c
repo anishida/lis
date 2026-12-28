@@ -107,7 +107,7 @@ lis_sc_status lis_sc_find_blocks(const lis_sc_csr *a,size_t min_size,size_t max_
 
     /* 1. Sets of equal patterns. */
     for(i=0;i<n;i++){
-        uint64_t h=UINT64_C(1469598103934665603);
+        uint64_t h=UINT64_C(14695981039346656037);
         for(k=a->rowptr[i];k<a->rowptr[i+1];k++)
             h=(h^(uint64_t)a->colind[k])*UINT64_C(1099511628211);
         key[i].hash=h;key[i].row=i;first[i]=n;
