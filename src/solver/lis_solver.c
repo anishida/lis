@@ -3003,6 +3003,39 @@ int lis_solver_ilutp_memory_equal(const LIS_ILUTP_MEMORY_OPTIONS *a,
         a->drop_u==b->drop_u && a->store_l==b->store_l;
 }
 
+/* Eisenstat-Walker choice 2, gamma=0.9, alpha=2. History belongs to the
+ * nonlinear driver so a rejected trial cannot advance it. */
+LIS_INT lis_solver_set_eisenstat_walker(
+    LIS_SOLVER solver, double fnorm, double previous_norm, double previous_eta,
+    double eta_min, double eta_max, double *eta)
+{
+    double next, guard, ratio;
+    if (!solver || !eta || !isfinite(fnorm) || fnorm <= 0 ||
+        !isfinite(previous_norm) || previous_norm < 0 ||
+        !isfinite(previous_eta) || previous_eta < 0 || previous_eta >= 1 ||
+        ((previous_norm == 0) != (previous_eta == 0)) ||
+        !(eta_min > 0 && eta_min <= eta_max && eta_max < 1))
+        return LIS_ERR_ILL_ARG;
+
+    /* Custom tests and scaled systems need their own residual contract. */
+    if (solver->convergence || solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE)
+        return LIS_ERR_NOT_IMPLEMENTED;
+
+    next = eta_max;
+    if (previous_norm > 0 && fnorm * 0.5 < previous_norm) {
+        ratio = fnorm / previous_norm;
+        next = 0.9 * ratio * ratio;
+        guard = 0.9 * previous_eta * previous_eta;
+        if (guard > 0.1 && next < guard) next = guard;
+        if (next < eta_min) next = eta_min;
+        if (next > eta_max) next = eta_max;
+    }
+    solver->options[LIS_OPTIONS_CONV_COND] = LIS_CONV_COND_NRM2_B;
+    solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] = next;
+    *eta = next;
+    return LIS_SUCCESS;
+}
+
 static LIS_INT lis_solver_sequence_precon_config_matches(
 	LIS_SOLVER solver)
 {
@@ -3014,12 +3047,19 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 		return LIS_FALSE;
 	}
 
-	if( memcmp(
-		solver->sequence_precon_params,
-		solver->params,
-		sizeof(solver->params))!=0 )
+	/* Standalone MFAMG setup is independent of the outer stopping tolerance.
+	 * Preserve the complete key for other PCs, including user callbacks. */
 	{
-		return LIS_FALSE;
+		size_t i;
+		for(i=0;i<LIS_PARAMS_LEN;i++)
+		{
+			if(i==LIS_PARAMS_RESID-LIS_OPTIONS_LEN &&
+			   solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG)
+				continue;
+			if(memcmp(&solver->sequence_precon_params[i],&solver->params[i],
+			          sizeof(solver->params[i]))!=0)
+				return LIS_FALSE;
+		}
 	}
 
 	if(solver->sequence_precon_kkt_primal!=solver->kkt_primal ||

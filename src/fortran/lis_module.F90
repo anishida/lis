@@ -1161,6 +1161,7 @@ PUBLIC :: lis_solver_set_sequence_mfamg_adaptive
 PUBLIC :: lis_solver_get_sequence_precon_max_age
 PUBLIC :: lis_solver_get_sequence_precon_age
 PUBLIC :: lis_solver_get_rhistory
+PUBLIC :: lis_solver_set_eisenstat_walker
 PUBLIC :: lis_solver_set_option
 PUBLIC :: lis_solver_set_optionC
 PUBLIC :: lis_solver_set_matrix
@@ -3146,6 +3147,20 @@ INTERFACE
     TYPE(LIS_VECTOR), VALUE :: v
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_get_rhistory
+
+  FUNCTION lis_solver_set_eisenstat_walker(solver, fnorm, previous_norm, &
+      previous_eta, eta_min, eta_max, eta) &
+    RESULT(ans) BIND(C, NAME="lis_solver_set_eisenstat_walker")
+    IMPORT
+    TYPE(LIS_SOLVER), VALUE :: solver
+    REAL(C_DOUBLE), VALUE :: fnorm
+    REAL(C_DOUBLE), VALUE :: previous_norm
+    REAL(C_DOUBLE), VALUE :: previous_eta
+    REAL(C_DOUBLE), VALUE :: eta_min
+    REAL(C_DOUBLE), VALUE :: eta_max
+    REAL(C_DOUBLE), INTENT(OUT) :: eta
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_set_eisenstat_walker
 
   FUNCTION c_lis_solver_set_option(text, solver) &
     RESULT(ans) BIND(C, NAME="lis_solver_set_option")

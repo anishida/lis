@@ -411,6 +411,58 @@ done:
 static int check_structural_reuse(void){return 0;}
 #endif
 
+static int check_eisenstat_walker(void)
+{
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR rhs = NULL, x = NULL;
+    double eta = -1;
+    int failed = 1;
+#define EW_CHECK(c) do { if (!(c)) { fprintf(stderr,"EW failure at %d: %s\n",__LINE__,#c); goto done; } } while (0)
+#define EW(f,p,e) lis_solver_set_eisenstat_walker(s,f,p,e,1e-8,0.5,&eta)
+    EW_CHECK(lis_solver_create(&s) == LIS_SUCCESS);
+    EW_CHECK(!EW(10,0,0) && eta == 0.5);
+    EW_CHECK(s->options[LIS_OPTIONS_CONV_COND] == LIS_CONV_COND_NRM2_B);
+    EW_CHECK(!EW(1,10,eta) && fabs(eta-0.225) < 1e-15);
+    EW_CHECK(!EW(0.1,1,eta) && fabs(eta-0.009) < 1e-15);
+    EW_CHECK(!EW(1e-30,0.1,eta) && eta == 1e-8);
+    EW_CHECK(!EW(1e300,1e-300,eta) && eta == 0.5);
+    EW_CHECK(!EW(1,2,0.1) && fabs(eta-0.225) < 1e-15);
+    EW_CHECK(EW(NAN,0,0) == LIS_ERR_ILL_ARG);
+    EW_CHECK(EW(0,1,0.1) == LIS_ERR_ILL_ARG);
+    EW_CHECK(EW(1,0,0.1) == LIS_ERR_ILL_ARG);
+    EW_CHECK(EW(1,1,0) == LIS_ERR_ILL_ARG);
+    EW_CHECK(EW(1,INFINITY,0.1) == LIS_ERR_ILL_ARG);
+    EW_CHECK(lis_solver_set_eisenstat_walker(s,1,0,0,0.5,0.1,&eta) == LIS_ERR_ILL_ARG);
+    EW_CHECK(lis_solver_set_eisenstat_walker(s,1,0,0,0.1,1,&eta) == LIS_ERR_ILL_ARG);
+    EW_CHECK(lis_solver_set_eisenstat_walker(s,1,0,0,0.1,0.5,NULL) == LIS_ERR_ILL_ARG);
+    EW_CHECK(fabs(eta-0.225) < 1e-15 && s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] == eta);
+    EW_CHECK(!EW(1,0,0) && eta == 0.5);
+    /* 2I x = 1. Warm start at 0.4 has RHS-relative error 0.2.
+     * Accept it with eta=0.5 but solve with a tighter forcing term. */
+    EW_CHECK(!create_matrix(2.0,&A));
+    EW_CHECK(!lis_vector_duplicate(A,&rhs) && !lis_vector_duplicate(A,&x));
+    EW_CHECK(!lis_vector_set_all(1.0,rhs) && !lis_vector_set_all(0.4,x));
+    EW_CHECK(!lis_solver_set_option("-i cg -p none -initx_zeros false",s));
+    EW_CHECK(!EW(1,0,0));
+    EW_CHECK(!lis_solve_sequence(A,rhs,x,s) && s->retcode == LIS_SUCCESS);
+    EW_CHECK(fabs((double)s->resid-0.2) < 1e-10);
+    EW_CHECK(!EW(0.1,1,eta));
+    EW_CHECK(eta == 0.225);
+    EW_CHECK(!EW(0.01,0.1,eta));
+    EW_CHECK(!lis_solve_sequence(A,rhs,x,s) && s->retcode == LIS_SUCCESS);
+    EW_CHECK((double)s->resid < 1e-10);
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (x) lis_vector_destroy(x);
+    if (rhs) lis_vector_destroy(rhs);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef EW
+#undef EW_CHECK
+}
+
 int main(int argc, char **argv)
 {
 	LIS_MATRIX A0 = NULL;
@@ -2054,6 +2106,7 @@ cleanup:
 		create_count,
 		destroy_count);
 
+	failed |= check_eisenstat_walker();
 	failed |= check_adaptive_ilutp();
 	failed |= check_adaptive_ilutp_pilot();
 	failed |= check_native_nd_solver();
