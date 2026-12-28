@@ -3332,15 +3332,21 @@ LIS_INT lis_solver_sequence_prepare_precon(
               solver->sequence_policy==LIS_SEQUENCE_POLICY_AUTO &&
               precon_type==LIS_PRECON_TYPE_MFAMG)
            {
-               if(solver->sequence_precon_age<solver->sequence_mfamg_max_age)
+               LIS_MFAMG_FEEDBACK *feedback=NULL;
+               if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK)
+                   feedback=lis_precon_mfamg_feedback(solver->sequence_precon);
+               if(solver->sequence_precon_age>=solver->sequence_mfamg_max_age ||
+                  (feedback && feedback->next==LIS_MFAMG_REBUILD))
+                   goto rebuild_precon;
+               if(!feedback || feedback->next==LIS_MFAMG_KEEP)
                {
                    solver->sequence_precon_age++;
                    solver->precon=solver->sequence_precon;
                    *precon=solver->sequence_precon;
                    return LIS_SUCCESS;
                }
-               /* Force new aggregation, not only a frozen numeric update. */
-               goto rebuild_precon;
+               /* Slow but certified: use the existing PSD refresh path below.
+                * The updater may replace the hierarchy or destroy it on error. */
            }
 
            /*
@@ -3374,6 +3380,14 @@ LIS_INT lis_solver_sequence_prepare_precon(
 
            if( err==LIS_SUCCESS )
            {
+                   if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK)
+                   {
+                       LIS_MFAMG_FEEDBACK *f=lis_precon_mfamg_feedback(solver->sequence_precon);
+                       if(f){
+                           f->next=LIS_MFAMG_KEEP;
+                           f->refreshed=(f->iterations_per_decade>0);
+                       }
+                   }
                    solver->sequence_precon_matrix = A;
                    solver->sequence_precon_structure_generation =
                            structure_generation;
@@ -3548,7 +3562,8 @@ LIS_INT lis_solver_set_sequence_policy(
 
     /* Do not transfer a factor cache across the adaptive AUTO boundary. */
     if(solver->sequence_policy!=policy &&
-       solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP) {
+       (solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP ||
+        solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK)) {
         LIS_INT err=lis_solver_sequence_precon_destroy(solver);
         if(err)return err;
     }
@@ -3651,7 +3666,8 @@ LIS_INT lis_solver_set_sequence_precon_refresh_policy(
         (policy!=LIS_SEQUENCE_PRECON_REFRESH_SAFE &&
          policy!=LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN &&
          policy!=LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC &&
-         policy!=LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP) )
+         policy!=LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP &&
+         policy!=LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK) )
     {
         LIS_SETERR(
             LIS_ERR_ILL_ARG,
@@ -3663,7 +3679,9 @@ LIS_INT lis_solver_set_sequence_precon_refresh_policy(
      * than resetting age on potentially stale numerical factors. */
     if(solver->sequence_precon_refresh_policy!=policy &&
        (solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP ||
-        policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP)) {
+        policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP ||
+        solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK ||
+        policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK)) {
         LIS_INT err=lis_solver_sequence_precon_destroy(solver);
         if(err)return err;
     }
@@ -3705,10 +3723,13 @@ LIS_INT lis_solver_set_sequence_mfamg_adaptive(
         return LIS_ERR_ILL_ARG;
     }
     if(solver->sequence_mfamg_max_age==max_age &&
-       solver->sequence_mfamg_iteration_budget==iteration_budget)
+       solver->sequence_mfamg_iteration_budget==iteration_budget &&
+       (max_age || solver->sequence_precon_refresh_policy!=LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK))
         return LIS_SUCCESS;
     err=lis_solver_sequence_precon_destroy(solver);
     if(err)return err;
+    if(!max_age && solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK)
+        solver->sequence_precon_refresh_policy=LIS_SEQUENCE_PRECON_REFRESH_SAFE;
     solver->sequence_mfamg_max_age=max_age;
     solver->sequence_mfamg_iteration_budget=iteration_budget;
     return LIS_SUCCESS;
@@ -4412,6 +4433,26 @@ static LIS_INT lis_sequence_mfamg_adaptive_retry(LIS_SOLVER solver)
         if(solver->retcode==LIS_SUCCESS)solver->retcode=LIS_MAXITER;
         return LIS_TRUE;
     }
+    if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK)
+    {
+        LIS_MFAMG_FEEDBACK *f=lis_precon_mfamg_feedback(solver->sequence_precon);
+        double tol=(double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
+        double decades=fmax(1.0,-log10(tol));
+        /* FGMRES uses the initial residual. Normalize by requested decades
+         * so that a tighter Newton tolerance alone need not trigger refresh. */
+        if(!f || solver->retcode!=LIS_SUCCESS || solver->iter<=0 ||
+           !(solver->sequence_rhs_norm>0) ||
+           (solver->sequence_warm_start_kept && solver->sequence_initial_residual==0))
+            return LIS_FALSE;
+        if(!f->iterations_per_decade && !solver->sequence_precon_age)
+            f->iterations_per_decade=solver->iter/decades;
+        else if((solver->sequence_precon_age || f->refreshed) &&
+                (solver->iter>solver->sequence_mfamg_iteration_budget ||
+                 (f->iterations_per_decade>0 &&
+                  solver->iter>1.5*f->iterations_per_decade*decades+3)))
+            f->next=solver->sequence_precon_age ? LIS_MFAMG_REFRESH : LIS_MFAMG_REBUILD;
+        return LIS_FALSE;
+    }
     return solver->sequence_precon_age>0 &&
            solver->iter>solver->sequence_mfamg_iteration_budget;
 }
@@ -4481,6 +4522,14 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
 #endif
     }
     adaptive=(solver->sequence_mfamg_max_age>0);
+    if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK)
+    {
+        double tol=(double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
+        if(!adaptive || solver->sequence_mfamg_iteration_budget<=0 || !(tol>0 && tol<1)){
+            solver->retcode=LIS_ERR_ILL_ARG;
+            return LIS_ERR_ILL_ARG;
+        }
+    }
     if(adaptive)
     {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
@@ -4644,6 +4693,10 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     if(adaptive)
     {
         had_sequence_precon=(solver->sequence_precon_age>0);
+        if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK){
+            LIS_MFAMG_FEEDBACK *f=lis_precon_mfamg_feedback(solver->sequence_precon);
+            if(f && f->refreshed)had_sequence_precon=LIS_TRUE;
+        }
         if(lis_sequence_mfamg_adaptive_retry(solver))retry=LIS_TRUE;
     }
     if(!retry)

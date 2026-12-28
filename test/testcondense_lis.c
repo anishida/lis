@@ -1282,6 +1282,49 @@ static int check_native_adaptive_mfamg(void)
        lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
        lis_solver_get_sequence_precon_age(solver,&age) || age!=0)goto done;
     puts("NATIVE_ADAPTIVE_MFAMG age bound, budget retry and disable PASS");
+    /* A certified slow solve is accepted once. The next matrix change
+     * refreshes values. Another slow solve then requests new aggregation. */
+    if(lis_solver_set_sequence_precon_refresh_policy(solver,
+            LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK) ||
+       lis_solve_sequence(a,b,x,solver)!=LIS_ERR_ILL_ARG ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,3,1))goto done;
+    for(step=0;step<4;step++){
+        LIS_MFAMG_FEEDBACK *f;
+        double eta;
+        if(step){
+            for(i=0;i<a->n;i++)for(k=a->ptr[i];k<a->ptr[i+1];k++)
+                if(a->index[k]==i)a->value[k]+=0.01;
+            if(lis_matrix_mark_values_changed(a))goto done;
+        }
+        if(lis_solver_set_eisenstat_walker(solver,1,0,0,1e-12,step?1e-10:1e-8,&eta) ||
+           lis_matvec(a,truth,b) || lis_vector_set_all(0,x) ||
+           lis_solve_sequence(a,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+           solver->sequence_diag_attempts!=1 || solver->sequence_diag_retries!=0 ||
+           solver->sequence_precon_age!=(step==1) ||
+           lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>eta)goto done;
+        f=lis_precon_mfamg_feedback(solver->sequence_precon);
+        if(!f || !(f->iterations_per_decade>0) ||
+           f->next!=(step==1?LIS_MFAMG_REFRESH:step==2?LIS_MFAMG_REBUILD:LIS_MFAMG_KEEP) ||
+           f->refreshed!=(step==2))goto done;
+        printf("MFAMG feedback step=%d age=%d next=%d iter=%d residual=%.3e PASS\n",
+               (int)step,(int)solver->sequence_precon_age,(int)f->next,
+               (int)solver->iter,(double)(rn/bn));
+    }
+    /* Do not accept an uncertified stale result. Force a very small Krylov
+     * limit, seed a fresh hierarchy from an exact guess, then change A. */
+    if(lis_solver_set_option("-maxiter 1",solver) ||
+       lis_vector_copy(truth,x) || lis_solve_sequence(a,b,x,solver) ||
+       solver->retcode!=LIS_SUCCESS || solver->sequence_precon_age)goto done;
+    a->value[0]+=0.01;
+    if(lis_matrix_mark_values_changed(a) || lis_matvec(a,truth,b) ||
+       lis_vector_set_all(0,x) || lis_solve_sequence(a,b,x,solver) ||
+       solver->retcode==LIS_SUCCESS || solver->sequence_diag_attempts!=2 ||
+       solver->sequence_diag_precon_rebuilds!=1 ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,0,0) || solver->sequence_precon ||
+       solver->sequence_precon_refresh_policy!=LIS_SEQUENCE_PRECON_REFRESH_SAFE)goto done;
+    puts("MFAMG feedback bounded recovery and disable PASS");
     failed=0;
 done:
     if(failed)fprintf(stderr,"NATIVE_ADAPTIVE_MFAMG FAIL\n");

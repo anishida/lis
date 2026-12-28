@@ -119,6 +119,48 @@ Setup alone, hex8 cantilever, n=571320, 2 threads: new hierarchy 1.7 s,
 refresh 1.3 s. (Both use block kernels of fixed size for 3 unknowns per node
 and 3 or 6 modes; without them a new hierarchy took 3.2 s.)
 
+## Feedback from Newton corrections
+
+For native serial real-double FGMRES with standalone MFAMG and unscaled CSR,
+use the following settings on a dedicated solver. Keep the matrix object
+and call `lis_matrix_mark_values_changed(A)` after updating its entries.
+
+```c
+err = lis_solver_set_sequence_policy(solver, LIS_SEQUENCE_POLICY_AUTO);
+if (err) return err;
+err = lis_solver_set_sequence_mfamg_adaptive(solver, 4, 50);
+if (err) return err;
+err = lis_solver_set_sequence_precon_refresh_policy(
+    solver, LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK);
+if (err) return err;
+/* For each correction, set any new tolerance before lis_solve_sequence.
+   Check its return code and lis_solver_get_status after every call. */
+```
+
+The example permits four stale solves and uses a budget of 50 iterations.
+Both controls must be positive, with a finite linear tolerance in (0,1).
+The budget controls future setup work. It does not relax the independently
+checked physical residual or replace `-maxiter`.
+
+- After a fresh build, the first nontrivial certified solve establishes a
+  reference cost in iterations per requested decimal digit. The number of
+  digits is max(1, -log10(tolerance)). This allows the tolerance to change
+  between Newton corrections.
+- Keep a certified result even if the reused hierarchy is slow. Request a
+  numeric refresh at the next value change when iterations exceed the budget
+  or exceed 1.5 times the reference cost times the current digits plus three.
+  The existing MFAMG updater can choose a full rebuild if necessary.
+- Rebuild on the next value change if the refreshed hierarchy is still
+  slow. The stale-age limit takes priority. A failed residual check with a
+  reused or refreshed hierarchy still allows one immediate rebuild and retry.
+- Changing the refresh policy drops the old cache. To disable feedback
+  and bounded reuse together, call `lis_solver_set_sequence_mfamg_adaptive`
+  with both limits set to zero. The original adaptive budget-retry behavior
+  remains available without the feedback policy.
+
+The restrictions of adaptive AUTO apply, including no custom convergence
+test, monitor, projected nullspace, or separate preconditioner matrix.
+
 ## Single precision cycle
 
 The V-cycle on the CPU runs with binary32 copies of the matrix values. Setup,
