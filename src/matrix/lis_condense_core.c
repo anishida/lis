@@ -8,6 +8,33 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The first numerical refresh records CSR positions in traversal order:
+ * per block, nu*m Kuq sources (UINT32_MAX means absent), then nu*nu Schur
+ * destinations. The map contains no pointers into either matrix. */
+#ifndef LIS_SC_SCATTER_MAX_BYTES
+#define LIS_SC_SCATTER_MAX_BYTES (64u * 1024u * 1024u)
+#endif
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+#define LIS_SC_SHARED_MAP 1
+#endif
+typedef struct {
+#ifdef LIS_SC_SHARED_MAP
+    atomic_size_t refs;
+#else
+    size_t bytes;
+#endif
+    uint32_t pos[];
+} scatter_map;
+
+static void release_map(scatter_map *map){
+    if(!map)return;
+#ifdef LIS_SC_SHARED_MAP
+    if(atomic_fetch_sub_explicit(&map->refs,1,memory_order_acq_rel)!=1)return;
+#endif
+    free(map);
+}
+
 /* Memory belonging to a plan is kept fully independent of caller-owned CSR. */
 struct lis_sc_plan {
     lis_sc_csr a, s;
@@ -18,6 +45,7 @@ struct lis_sc_plan {
     size_t *lu_ptr, *piv_r, *piv_c;
     double *lu;
     double pivot_tol;
+    scatter_map *scatter;
 };
 
 static int size_mul(size_t a, size_t b, size_t *out) {
@@ -40,7 +68,7 @@ void lis_sc_test_fail_after(long index){
 #endif
 static void *calloc_n(size_t n, size_t item) {
     size_t bytes;
-    if (!size_mul(n,item,&bytes)) return NULL;
+    if (!size_mul(n,item,&bytes) || bytes>PTRDIFF_MAX) return NULL;
 #ifdef LIS_TEST_OOM
     if(lis_sc_alloc_fail_index>=0 &&
        lis_sc_alloc_counter++==lis_sc_alloc_fail_index)return NULL;
@@ -87,6 +115,7 @@ static void free_csr(lis_sc_csr *x) {
 }
 void lis_sc_free(lis_sc_plan *p) {
     if(!p)return;
+    release_map(p->scatter);
     free_csr(&p->a);free_csr(&p->s);
     free(p->u2full);free(p->full2u);free(p->block_of);free(p->local_of);
     free(p->block_ptr);free(p->block_dof);free(p->neighbors_ptr);free(p->neighbors);
@@ -325,7 +354,45 @@ static lis_sc_status solve_gecp(size_t n,const double *lu,const size_t *pr,
     return LIS_SC_OK;
 }
 
-static lis_sc_status build_numeric(lis_sc_plan *p){
+/* Called after the mandatory allocations. A missing cache never prevents
+ * a solve. C99 builds keep independent copies for staged candidates. */
+static scatter_map *prepare_map(const lis_sc_plan *base){
+    size_t b,count=0,bytes;
+    scatter_map *map;
+    if(base->scatter){
+#ifdef LIS_SC_SHARED_MAP
+        atomic_fetch_add_explicit(&base->scatter->refs,1,memory_order_relaxed);
+        return base->scatter;
+#else
+        bytes=base->scatter->bytes;
+        map=calloc_n(1,bytes);
+        if(map)memcpy(map,base->scatter,bytes);
+        return map;
+#endif
+    }
+    if(base->a.nnz>UINT32_MAX || base->s.nnz>UINT32_MAX)return NULL;
+    for(b=0;b<base->nb;b++){
+        size_t m=base->block_ptr[b+1]-base->block_ptr[b];
+        size_t nu=base->neighbors_ptr[b+1]-base->neighbors_ptr[b],n;
+        if(!size_add(m,nu,&n) || !size_mul(nu,n,&n) || !size_add(count,n,&count))
+            return NULL;
+    }
+    if(!count || !size_mul(count,sizeof(uint32_t),&bytes) ||
+       !size_add(bytes,sizeof(*map),&bytes) || bytes>LIS_SC_SCATTER_MAX_BYTES)
+        return NULL;
+    map=calloc_n(1,bytes);
+    if(!map)return NULL;
+#ifdef LIS_SC_SHARED_MAP
+    atomic_init(&map->refs,1);
+#else
+    map->bytes=bytes;
+#endif
+    return map;
+}
+
+static lis_sc_status build_numeric(lis_sc_plan *p,const lis_sc_plan *base){
+    const uint32_t *read_pos=NULL;
+    uint32_t *write_pos=NULL;
     size_t b,i,j,k,nlu=0,mmax=0,numax=0,entries=0;
     double *kuq,*kqu,*w,*rhs,*sol,*work,*row;
     lis_sc_status st;
@@ -364,6 +431,11 @@ static lis_sc_status build_numeric(lis_sc_plan *p){
     kuq=(double*)calloc_n(k,sizeof(double));
     if(!kuq)return LIS_SC_OUT_OF_MEMORY;
     kqu=kuq+entries;w=kqu+entries;rhs=w+entries;sol=rhs+mmax;work=sol+mmax;row=work+mmax;
+    if(base){
+        p->scatter=prepare_map(base);
+        if(base->scatter)read_pos=base->scatter->pos;
+        else if(p->scatter)write_pos=p->scatter->pos;
+    }
     st=LIS_SC_OK;
     for(b=0;b<p->nb;b++){
         size_t start=p->block_ptr[b],m=p->block_ptr[b+1]-start;
@@ -389,10 +461,16 @@ static lis_sc_status build_numeric(lis_sc_plan *p){
         st=factor_gecp(m,lu,pr,pc,p->pivot_tol);
         if(st!=LIS_SC_OK)goto done;
         /* Build Kuq independently, handling structurally nonsymmetric matrices. */
-        for(i=0;i<nu;i++){
+        if(read_pos){
+            for(i=0;i<nu*m;i++){
+                uint32_t src=*read_pos++;
+                if(src!=UINT32_MAX)kuq[i]=p->a.values[src];
+            }
+        }else for(i=0;i<nu;i++){
             size_t full=p->u2full[nb[i]];
             for(j=0;j<m;j++){
                 size_t pos=csr_find(&p->a,full,p->block_dof[start+j]);
+                if(write_pos)*write_pos++=pos==SIZE_MAX?UINT32_MAX:(uint32_t)pos;
                 if(pos!=SIZE_MAX)kuq[i*m+j]=p->a.values[pos];
             }
         }
@@ -410,12 +488,22 @@ static lis_sc_status build_numeric(lis_sc_plan *p){
                 const double f=kuq[i*m+k],*wk=w+k*nu;
                 for(j=0;j<nu;j++)row[j]+=f*wk[j];
             }
+            if(read_pos){
+                for(j=0;j<nu;j++){
+                    double *dst=(double*)p->s.values+*read_pos++;
+                    if(!isfinite(row[j])){st=LIS_SC_NONFINITE;goto done;}
+                    *dst-=row[j];
+                    if(!isfinite(*dst)){st=LIS_SC_NONFINITE;goto done;}
+                }
+                continue;
+            }
             /* A row shared by many blocks is much longer than nu: search, do not scan. */
             const int search=(end-pos)/16>nu;
             for(j=0;j<nu;j++){
                 if(search)pos=csr_lower(&p->s,pos,end,nb[j]);
                 else while(pos<end&&p->s.colind[pos]<nb[j])pos++;
                 if(pos>=end||p->s.colind[pos]!=nb[j]){st=LIS_SC_BAD_CSR;goto done;}
+                if(write_pos)*write_pos++=(uint32_t)pos;
                 if(!isfinite(row[j])){st=LIS_SC_NONFINITE;goto done;}
                 ((double*)p->s.values)[pos]-=row[j];
                 if(!isfinite(p->s.values[pos])){st=LIS_SC_NONFINITE;goto done;}
@@ -509,7 +597,7 @@ lis_sc_status lis_sc_stage(lis_sc_plan **candidate, const lis_sc_plan *base,
         st=build_neighbors(p);if(st!=LIS_SC_OK)goto fail;
         st=build_symbolic(p);if(st!=LIS_SC_OK)goto fail;
     }
-    st=build_numeric(p);if(st!=LIS_SC_OK)goto fail;
+    st=build_numeric(p,mode==LIS_SC_NUMERIC?base:NULL);if(st!=LIS_SC_OK)goto fail;
     *candidate=p;
     return LIS_SC_OK;
 fail:
