@@ -99,33 +99,50 @@ Treated as one node with six unknowns they are also coarsened together.
 called by default.
 
 ```c
-LIS_INT size;
-lis_matrix_find_node_groups(A, 3, node, 6, group, &size);  /* node may be NULL */
-lis_solver_set_mfamg_node_map(solver, A->n, group);
-/* then set -mfamg_block_size to size */
+/* node[i]: mesh node of equation i; group: A->n entries */
+LIS_INT size, err;
+char option[40];
+
+err = lis_matrix_find_node_groups(A, 3, node, 12, group, &size);
+if (!err) err = lis_solver_set_mfamg_node_map(solver, A->n, group);
+if (!err) {
+    sprintf(option, "-mfamg_block_size %d", (int)size);
+    err = lis_solver_set_option(option, solver);
+}
 ```
 
-`node` is the map described above, or `NULL` for three consecutive unknowns per
-node. Nodes are joined only if at most 10 % of padding results. Otherwise, as for
+`node` is the map described above. After static condensation,
+`lis_sc_lis_labels` takes the labels to the remaining equations. `NULL` stands for
+three consecutive unknowns per node and is right only if no unknown was removed;
+the call fails if the matrix size is not a multiple of three, but cannot detect
+every other case.
+
+Nodes are joined only if at most 10 % of padding results. Otherwise, as for
 solids, quadratic elements and models with few such walls, the given nodes are
-returned with their own size, so the call is safe for a model of unknown kind.
-Nodes that touch a contact spring on one side are not joined. Eliminate unknowns
-inside elements first. The groups depend on the pattern only and remain valid for
-new values.
+returned with their own size. Nodes that touch a contact spring on one side are not
+joined. Eliminate unknowns inside elements first. The groups depend on the pattern
+only and remain valid for new values. For the same reason they do not guarantee
+fewer iterations.
+
+The size argument is an upper limit. The size chosen is always that of a complete
+set of nodes with the same neighbours: with a limit of 6, the four nodes in a section
+of a row of single elements stay apart. Joining them in pairs did not help in tests,
+joining all four did.
 
 A block of 1 and no labels finds the nodes themselves. If `size` is then smaller
 than the number of unknowns per node, the pattern did not show them, as with
 springs along one axis: do not use the result.
 
-CG, degree 2, six rigid body modes, 2 threads, relative residual 1e-6, best of
-five runs or more, setup included. Finding the groups took 0.02 s or less.
+CG, degree 2, six rigid body modes, 2 threads, relative residual 1e-6, median of
+seven runs. The setup is included; it took 0.07 to 0.14 s for both sizes. Finding the
+groups took 0.01 s.
 
 | model | size 3 | size 6 |
 |---|---|---|
-| curved shell, one hex8 through the thickness, n=32940 | 107 it, 0.57 s | 43 it, 0.37 s |
-| buckling shell, hex8, n=60544, elastic | 58 it, 0.70 s | 32 it, 0.59 s |
-| the same, hardest of five steps with plasticity | 732 it, 6.5 s | 357 it, 4.2 s |
-| the same, the other four | 106-266 it, 1.2-2.5 s | 75-156 it, 1.0-2.0 s |
+| curved shell, one hex8 through the thickness, n=32940 | 107 it, 0.53 s | 43 it, 0.31 s |
+| buckling shell, hex8, n=60544, elastic | 58 it, 0.70 s | 32 it, 0.44 s |
+| the same, hardest of five steps with plasticity | 732 it, 5.9 s | 357 it, 4.1 s |
+| the same, the other four | 106-266 it, 1.0-2.4 s | 75-156 it, 0.9-1.5 s |
 
 ## New matrix values
 

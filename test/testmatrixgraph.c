@@ -316,11 +316,17 @@ static int check_node_groups(void)
         NEED(!lis_matrix_find_node_groups(A,3,node,6,group,&size) && size==3);
         NEED(labels_same_partition(group,node,n));
         lis_matrix_destroy(A);A=NULL;
-        /* A row of bricks: four nodes join, or two pairs of nodes if limited. */
+        /* A row of bricks: four nodes join, or none if the limit is too small. */
         NEED(!brick_pattern(20,1,1,order,0,0,&A,node));n=A->n;
         NEED(!lis_matrix_find_node_groups(A,3,node,16,group,&size) && size==12);
         NEED(refines(node,group,n));
         NEED(!lis_matrix_find_node_groups(A,3,node,6,group,&size) && size==3);
+        NEED(labels_same_partition(group,node,n));
+        lis_matrix_destroy(A);A=NULL;
+        /* A removed unknown: consecutive nodes do not fit, the labels do. */
+        NEED(!brick_pattern(7,5,1,order,1,0,&A,node));
+        size=77;
+        NEED(A->n%3 && lis_matrix_find_node_groups(A,3,NULL,6,group,&size)==LIS_ERR_ILL_ARG && size==77);
         lis_matrix_destroy(A);A=NULL;
     }
     /* Negative labels are nodes of their own. */
