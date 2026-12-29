@@ -5693,7 +5693,9 @@ lis_fgcrodr_flexible_core(
     /* Snapshot these per-solver options once per numerical solve. */
     intra_recycle=state->intra_recycle;
     intra_trace=(intra_recycle && state->intra_trace);
-    normalize_projected=state->projected_relative;
+    /* Relative to b the test needs the normalized residual in any case. */
+    normalize_projected=state->projected_relative ||
+        solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B;
     recycle_counted=use_recycle;
 
     hraw = NULL;
@@ -5923,6 +5925,12 @@ lis_fgcrodr_flexible_core(
     }
     else
     {
+        if(solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B)
+        {
+            /* bnrm2 scales v[0]; solver->bnrm stays 1/||b||. */
+            lis_vector_nrm2(v[0],&rnorm);
+            bnrm2=1.0/rnorm;
+        }
         rnorm =
             1.0/bnrm2;
     }

@@ -111,13 +111,13 @@ LIS_SOLVER_EXECUTE lis_solver_execute_conv_cond[] = {
 	NULL,
 	lis_cg       , lis_bicg      , lis_cgs, 
 	lis_bicgstab , lis_bicgstabl , lis_gpbicg, 
-	NULL         , lis_orthomin  , NULL,
+	NULL         , lis_orthomin  , lis_gmres,
 	NULL         , NULL          , NULL,
 	lis_bicgsafe , lis_cr        , lis_bicr,
 	lis_crs      , lis_bicrstab  , lis_gpbicr,
-	lis_bicrsafe , NULL          , lis_idrs, 
+	lis_bicrsafe , lis_fgmres    , lis_idrs, 
 	lis_idr1     , NULL          , lis_cocg,
-	lis_cocr, NULL, NULL
+	lis_cocr, lis_gcrodr, lis_fgcrodr
 };
 
 #ifdef USE_QUAD_PRECISION
@@ -3022,13 +3022,17 @@ LIS_INT lis_solver_set_eisenstat_walker(
     if (solver->convergence || solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE)
         return LIS_ERR_NOT_IMPLEMENTED;
 
-    /* GMRES, FGMRES, (F)GCRO-DR and others implement only NRM2_R. With a zero
-     * initial guess r0 = b, so it is the same test. lis_solve_sequence keeps
-     * x only if ||r0|| < ||b||, which makes the test stricter, not looser. */
+    /* TFQMR, MINRES and stationary methods implement only NRM2_R, and so do
+     * GMRES-type methods in extended precision. With a zero initial guess
+     * r0 = b, so it is the same test. lis_solve_sequence keeps x only if
+     * ||r0|| < ||b||, which makes the test stricter, not looser. */
     nsolver = solver->options[LIS_OPTIONS_SOLVER];
     if (nsolver < 1 || nsolver > LIS_SOLVERS_LEN)
         return LIS_ERR_ILL_ARG;
-    if (lis_solver_execute_conv_cond[nsolver] == NULL) {
+    if (lis_solver_execute_conv_cond[nsolver] == NULL ||
+        (solver->options[LIS_OPTIONS_PRECISION] != LIS_PRECISION_DEFAULT &&
+         (nsolver == LIS_SOLVER_GMRES || nsolver == LIS_SOLVER_FGMRES ||
+          nsolver == LIS_SOLVER_GCRODR || nsolver == LIS_SOLVER_FGCRODR))) {
         if (!solver->options[LIS_OPTIONS_INITGUESS_ZEROS])
             return LIS_ERR_NOT_IMPLEMENTED;
         conv = LIS_CONV_COND_NRM2_R;
@@ -5044,6 +5048,15 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
 	if( conv_cond>0 && lis_solver_execute_conv_cond[nsolver]==NULL )
 	{
 		LIS_SETERR1(LIS_ERR_ILL_ARG,"Option conv_cond is not implemented for solver %s\n",lis_solvername[nsolver]);
+		return LIS_ERR_ILL_ARG;
+	}
+	/* The projected residual of these solvers is a 2-norm in FP64. */
+	if( (nsolver==LIS_SOLVER_GMRES || nsolver==LIS_SOLVER_FGMRES ||
+	     nsolver==LIS_SOLVER_GCRODR || nsolver==LIS_SOLVER_FGCRODR) &&
+	    (conv_cond==LIS_CONV_COND_NRM1_B ||
+	     (conv_cond==LIS_CONV_COND_NRM2_B && precision!=LIS_PRECISION_DEFAULT)) )
+	{
+		LIS_SETERR1(LIS_ERR_ILL_ARG,"Option conv_cond is not implemented for solver %s with this norm or precision\n",lis_solvername[nsolver]);
 		return LIS_ERR_ILL_ARG;
 	}
 	#ifdef USE_MPI
