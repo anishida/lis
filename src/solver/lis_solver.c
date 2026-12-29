@@ -4207,6 +4207,7 @@ static LIS_INT lis_solver_sequence_attempt(
 			final_residual;
 	}
 
+	solver->sequence_solved_value_generation = A->value_generation;
 	solver->sequence_true_residual_valid = LIS_TRUE;
 
 	LIS_DEBUG_FUNC_OUT;

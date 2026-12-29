@@ -700,6 +700,34 @@ done:
     return ok;
 }
 
+/* A predicted start saves iterations with a residual target relative to b. */
+static int predicted_start(LIS_MATRIX A,LIS_VECTOR p)
+{
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR b=NULL,x=NULL,o=NULL;
+    LIS_INT i,choice,iter[2]={0,0};
+    int ok=0;
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i cg -p jacobi -conv_cond nrm2_b -tol 1e-8 -maxiter 500",s));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&o));
+    CHECK(!lis_matvec(A,p,b));
+    for(i=0;i<A->n;i++){b->value[i]*=1+1e-5*(i%7);o->value[i]=0;}
+    for(i=0;i<2;i++){
+        lis_vector_set_all(0.,x);
+        if(i)CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==2);
+        CHECK(!lis_solve_sequence(A,b,x,s) && !s->retcode && s->sequence_true_relative_residual<=1e-8);
+        CHECK(!lis_solver_get_iter(s,&iter[i]));
+    }
+    CHECK(3*iter[1]<2*iter[0]);
+    ok=1;
+done:
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(o)lis_vector_destroy(o);
+    return ok;
+}
+
 /* Exercise all five sequence helpers together. The grid is an algebraic
  * test operator. Give it cylindrical coordinates to check the basis. */
 static int adaptive_sequence(void)
@@ -745,6 +773,7 @@ static int adaptive_sequence(void)
     CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==1);
     CHECK(!lis_matvec(A,p,b));
     CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==2);
+    CHECK(predicted_start(A,p));
     for(i=0;i<A->n;i++)b->value[i]=1+(i*17)%11;
     for(k=B->ptr[0];k<B->ptr[1];k++)if(!B->index[k])B->value[k]+=.25;
     CHECK(!lis_matrix_mark_values_changed(B));
@@ -763,10 +792,20 @@ static int adaptive_sequence(void)
     CHECK(lis_precon_mfamg_sa_local_rows(s->sequence_precon)==1);
     CHECK(s->sequence_true_relative_residual<=1e-8);
     CHECK(!lis_solver_recycle_mfamg_basis(A,s,modes,1e-8,&added) && !added);
+    /* Also after a solve that reused the hierarchy of an older matrix. */
+    CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_MANUAL));
+    CHECK(!lis_solver_set_sequence_precon_max_age(s,2));
+    for(i=0;i<A->nnz;i++)A->value[i]*=1.01;
+    CHECK(!lis_matrix_mark_values_changed(A));
+    CHECK(lis_solver_recycle_mfamg_basis(A,s,modes+1,1e-8,&added)==LIS_ERR_ILL_ARG);
+    lis_vector_set_all(0.,x);
+    CHECK(!lis_solve_sequence(A,b,x,s) && !s->retcode && s->sequence_precon_age==1);
     CHECK(!lis_solver_recycle_mfamg_basis(A,s,modes+1,1e-8,&added));
     CHECK(added==1 && s->amg_coarse_basis_dim==modes+1 && s->recycle_valid && !s->sequence_precon);
     lis_vector_set_all(0.,x);
     CHECK(!lis_solve_sequence(A,b,x,s) && !s->retcode && s->sequence_true_relative_residual<=1e-8);
+    CHECK(!lis_solver_set_sequence_precon_max_age(s,0));
+    CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
     for(i=0;i<A->nnz;i++)A->value[i]*=1.1;
     CHECK(!lis_matrix_mark_values_changed(A));
     lis_vector_set_all(0.,x);

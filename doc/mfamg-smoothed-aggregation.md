@@ -226,14 +226,20 @@ err = lis_solver_tune_mfamg(A0, A1, b, solver, 6, 3, &modes, &degree, &refresh);
 if (err) return err;
 ```
 
-Private probes compare the mandatory prefix and full basis at degrees 1
-through the requested maximum (at most 4). For the fastest certified pair
-they also compare rebuilding (0), full numeric refresh (1) and local
-refresh (2). The solver adopts the winner, including truncating the basis
-if the prefix wins. Save the original candidates to restore them later.
-The timer covers setup and both solves from zero. The search costs up to
-20 linear solves, so calibrate once for a long sequence. Timings are subject
-to noise. Avoid custom callbacks, nullspace projection and stale reuse.
+Private probes time setup and both solves from zero. The full basis with the
+degree and refresh policy of the solver is the reference. The mandatory prefix
+and the full basis at degrees 1 through the requested maximum (at most 4)
+follow, then the refresh policies 0 (rebuild), 1 (full numeric) and 2 (local)
+for the winner. Another setup is adopted only if it takes at least 20 % less
+time than the reference, so that timing noise rarely changes the result. For
+results that must be reproducible, tune once and store the three numbers.
+A chosen prefix truncates the basis. Save the original candidates to restore
+them later.
+
+The search costs up to 20 linear solves. On small plates (7350 to 16206
+unknowns) it took 1.3 to 4 s, while eight solves took 0.5 to 2.4 s and gained
+between nothing and a quarter. Use it only for long sequences. Avoid custom callbacks,
+nullspace projection and stale reuse.
 
 ### Initial guesses and Krylov recycling
 
@@ -254,6 +260,12 @@ if (err || status) return err ? err : status;
 The predictor spends three matrix-vector products to compare the true
 residual of the current guess (0), zero (1), previous (2) and twice previous
 minus older (3). It only changes x. The usual sequence warm-start rules apply.
+
+Set `-conv_cond nrm2_b` with CG. The default `nrm2_r` measures the residual
+relative to that of the initial guess, so a better guess tightens the target
+instead of saving iterations. On a 48 by 24 by 0.25 plate with six rigid modes the
+iterations per solve fell from 42 to 30 with `nrm2_b`, and not at all with
+`nrm2_r`. GCRO-DR implements only `nrm2_r`; there prediction does not pay.
 
 For GCRO-DR configure a nonzero recycle dimension below the restart length.
 After a slow certified solve and before changing A, optionally promote

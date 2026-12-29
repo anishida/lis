@@ -178,7 +178,9 @@ LIS_INT lis_solver_prepare_amg_curved_shell_basis(
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
 
 /* Choose the smallest true residual. choice: 0 current x, 1 zero,
- * 2 previous, 3 twice previous minus older. Use distinct history vectors. */
+ * 2 previous, 3 twice previous minus older. Use distinct history vectors.
+ * Solve with -conv_cond nrm2_b: the default test is relative to the initial
+ * residual, so a better guess would only tighten it. */
 LIS_INT lis_solver_predict_newton(
     LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_VECTOR previous,
     LIS_VECTOR older,LIS_INT *choice);
@@ -190,7 +192,8 @@ LIS_INT lis_solver_recycle_mfamg_basis(
     LIS_INT *added);
 
 /* Calibrate on two assembled serial CSR tangents with identical pattern.
- * Times private CG or GCRO-DR probes. On success install the chosen prefix
+ * Times private CG or GCRO-DR probes. The current setup is kept unless another
+ * one takes at least 20 % less time. On success install the chosen prefix
  * (min_modes or full), degree (1..max_degree) and refresh policy (0..2). */
 LIS_INT lis_solver_tune_mfamg(
     LIS_MATRIX first,LIS_MATRIX second,LIS_VECTOR b,LIS_SOLVER solver,

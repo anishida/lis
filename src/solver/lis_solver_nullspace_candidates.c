@@ -1012,9 +1012,11 @@ LIS_INT lis_solver_recycle_mfamg_basis(
         return LIS_SUCCESS;
     err=lis_matrix_get_generation(A,&structure,&values);
     if(err)return err;
+    /* Compare values with the matrix solved. The hierarchy may be older when
+     * a reuse policy kept it. */
     if(solver->sequence_precon_matrix!=A ||
        solver->sequence_precon_structure_generation!=structure ||
-       solver->sequence_precon_value_generation!=values)return LIS_ERR_ILL_ARG;
+       solver->sequence_solved_value_generation!=values)return LIS_ERR_ILL_ARG;
     basis=lis_malloc((size_t)max_modes*sizeof(*basis),"MFAMG recycle basis");
     if(!basis)return LIS_OUT_OF_MEMORY;
     rank=0;
@@ -1052,6 +1054,9 @@ done:
     return err;
 }
 
+/* Share of the reference time that another configuration must stay below. */
+#define LIS_MFAMG_TUNE_MARGIN 0.8
+
 /* Benchmark a pair of related tangents on a private solver and CSR copy.
  * Include the hierarchy build and the second solve's refresh in the cost. */
 static LIS_INT lis_mfamg_probe(LIS_MATRIX work,LIS_MATRIX first,LIS_MATRIX second,
@@ -1070,6 +1075,7 @@ static LIS_INT lis_mfamg_probe(LIS_MATRIX work,LIS_MATRIX first,LIS_MATRIX secon
     probe->mfamg_sa_fp32=source->mfamg_sa_fp32;
     probe->mfamg_smoothed_aggregation=degree;
     probe->mfamg_sa_refresh=refresh;
+    probe->projected_maxiter=source->projected_maxiter;
     err=lis_solver_set_gcrodr_recycle(probe,source->recycle_target_dim,
         source->recycle_keep_threshold,source->recycle_reject_threshold);
     if(!err && source->mfamg_node_map)
@@ -1099,8 +1105,8 @@ LIS_INT lis_solver_tune_mfamg(
 {
     LIS_MATRIX work=NULL;
     LIS_VECTOR x=NULL;
-    LIS_INT dim,count,d,policy,err,bm=0,bd=0,br=1;
-    double best=HUGE_VAL,t;
+    LIS_INT dim,count,d,policy,err,bm=0,bd=0,br,first_degree;
+    double best=HUGE_VAL,limit,t;
     if(!first || !second || !solver || !modes || !degree || !refresh ||
        first->nprocs!=1 || second->nprocs!=1 ||
        first->matrix_type!=LIS_MATRIX_CSR || second->matrix_type!=LIS_MATRIX_CSR ||
@@ -1136,23 +1142,35 @@ LIS_INT lis_solver_tune_mfamg(
     if(!err)err=lis_matrix_copy_csr(first,work);
     if(!err)err=lis_vector_duplicate(first,&x);
     if(err)goto done;
-    /* Compare the mandatory prefix with all supplied modes. Then compare
-     * rebuild and local refresh with full refresh for the winning pair. */
+    /* The current configuration is the reference. Others must beat it by a
+     * clear margin, or timing noise would change the setup from run to run. */
+    br=solver->mfamg_sa_refresh;
+    first_degree=solver->mfamg_smoothed_aggregation;
+    if(first_degree<1 || first_degree>max_degree)first_degree=max_degree<2?max_degree:2;
+    err=lis_mfamg_probe(work,first,second,b,x,solver,dim,first_degree,br,&t);
+    if(!err){best=t;bm=dim;bd=first_degree;}
+    else if(err!=LIS_BREAKDOWN && err!=LIS_MAXITER)goto done;
+    limit=LIS_MFAMG_TUNE_MARGIN*best;
+    /* Compare the mandatory prefix with all supplied modes, then the refresh
+     * policies for the winning pair. */
     for(count=min_modes;;count=dim){
         for(d=1;d<=max_degree;d++){
-            err=lis_mfamg_probe(work,first,second,b,x,solver,count,d,1,&t);
+            if(count==dim && d==first_degree)continue;
+            err=lis_mfamg_probe(work,first,second,b,x,solver,count,d,br,&t);
             if(err==LIS_BREAKDOWN || err==LIS_MAXITER)continue;
             if(err)goto done;
-            if(t>=0 && t<best){best=t;bm=count;bd=d;}
+            if(t>=0 && t<limit){limit=best=t;bm=count;bd=d;}
         }
         if(count==dim)break;
     }
     if(!bm){err=LIS_BREAKDOWN;goto done;}
-    for(policy=0;policy<=2;policy+=2){
+    limit=LIS_MFAMG_TUNE_MARGIN*best;
+    for(policy=0;policy<=2;policy++){
+        if(policy==solver->mfamg_sa_refresh)continue;
         err=lis_mfamg_probe(work,first,second,b,x,solver,bm,bd,policy,&t);
         if(err==LIS_BREAKDOWN || err==LIS_MAXITER)continue;
         if(err)goto done;
-        if(t>=0 && t<best){best=t;br=policy;}
+        if(t>=0 && t<limit){limit=best=t;br=policy;}
     }
     err=lis_solver_set_amg_coarse_basis(solver,bm,solver->amg_coarse_basis);
     if(!err){
