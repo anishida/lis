@@ -6456,13 +6456,13 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 
 	if( strcmp(arg1,"-mfamg_sa_refresh")==0 )
 	{
-		if(arg2==NULL || (strcmp(arg2,"0")!=0 && strcmp(arg2,"1")!=0))
+		if(arg2==NULL || (strcmp(arg2,"0")!=0 && strcmp(arg2,"1")!=0 && strcmp(arg2,"2")!=0))
 		{
-			LIS_SETERR(LIS_ERR_ILL_ARG,"-mfamg_sa_refresh must be 0 or 1\n");
+			LIS_SETERR(LIS_ERR_ILL_ARG,"-mfamg_sa_refresh must be 0, 1 or 2\n");
 			LIS_DEBUG_FUNC_OUT;
 			return LIS_ERR_ILL_ARG;
 		}
-		solver->mfamg_sa_refresh = arg2[0]=='1';
+		solver->mfamg_sa_refresh = arg2[0]-'0';
 		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}

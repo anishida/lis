@@ -159,7 +159,7 @@ static int refresh(int modes,int isolated,int block,int map)
         for(i=0;i<n;++i) z[q]->value[i]=q==3?(i%3==0)*(i<n/8?2.:1.):modes==1?1.:(i%3==q);
     }
     CHECK(!lis_solver_create(&s));
-    CHECK(lis_solver_set_option("-mfamg_sa_refresh 2",s));
+    CHECK(lis_solver_set_option("-mfamg_sa_refresh 3",s));
     snprintf(options,sizeof(options),"-i cg -p mfamg -mfamg_block_size %d -mfamg_smoothed_aggregation 2 -mfamg_sa_fp32 0 "
              "-tol 1e-10 -maxiter 300",block);
     CHECK(!lis_solver_set_option(options,s));
@@ -700,6 +700,89 @@ done:
     return ok;
 }
 
+/* Exercise all five sequence helpers together. The grid is an algebraic
+ * test operator. Give it cylindrical coordinates to check the basis. */
+static int adaptive_sequence(void)
+{
+    enum { M=7,N=M*M*M };
+    LIS_MATRIX A=grid(M,0,0),B=grid(M,0,0);
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR b=NULL,x=NULL,p=NULL,o=NULL;
+    double xyz[3*N],normal[3*N],offset[N],origin[3]={10,0,0};
+    int64_t eq[3*N];
+    int32_t cls[3*N];
+    LIS_INT i,k,choice,modes,degree,policy,added;
+    LIS_AMG_BASIS_DIAGNOSTICS diag;
+    int ok=0;
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i gcrodr -restart 24 -p mfamg -mfamg_block_size 3 "
+        "-mfamg_smoothed_aggregation 2 -mfamg_sa_refresh 2 -tol 1e-8 -maxiter 150",s));
+    CHECK(!lis_solver_set_gcrodr_recycle(s,3,.9,.1));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+    CHECK(!lis_vector_duplicate(A,&p) && !lis_vector_duplicate(A,&o));
+    for(i=0;i<N;i++){
+        double t=(i%M-3)*.1;
+        offset[i]=(i/(M*M)-3)*.02;
+        normal[3*i]=2*cos(t);normal[3*i+1]=2*sin(t);normal[3*i+2]=0;
+        xyz[3*i]=(10+offset[i])*cos(t);xyz[3*i+1]=(10+offset[i])*sin(t);
+        xyz[3*i+2]=(i/M)%M-3;
+        for(k=0;k<3;k++){
+            eq[3*i+k]=i;cls[3*i+k]=k;
+            p->value[3*i+k]=i%11-k;
+        }
+    }
+    CHECK(!lis_solver_prepare_amg_curved_shell_basis(A,s,N,xyz,eq,cls,normal,offset,origin,1e-9,&diag));
+    CHECK(diag.input_count==12 && diag.accepted_count>6);
+    normal[0]=normal[1]=0;
+    CHECK(lis_solver_prepare_amg_curved_shell_basis(A,s,N,xyz,eq,cls,normal,offset,origin,1e-9,NULL)==LIS_ERR_ILL_ARG);
+    CHECK(s->amg_coarse_basis_dim==diag.accepted_count);
+    lis_vector_set_all(0.,o);lis_vector_set_all(0.,x);
+    CHECK(!lis_matvec(A,p,b));
+    CHECK(!lis_vector_scale(2.,b));
+    CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==3);
+    CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==0);
+    lis_vector_set_all(0.,b);
+    CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==1);
+    CHECK(!lis_matvec(A,p,b));
+    CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==2);
+    for(i=0;i<A->n;i++)b->value[i]=1+(i*17)%11;
+    for(k=B->ptr[0];k<B->ptr[1];k++)if(!B->index[k])B->value[k]+=.25;
+    CHECK(!lis_matrix_mark_values_changed(B));
+    CHECK(lis_solver_tune_mfamg(A,B,o,s,6,2,&modes,&degree,&policy)==LIS_ERR_ILL_ARG);
+    CHECK(s->amg_coarse_basis_dim==diag.accepted_count);
+    CHECK(!lis_solver_tune_mfamg(A,B,b,s,6,2,&modes,&degree,&policy));
+    CHECK((modes==6 || modes==diag.accepted_count) && degree>=1 && degree<=2 && policy>=0 && policy<=2);
+    printf("tune: %d modes, degree %d, refresh %d\n",modes,degree,policy);
+    CHECK(!lis_solver_set_option("-mfamg_sa_refresh 2",s));
+    lis_vector_set_all(0.,x);
+    CHECK(!lis_solve_sequence(A,b,x,s) && !s->retcode);
+    memcpy(A->value,B->value,(size_t)A->nnz*sizeof(double));
+    CHECK(!lis_matrix_mark_values_changed(A));
+    lis_vector_set_all(0.,x);
+    CHECK(!lis_solve_sequence(A,b,x,s) && !s->retcode);
+    CHECK(lis_precon_mfamg_sa_local_rows(s->sequence_precon)==1);
+    CHECK(s->sequence_true_relative_residual<=1e-8);
+    CHECK(!lis_solver_recycle_mfamg_basis(A,s,modes,1e-8,&added) && !added);
+    CHECK(!lis_solver_recycle_mfamg_basis(A,s,modes+1,1e-8,&added));
+    CHECK(added==1 && s->amg_coarse_basis_dim==modes+1 && s->recycle_valid && !s->sequence_precon);
+    lis_vector_set_all(0.,x);
+    CHECK(!lis_solve_sequence(A,b,x,s) && !s->retcode && s->sequence_true_relative_residual<=1e-8);
+    for(i=0;i<A->nnz;i++)A->value[i]*=1.1;
+    CHECK(!lis_matrix_mark_values_changed(A));
+    lis_vector_set_all(0.,x);
+    CHECK(!lis_solve_sequence(A,b,x,s) && !s->retcode);
+    CHECK(lis_precon_mfamg_sa_local_rows(s->sequence_precon)==-1);
+    ok=1;
+done:
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(p)lis_vector_destroy(p);
+    if(o)lis_vector_destroy(o);
+    lis_matrix_destroy(A);lis_matrix_destroy(B);
+    return ok;
+}
+
 int main(int argc,char **argv)
 {
     int ok=1,d;
@@ -717,6 +800,7 @@ int main(int argc,char **argv)
     ok&=refresh(4,0,3,0);   /* dependent mode */
     ok&=refresh(3,1,3,0);   /* isolated node, then another pattern */
     ok&=refresh(3,0,3,1);   /* node map with empty slots */
+    ok&=adaptive_sequence();
     ok&=contact(0) & contact(1);
     ok&=thin(1.,16);
     ok&=thin(.2,35);

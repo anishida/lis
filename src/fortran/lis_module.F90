@@ -1343,6 +1343,10 @@ PUBLIC :: lis_solver_classify_component_nullspace_candidates
 PUBLIC :: lis_solver_prepare_amg_coarse_basis
 PUBLIC :: lis_solver_prepare_amg_coarse_basis_ex
 PUBLIC :: lis_solver_prepare_amg_rigid_body_basis
+PUBLIC :: lis_solver_prepare_amg_curved_shell_basis
+PUBLIC :: lis_solver_predict_newton
+PUBLIC :: lis_solver_recycle_mfamg_basis
+PUBLIC :: lis_solver_tune_mfamg
 PUBLIC :: lis_solver_get_nullspace_dim
 PUBLIC :: lis_solver_copy_nullspace_vector
 PUBLIC :: lis_solver_build_nullspace_lift
@@ -5035,6 +5039,65 @@ INTERFACE
     TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_prepare_amg_rigid_body_basis
+
+  FUNCTION lis_solver_prepare_amg_curved_shell_basis(A, solver, node_count, &
+      xyz, equation_node, dof_class, normals, offsets, reference_xyz, &
+      relative_tolerance, diagnostics) &
+    RESULT(ans) BIND(C, NAME="lis_solver_prepare_amg_curved_shell_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(C_INT64_T), VALUE :: node_count
+    REAL(C_DOUBLE), INTENT(IN) :: xyz(*)
+    INTEGER(C_INT64_T), INTENT(IN) :: equation_node(*)
+    INTEGER(C_INT32_T), INTENT(IN) :: dof_class(*)
+    REAL(C_DOUBLE), INTENT(IN) :: normals(*)
+    REAL(C_DOUBLE), INTENT(IN) :: offsets(*)
+    REAL(C_DOUBLE), OPTIONAL, INTENT(IN) :: reference_xyz(*)
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_prepare_amg_curved_shell_basis
+
+  FUNCTION lis_solver_predict_newton(A, b, x, previous, older, choice) &
+    RESULT(ans) BIND(C, NAME="lis_solver_predict_newton")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_VECTOR), VALUE :: b
+    TYPE(LIS_VECTOR), VALUE :: x
+    TYPE(LIS_VECTOR), VALUE :: previous
+    TYPE(LIS_VECTOR), VALUE :: older
+    INTEGER(LIS_INT), INTENT(OUT) :: choice
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_predict_newton
+
+  FUNCTION lis_solver_recycle_mfamg_basis(A, solver, max_modes, &
+      relative_tolerance, added) &
+    RESULT(ans) BIND(C, NAME="lis_solver_recycle_mfamg_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), VALUE :: max_modes
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    INTEGER(LIS_INT), INTENT(OUT) :: added
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_recycle_mfamg_basis
+
+  FUNCTION lis_solver_tune_mfamg(first, second, b, solver, min_modes, &
+      max_degree, modes, degree, refresh) &
+    RESULT(ans) BIND(C, NAME="lis_solver_tune_mfamg")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: first
+    TYPE(LIS_MATRIX), VALUE :: second
+    TYPE(LIS_VECTOR), VALUE :: b
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), VALUE :: min_modes
+    INTEGER(LIS_INT), VALUE :: max_degree
+    INTEGER(LIS_INT), INTENT(OUT) :: modes
+    INTEGER(LIS_INT), INTENT(OUT) :: degree
+    INTEGER(LIS_INT), INTENT(OUT) :: refresh
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_tune_mfamg
 
   FUNCTION lis_solver_get_nullspace_dim(solver, nvec) &
     RESULT(ans) BIND(C, NAME="lis_solver_get_nullspace_dim")

@@ -167,6 +167,35 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
     const double *reference_xyz,LIS_REAL relative_tolerance,
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
 
+/* Displacement solids with unit or scaled normals[3*node_count] and
+ * signed offsets[node_count] from the midsurface. TX, TY, TZ or EXCLUDED.
+ * Six rigid and six quadratic candidates. Preserve the existing node map. */
+LIS_INT lis_solver_prepare_amg_curved_shell_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *normals,const double *offsets,
+    const double *reference_xyz,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
+
+/* Choose the smallest true residual. choice: 0 current x, 1 zero,
+ * 2 previous, 3 twice previous minus older. Use distinct history vectors. */
+LIS_INT lis_solver_predict_newton(
+    LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_VECTOR previous,
+    LIS_VECTOR older,LIS_INT *choice);
+
+/* After a certified GCRO-DR sequence solve, promote independent physical
+ * directions to an explicit basis with at most max_modes (1..16) columns. */
+LIS_INT lis_solver_recycle_mfamg_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,LIS_INT max_modes,LIS_REAL relative_tolerance,
+    LIS_INT *added);
+
+/* Calibrate on two assembled serial CSR tangents with identical pattern.
+ * Times private CG or GCRO-DR probes. On success install the chosen prefix
+ * (min_modes or full), degree (1..max_degree) and refresh policy (0..2). */
+LIS_INT lis_solver_tune_mfamg(
+    LIS_MATRIX first,LIS_MATRIX second,LIS_VECTOR b,LIS_SOLVER solver,
+    LIS_INT min_modes,LIS_INT max_degree,LIS_INT *modes,LIS_INT *degree,LIS_INT *refresh);
+
 /* Return the dimension of the exact right-nullspace currently bound. */
 LIS_INT lis_solver_get_nullspace_dim(
     LIS_SOLVER solver,

@@ -115,7 +115,7 @@ static void lis_sa_multiply_row(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_b
     else lis_sa_multiply_row_sized(a,b,out,i,seen,br,m,bc);
 }
 /* out = a*b into an existing pattern that covers the product. */
-static int lis_sa_multiply_values(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *out)
+static int lis_sa_multiply_masked(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *out,const char *rows)
 {
     int threads=LIS_SA_THREADS();
     int *mark=lis_sa_malloc((size_t)threads*b->nc*sizeof(int));
@@ -128,7 +128,7 @@ static int lis_sa_multiply_values(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic,256)
 #endif
-        for(i=0;i<a->nr;++i) lis_sa_multiply_row(a,b,out,i,seen);
+        for(i=0;i<a->nr;++i) if(!rows || rows[i]) lis_sa_multiply_row(a,b,out,i,seen);
     }
     lis_sa_free(mark);
     return 1;
@@ -302,13 +302,24 @@ static int lis_sa_from_csr(int n,const int *ptr,const int *index,const double *v
 
 /* New values in the pattern of m. 0 if an entry has no place, or no memory. */
 static int lis_sa_refill(int n,const int *ptr,const int *index,const double *value,
-    const int *pos,lis_sa_bsr *m)
+    const int *pos,lis_sa_bsr *m,char *dirty)
 {
     int threads=LIS_SA_THREADS(),bad=0,*from=NULL;
-    size_t e;
+    size_t e,width=0;
+    double *scratch=NULL;
     int *mark=lis_sa_malloc((size_t)threads*m->nr*sizeof(int));
     if(pos) from=lis_sa_inverse_slots(n,m->nr*m->br,pos);
     if(!mark || (pos && !from)) { lis_sa_free(mark);lis_sa_free(from);return 0; }
+    if(dirty) {
+        int i;
+        for(i=0;i<m->nr;++i) {
+            size_t len=(size_t)(m->ptr[i+1]-m->ptr[i])*m->br*m->br;
+            if(len>width) width=len;
+        }
+        if(width>0 && width<=((size_t)-1)/sizeof(double)/threads)
+            scratch=lis_sa_malloc(width*threads*sizeof(double));
+        if(!scratch) memset(dirty,1,(size_t)m->nr);
+    }
     for(e=0;e<(size_t)threads*m->nr;++e) mark[e]=-1;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(threads) reduction(+:bad)
@@ -318,9 +329,17 @@ static int lis_sa_refill(int n,const int *ptr,const int *index,const double *val
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
-        for(i=0;i<m->nr;++i) if(!bad && !lis_sa_csr_row(ptr,index,value,pos,from,m,i,seen)) ++bad;
+        for(i=0;i<m->nr;++i) {
+            size_t bytes=(size_t)(m->ptr[i+1]-m->ptr[i])*m->br*m->br*sizeof(double);
+            double *row=m->val+(size_t)m->ptr[i]*m->br*m->br;
+            double *old=scratch?scratch+width*LIS_SA_THREAD():NULL;
+            if(old) memcpy(old,row,bytes);
+            if(!lis_sa_csr_row(ptr,index,value,pos,from,m,i,seen)) ++bad;
+            if(old) dirty[i]=memcmp(old,row,bytes)!=0;
+        }
     }
     lis_sa_free(mark);lis_sa_free(from);
+    lis_sa_free(scratch);
     return !bad;
 }
 
@@ -404,7 +423,7 @@ static int lis_sa_invert3(const double *a,double *v)
     for(i=0;i<9;++i) v[i]/=det;
     return 1;
 }
-static int lis_sa_diagonal(lis_sa_level *l)
+static int lis_sa_diagonal(lis_sa_level *l,const char *dirty)
 {
     int i,bad=0,bs=l->A.br,s2=bs*bs;
     if(!l->dinv) l->dinv=lis_sa_malloc((size_t)l->A.nr*s2*sizeof(double));
@@ -415,6 +434,7 @@ static int lis_sa_diagonal(lis_sa_level *l)
     for(i=0;i<l->A.nr;++i) {
         double t[256];
         int k,found=0;
+        if(dirty && !dirty[i]) continue;
         for(k=l->A.ptr[i];k<l->A.ptr[i+1] && !found;++k) if(l->A.idx[k]==i) {
             memcpy(t,l->A.val+(size_t)k*s2,(size_t)s2*sizeof(double));found=1;
         }
@@ -1101,7 +1121,7 @@ static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *inde
             if(n<=LIS_SA_DENSE) break;
             *why="coarsening stalled";goto fail;
         }
-        if(!lis_sa_diagonal(l)) { *why="singular diagonal block";goto fail; }
+        if(!lis_sa_diagonal(l,NULL)) { *why="singular diagonal block";goto fail; }
         if(!k) lis_sa_zone_setup(h,l);
         l->rho=lis_sa_spectrum(l);
         if(!(l->rho>0)) { *why="matrix is not positive definite";goto fail; }
@@ -1140,32 +1160,75 @@ fail:
  * the new couplings cut a node off from its aggregate, as a closing contact or
  * a stiffness jump does; coarse levels may lose a few to rounding or drift.
  * After a refusal the hierarchy is partly updated and has to be replaced. */
-static int lis_mfamg_sa_refresh(lis_mfamg_sa *h,const int *ptr,const int *index,const double *value)
+/* Keep the fine transfer fixed for sparse changes. A row of R A P can
+ * change only if its R row references a changed A row. Compute every AP
+ * row needed by those outputs, including unchanged neighbours. */
+static int lis_sa_local_product(lis_sa_level *l,lis_sa_bsr *ap,lis_sa_bsr *coarse,
+                                char *dirty,char *affected)
+{
+    int i,j;
+    for(i=0;i<l->R.nr;++i) {
+        affected[i]=0;
+        for(j=l->R.ptr[i];j<l->R.ptr[i+1];++j)
+            if(dirty[l->R.idx[j]]) { affected[i]=1;break; }
+    }
+    for(i=0;i<l->R.nr;++i) if(affected[i])
+        for(j=l->R.ptr[i];j<l->R.ptr[i+1];++j) dirty[l->R.idx[j]]=1;
+    return lis_sa_multiply_masked(&l->A,&l->P,ap,dirty) &&
+           lis_sa_multiply_masked(&l->R,ap,coarse,affected);
+}
+
+static int lis_mfamg_sa_refresh_mode(lis_mfamg_sa *h,const int *ptr,const int *index,
+                                     const double *value,int local)
 {
     const char *why;
-    int k;
-    if(!lis_sa_refill(h->n,ptr,index,value,h->pos,&h->level[0].A)) return 0;
+    int k,ok=0,n=h->level[0].A.nr;
+    char *mask=NULL;
+    h->local_rows=-1;
+    if(local && h->nlevels>1 && h->refreshes%8!=7)
+        mask=lis_sa_malloc((size_t)n+h->level[0].R.nr);
+    if(!lis_sa_refill(h->n,ptr,index,value,h->pos,&h->level[0].A,mask)) goto done;
+    if(mask) {
+        int count=0;
+        for(k=0;k<n;++k) count+=mask[k]!=0;
+        if(count<=n/4) h->local_rows=count;
+    }
     for(k=0;k<h->nlevels-1;++k) {
         lis_sa_level *l=&h->level[k],*c=l+1;
+        char *dirty=(!k && h->local_rows>=0)?mask:NULL;
         lis_sa_bsr AP;
-        int ok=lis_sa_stranded(l,l->theta);
-        if(ok<0 || ok>l->stranded+(k?l->A.nr/20:0) || !lis_sa_diagonal(l)) return 0;
+        int stranded=lis_sa_stranded(l,l->theta),product;
+        if(stranded<0 || stranded>l->stranded+(k?l->A.nr/20:0) ||
+           !lis_sa_diagonal(l,dirty)) goto done;
         if(!k) lis_sa_zone_setup(h,l);
-        lis_sa_patch_free(l->patch);l->patch=NULL;  /* rho is that of the block diagonal */
-        if(!((l->rho=lis_sa_spectrum(l))>0)) return 0;
+        lis_sa_patch_free(l->patch);l->patch=NULL;
+        if(!((l->rho=lis_sa_spectrum(l))>0)) goto done;
         if(!k) lis_sa_patch_setup(l);
-        if(!lis_sa_multiply_values(&l->A,&l->T,&l->P)) return 0;
-        lis_sa_smooth_prolongator(l);
+        if(!dirty) {
+            if(!lis_sa_multiply_masked(&l->A,&l->T,&l->P,NULL)) goto done;
+            lis_sa_smooth_prolongator(l);
+            if(!lis_sa_transpose(&l->P,&l->R)) goto done;
+        }
         AP.nr=l->A.nr;AP.nc=l->P.nc;AP.br=l->A.br;AP.bc=l->P.bc;
         AP.ptr=l->ap_ptr;AP.idx=l->ap_idx;
         AP.val=lis_sa_malloc((size_t)AP.ptr[AP.nr]*AP.br*AP.bc*sizeof(double));
-        ok=AP.val && lis_sa_transpose(&l->P,&l->R) &&
-           lis_sa_multiply_values(&l->A,&l->P,&AP) && lis_sa_multiply_values(&l->R,&AP,&c->A);
+        if(!AP.val) goto done;
+        product=dirty?lis_sa_local_product(l,&AP,&c->A,dirty,mask+n):
+            (lis_sa_multiply_masked(&l->A,&l->P,&AP,NULL) &&
+             lis_sa_multiply_masked(&l->R,&AP,&c->A,NULL));
         lis_sa_free(AP.val);
-        if(!ok) return 0;
+        if(!product) goto done;
         lis_sa_pin_dead(c);
     }
-    return lis_sa_coarse_inverse(h,&why);
+    ok=lis_sa_coarse_inverse(h,&why);
+done:
+    lis_sa_free(mask);
+    return ok;
+}
+
+static int lis_mfamg_sa_refresh(lis_mfamg_sa *h,const int *ptr,const int *index,const double *value)
+{
+    return lis_mfamg_sa_refresh_mode(h,ptr,index,value,0);
 }
 
 /* fp32 1: copy the values now, -1: not before the native cycle needs them, which

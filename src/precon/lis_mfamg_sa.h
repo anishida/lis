@@ -62,6 +62,7 @@ typedef struct {
     int first_iter;        /* iterations of the first solve, 0: not yet known */
     int refreshes;         /* numeric refreshes since the setup */
     unsigned long long device_id; /* set by the first device copy, 0: none yet */
+    int local_rows;        /* fine block rows changed by a local refresh, -1 otherwise */
 } lis_mfamg_sa;
 /* Fourth-kind Chebyshev smoother, z=c1*z+c2*dinv*r, x+=beta*z. The beta
  * weights are those of J. Lottes, Optimal polynomial smoothers for multigrid

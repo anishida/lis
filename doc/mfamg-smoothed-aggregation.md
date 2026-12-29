@@ -172,6 +172,122 @@ Setup alone, hex8 cantilever, n=571320, 2 threads: new hierarchy 1.7 s,
 refresh 1.3 s. (Both use block kernels of fixed size for 3 unknowns per node
 and 3 or 6 modes; without them a new hierarchy took 3.2 s.)
 
+## Adaptive sequences on the CPU
+
+These optional helpers target serial real FP64 CSR systems with 32-bit
+indices and no scaling. The default setup and refresh settings are unchanged.
+For a dedicated solver use CG or GCRO-DR, standalone MFAMG and smoothed
+aggregation. Use a fixed equation layout throughout a sequence.
+
+### Curved solid shells
+
+For a displacement-only shell provide xyz and consistently oriented normals
+as interleaved triples per physical node. Give each node its signed distance
+from the midsurface along the normalized normal. Use TX, TY, TZ or EXCLUDED
+for the row classes. The paired-face node map is independent of the physical
+node indices and remains installed.
+
+```c
+err = lis_solver_prepare_amg_curved_shell_basis(A, solver, nn, xyz,
+    equation_node, dof_class, normals, offsets, centre, 1e-9, &diag);
+if (err) return err;
+```
+
+With local normal n and offset z, let p = xyz - centre - z n. The six
+rigid candidates come first. For each of the six quadratic fields
+w = p_i p_j with i <= j the displacement is w n - z (I - n n^T) grad(w).
+Rank filtering removes dependent columns. Supply a centre near the patch.
+These are approximate interpolation fields for bending. They do not model
+independent rotational unknowns. Keep the basis while the geometry is
+representative, and regenerate it after a substantial geometry change.
+
+### Local stiffness changes
+
+Set `-mfamg_sa_refresh 2` and call `lis_matrix_mark_values_changed(A)`
+after updating the CSR values. This still reads all input values. When at
+most a quarter of the fine block rows differ, keep the first transfer P
+fixed, update changed diagonal inverses and recompute only the rows of
+R A P affected by those changes. The product includes unchanged neighbouring
+rows of A P. Spectra, contact corrections and deeper levels still refresh.
+Every eighth refresh, widespread changes or lack of scratch space select
+the full numeric path. Existing rebuild checks still apply. The method uses
+matrix changes and requires no plasticity flags.
+
+### Calibrating repeated solves
+
+Use two representative assembled matrices with identical ordered CSR
+patterns and a nonzero load. Start from an explicit basis. Keep at least
+the rigid modes required by the model. For example, with six independent
+rigid modes and optional shell columns, use
+
+```c
+LIS_INT modes, degree, refresh;
+err = lis_solver_tune_mfamg(A0, A1, b, solver, 6, 3, &modes, &degree, &refresh);
+if (err) return err;
+```
+
+Private probes compare the mandatory prefix and full basis at degrees 1
+through the requested maximum (at most 4). For the fastest certified pair
+they also compare rebuilding (0), full numeric refresh (1) and local
+refresh (2). The solver adopts the winner, including truncating the basis
+if the prefix wins. Save the original candidates to restore them later.
+The timer covers setup and both solves from zero. The search costs up to
+20 linear solves, so calibrate once for a long sequence. Timings are subject
+to noise. Avoid custom callbacks, nullspace projection and stale reuse.
+
+### Initial guesses and Krylov recycling
+
+Before a solve, compare guesses using the new tangent and RHS. Keep
+the previous two accepted corrections in separate vectors with the same
+layout. Discard history after a remesh or equation renumbering.
+
+```c
+LIS_INT choice, status, added;
+err = lis_solver_predict_newton(A, b, x, previous, older, &choice);
+if (err) return err;
+err = lis_solve_sequence(A, b, x, solver);
+if (err) return err;
+err = lis_solver_get_status(solver, &status);
+if (err || status) return err ? err : status;
+```
+
+The predictor spends three matrix-vector products to compare the true
+residual of the current guess (0), zero (1), previous (2) and twice previous
+minus older (3). It only changes x. The usual sequence warm-start rules apply.
+
+For GCRO-DR configure a nonzero recycle dimension below the restart length.
+After a slow certified solve and before changing A, optionally promote
+physical corrections from the recycle space into the multilevel basis.
+
+```c
+err = lis_solver_recycle_mfamg_basis(A, solver, 14, 1e-8, &added);
+if (err) return err;
+```
+
+The cap includes all existing columns and cannot exceed 16. Independent
+preconditioned directions are added after two orthogonalization passes.
+This retires the hierarchy only when the basis grows. GCRO-DR checks its
+outer space against the new preconditioner on the next solve.
+
+### Cylindrical HEX8 benchmark
+
+Compile `test/benchmfamgcylinder.c` like `testmfamgsmoothed.c`. A clamped
+32 by 16 by 1 panel (3366 unknowns) has radius 48, thickness 0.25 and one
+changing transverse spring. CG, degree 2, paired nodes, tolerance 1e-5.
+Median serial CPU time of five four-solve sequences, including hierarchy
+setup and three value changes, excluding mesh assembly and basis preparation.
+
+| modes | refresh | iterations per solve | total |
+|---|---|---|---|
+| 6 rigid | full | 19 | 287 ms |
+| 6 rigid | local | 19 | 283 ms |
+| 12 curved | full | 11 | 190 ms |
+| 12 curved | local | 11 | 123 ms |
+
+All 80 solves met the true residual target. This linear example isolates
+the shell basis and local refresh. It does not time calibration, prediction,
+GCRO-DR recycling or a nonlinear plasticity solve.
+
 ## Single precision cycle
 
 The V-cycle on the CPU runs with binary32 copies of the matrix values. Setup,

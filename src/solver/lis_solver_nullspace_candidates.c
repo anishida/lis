@@ -804,13 +804,15 @@ LIS_INT lis_solver_prepare_amg_coarse_basis(
 
 #undef __FUNC__
 #define __FUNC__ "lis_solver_prepare_amg_rigid_body_basis"
-LIS_INT lis_solver_prepare_amg_rigid_body_basis(
+static LIS_INT lis_elastic_candidates(
     LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
     const int64_t *equation_node,const int32_t *dof_class,
+    const double *normals,const double *offsets,
     const double *reference_xyz,LIS_REAL relative_tolerance,
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
 {
-    LIS_VECTOR modes[6]={NULL,NULL,NULL,NULL,NULL,NULL};
+    LIS_VECTOR modes[12]={NULL};
+    LIS_INT count=normals?12:6;
     double origin[3]={0,0,0},r[3];
     LIS_INT i,k,err=LIS_ERR_ILL_ARG;
     int32_t axis;
@@ -837,14 +839,14 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
         axis=dof_class[i];
         if(axis==LIS_AMG_DOF_EXCLUDED)continue;
         node=equation_node[i];
-        if(axis<0 || axis>LIS_AMG_DOF_RZ || node<0 || node>=node_count)
+        if(axis<0 || axis>(normals?LIS_AMG_DOF_TZ:LIS_AMG_DOF_RZ) || node<0 || node>=node_count)
             return LIS_ERR_ILL_ARG;
         off=3*(size_t)node;
         for(k=0;k<3;k++)
             if(!isfinite(xyz[off+k]) || !isfinite(xyz[off+k]-origin[k]))
                 return LIS_ERR_ILL_ARG;
     }
-    for(k=0;k<6;k++)
+    for(k=0;k<count;k++)
     {
         err=lis_vector_duplicate(A,&modes[k]);
         if(err)goto done;
@@ -879,10 +881,31 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
             modes[LIS_AMG_DOF_RY]->value[i]=(LIS_SCALAR)-r[0];
             break;
         }
+        if(normals) {
+            /* Six ambient quadratics restricted to the midsurface. For
+             * normal displacement w, rotate the director by -grad_S w. */
+            double n[3],p[3],length,z=offsets[equation_node[i]];
+            int a,b,q=6;
+            length=hypot(hypot(normals[off],normals[off+1]),normals[off+2]);
+            if(!(length>0) || !isfinite(length) || !isfinite(z)){
+                err=LIS_ERR_ILL_ARG;goto done;
+            }
+            for(k=0;k<3;k++){
+                n[k]=normals[off+k]/length;
+                p[k]=r[k]-z*n[k];
+            }
+            for(a=0;a<3;a++)for(b=a;b<3;b++){
+                double w=p[a]*p[b],dn=n[a]*p[b]+n[b]*p[a];
+                double grad=(a==axis?p[b]:0)+(b==axis?p[a]:0)-n[axis]*dn;
+                double d=w*n[axis]-z*grad;
+                if(!isfinite(d)){err=LIS_ERR_ILL_ARG;goto done;}
+                modes[q++]->value[i]=(LIS_SCALAR)d;
+            }
+        }
     }
-    err=lis_solver_prepare_amg_coarse_basis(A,solver,6,modes,NULL,
+    err=lis_solver_prepare_amg_coarse_basis(A,solver,count,modes,NULL,
         relative_tolerance,diagnostics);
-    if(!err && node_count<=INT32_MAX)
+    if(!err && !normals && node_count<=INT32_MAX)
     {
         /* The same mapping tells smoothed-aggregation MFAMG which equations
          * belong together, also where constraints removed some of them. */
@@ -898,6 +921,247 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
         }
     }
 done:
-    for(k=0;k<6;k++)if(modes[k])lis_vector_destroy(modes[k]);
+    for(k=0;k<count;k++)if(modes[k])lis_vector_destroy(modes[k]);
+    return err;
+}
+
+LIS_INT lis_solver_prepare_amg_rigid_body_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *reference_xyz,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    return lis_elastic_candidates(A,solver,node_count,xyz,equation_node,dof_class,
+        NULL,NULL,reference_xyz,relative_tolerance,diagnostics);
+}
+
+LIS_INT lis_solver_prepare_amg_curved_shell_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *normals,const double *offsets,
+    const double *reference_xyz,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics)
+{
+    if(!normals || !offsets)return LIS_ERR_ILL_ARG;
+    return lis_elastic_candidates(A,solver,node_count,xyz,equation_node,dof_class,
+        normals,offsets,reference_xyz,relative_tolerance,diagnostics);
+}
+
+/* Compare the current guess, zero, last correction and linear extrapolation
+ * against the actual new tangent. No change to x until the comparisons finish. */
+LIS_INT lis_solver_predict_newton(
+    LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_VECTOR previous,
+    LIS_VECTOR older,LIS_INT *choice)
+{
+    LIS_VECTOR trial=NULL;
+    LIS_REAL best,r,bn;
+    LIS_INT err,pick=0;
+    if(!choice || !A || A->nprocs!=1 || b==x || x==previous || x==older ||
+       !lis_solver_candidate_vector_compatible(A,b) ||
+       !lis_solver_candidate_vector_compatible(A,x) ||
+       !lis_solver_candidate_vector_compatible(A,previous) ||
+       !lis_solver_candidate_vector_compatible(A,older) ||
+       !b->value || !x->value || !previous->value || !older->value ||
+       b->precision || x->precision || previous->precision || older->precision)
+        return LIS_ERR_ILL_ARG;
+    err=lis_solver_compute_true_residual(A,b,x,&best,&bn);
+    if(err)return err;
+    if(!isfinite((double)bn))return LIS_ERR_ILL_ARG;
+    if(!isfinite((double)best) || bn<best){best=bn;pick=1;}
+    err=lis_solver_compute_true_residual(A,b,previous,&r,&bn);
+    if(err)return err;
+    if(isfinite((double)r) && r<best){best=r;pick=2;}
+    err=lis_vector_duplicate(A,&trial);
+    if(err)return err;
+    err=lis_vector_copy(previous,trial);
+    if(!err)err=lis_vector_scale(2,trial);
+    if(!err)err=lis_vector_axpy(-1,older,trial);
+    if(!err)err=lis_solver_compute_true_residual(A,b,trial,&r,&bn);
+    if(!err){
+        if(isfinite((double)r) && r<best)pick=3;
+        if(pick==1)err=lis_vector_set_all(0,x);
+        if(pick>=2)err=lis_vector_copy(pick==2?previous:trial,x);
+        if(!err)*choice=pick;
+    }
+    lis_vector_destroy(trial);
+    return err;
+}
+
+/* GCRO-DR stores U in right-preconditioned coordinates. ZU, not U,
+ * represents physical corrections suitable for interpolation. */
+LIS_INT lis_solver_recycle_mfamg_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,LIS_INT max_modes,LIS_REAL relative_tolerance,
+    LIS_INT *added)
+{
+    LIS_VECTOR *basis=NULL,v=NULL;
+    LIS_INT i,dim,rank,err=0;
+    LIS_UNSIGNED_INT structure,values;
+    LIS_REAL before,after;
+    if(!A || !solver || !added || A->nprocs!=1 || solver->A!=A ||
+       solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_GCRODR ||
+       solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       !solver->mfamg_smoothed_aggregation || max_modes<1 || max_modes>16 ||
+       !(relative_tolerance>0 && relative_tolerance<1))return LIS_ERR_ILL_ARG;
+    *added=0;
+    dim=solver->amg_coarse_basis_dim;
+    if(dim<1)return LIS_ERR_ILL_ARG;
+    if(dim>=max_modes || !solver->recycle_valid || solver->retcode ||
+       !solver->sequence_true_residual_valid ||
+       !(solver->sequence_true_relative_residual<=(LIS_REAL)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]))
+        return LIS_SUCCESS;
+    err=lis_matrix_get_generation(A,&structure,&values);
+    if(err)return err;
+    if(solver->sequence_precon_matrix!=A ||
+       solver->sequence_precon_structure_generation!=structure ||
+       solver->sequence_precon_value_generation!=values)return LIS_ERR_ILL_ARG;
+    basis=lis_malloc((size_t)max_modes*sizeof(*basis),"MFAMG recycle basis");
+    if(!basis)return LIS_OUT_OF_MEMORY;
+    rank=0;
+    for(i=0;i<dim+solver->recycle_dim && rank<max_modes && rank<A->n;i++){
+        LIS_VECTOR src=i<dim?solver->amg_coarse_basis[i]:solver->recycle_zu[i-dim];
+        if(!lis_solver_candidate_vector_compatible(A,src) || !src->value ||
+           src->precision!=LIS_PRECISION_DEFAULT){err=LIS_ERR_ILL_ARG;goto done;}
+        err=lis_vector_duplicate(A,&v);
+        if(!err)err=lis_vector_copy(src,v);
+        if(!err)err=lis_solver_candidate_orthogonalize(v,basis,rank,&before,&after);
+        if(err)goto done;
+        if(!isfinite((double)before) || !isfinite((double)after) ||
+           before<=0 || after/before<=relative_tolerance || !isfinite((double)(1/after))){
+            if(i<dim)goto done;
+            lis_vector_destroy(v);v=NULL;continue;
+        }
+        err=lis_vector_scale(1/after,v);
+        if(err)goto done;
+        basis[rank++]=v;v=NULL;
+    }
+    if(rank>dim){
+        /* Retire only the hierarchy. GCRO-DR reassesses and remaps its
+         * outer recycle space with the new preconditioner on the next solve. */
+        err=lis_solver_sequence_precon_destroy(solver);
+        if(err)goto done;
+        lis_solver_candidate_destroy_array(solver->amg_coarse_basis,dim);
+        solver->amg_coarse_basis=basis;
+        solver->amg_coarse_basis_dim=rank;
+        *added=rank-dim;
+        basis=NULL;
+    }
+done:
+    if(v)lis_vector_destroy(v);
+    lis_solver_candidate_destroy_array(basis,rank);
+    return err;
+}
+
+/* Benchmark a pair of related tangents on a private solver and CSR copy.
+ * Include the hierarchy build and the second solve's refresh in the cost. */
+static LIS_INT lis_mfamg_probe(LIS_MATRIX work,LIS_MATRIX first,LIS_MATRIX second,
+    LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER source,LIS_INT modes,LIS_INT degree,
+    LIS_INT refresh,double *seconds)
+{
+    LIS_SOLVER probe=NULL;
+    LIS_INT k,err=lis_solver_create(&probe);
+    double start;
+    if(err)return err;
+    memcpy(probe->options,source->options,sizeof(probe->options));
+    memcpy(probe->params,source->params,sizeof(probe->params));
+    probe->options[LIS_OPTIONS_OUTPUT]=0;
+    probe->num_threads=source->num_threads;
+    probe->mfamg_block_size=source->mfamg_block_size;
+    probe->mfamg_sa_fp32=source->mfamg_sa_fp32;
+    probe->mfamg_smoothed_aggregation=degree;
+    probe->mfamg_sa_refresh=refresh;
+    err=lis_solver_set_gcrodr_recycle(probe,source->recycle_target_dim,
+        source->recycle_keep_threshold,source->recycle_reject_threshold);
+    if(!err && source->mfamg_node_map)
+        err=lis_solver_set_mfamg_node_map(probe,source->mfamg_node_map_n,source->mfamg_node_map);
+    if(!err)err=lis_solver_set_amg_coarse_basis(probe,modes,source->amg_coarse_basis);
+    *seconds=0;
+    for(k=0;!err && k<2;k++){
+        memcpy(work->value,(k?second:first)->value,(size_t)work->nnz*sizeof(LIS_SCALAR));
+        err=lis_matrix_mark_values_changed(work);
+        if(!err)err=lis_vector_set_all(0,x);
+        if(err)break;
+        start=lis_wtime();
+        err=lis_solve_sequence(work,b,x,probe);
+        *seconds+=lis_wtime()-start;
+        if(!err)err=probe->retcode;
+        if(!err && (!probe->sequence_true_residual_valid ||
+           !(probe->sequence_true_relative_residual<=(LIS_REAL)source->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN])))
+            err=LIS_BREAKDOWN;
+    }
+    lis_solver_destroy(probe);
+    return err;
+}
+
+LIS_INT lis_solver_tune_mfamg(
+    LIS_MATRIX first,LIS_MATRIX second,LIS_VECTOR b,LIS_SOLVER solver,
+    LIS_INT min_modes,LIS_INT max_degree,LIS_INT *modes,LIS_INT *degree,LIS_INT *refresh)
+{
+    LIS_MATRIX work=NULL;
+    LIS_VECTOR x=NULL;
+    LIS_INT dim,count,d,policy,err,bm=0,bd=0,br=1;
+    double best=HUGE_VAL,t;
+    if(!first || !second || !solver || !modes || !degree || !refresh ||
+       first->nprocs!=1 || second->nprocs!=1 ||
+       first->matrix_type!=LIS_MATRIX_CSR || second->matrix_type!=LIS_MATRIX_CSR ||
+       first->is_splited || second->is_splited || first->is_scaled || second->is_scaled ||
+       first->n<=0 || first->n!=second->n || first->nnz!=second->nnz ||
+       !first->ptr || !second->ptr || !first->index || !second->index ||
+       !first->value || !second->value ||
+       memcmp(first->ptr,second->ptr,((size_t)first->n+1)*sizeof(LIS_INT)) ||
+       memcmp(first->index,second->index,(size_t)first->nnz*sizeof(LIS_INT)) ||
+       !lis_solver_candidate_vector_compatible(first,b) || !b->value || b->precision ||
+       solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+       (solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_CG &&
+        solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_GCRODR) ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT ||
+       solver->monitor || solver->convergence || solver->setup ||
+       solver->nullspace_dim || solver->left_nullspace_dim ||
+       solver->sequence_precon_max_age || solver->sequence_mfamg_max_age ||
+       solver->mfamg_contact_aware || solver->mfamg_contact_partition ||
+       solver->mfamg_terminal_spai || solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       !isfinite((double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]) ||
+       (LIS_REAL)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]<=0 ||
+       min_modes<1 || max_degree<1 || max_degree>4)return LIS_ERR_ILL_ARG;
+    dim=solver->amg_coarse_basis_dim;
+    if(min_modes>dim || dim>16)return LIS_ERR_ILL_ARG;
+    {
+        LIS_REAL norm;
+        err=lis_vector_nrm2(b,&norm);
+        if(err)return err;
+        if(!isfinite((double)norm) || norm<=0)return LIS_ERR_ILL_ARG;
+    }
+    err=lis_matrix_duplicate(first,&work);
+    if(!err)err=lis_matrix_copy_csr(first,work);
+    if(!err)err=lis_vector_duplicate(first,&x);
+    if(err)goto done;
+    /* Compare the mandatory prefix with all supplied modes. Then compare
+     * rebuild and local refresh with full refresh for the winning pair. */
+    for(count=min_modes;;count=dim){
+        for(d=1;d<=max_degree;d++){
+            err=lis_mfamg_probe(work,first,second,b,x,solver,count,d,1,&t);
+            if(err==LIS_BREAKDOWN || err==LIS_MAXITER)continue;
+            if(err)goto done;
+            if(t>=0 && t<best){best=t;bm=count;bd=d;}
+        }
+        if(count==dim)break;
+    }
+    if(!bm){err=LIS_BREAKDOWN;goto done;}
+    for(policy=0;policy<=2;policy+=2){
+        err=lis_mfamg_probe(work,first,second,b,x,solver,bm,bd,policy,&t);
+        if(err==LIS_BREAKDOWN || err==LIS_MAXITER)continue;
+        if(err)goto done;
+        if(t>=0 && t<best){best=t;br=policy;}
+    }
+    err=lis_solver_set_amg_coarse_basis(solver,bm,solver->amg_coarse_basis);
+    if(!err){
+        solver->mfamg_smoothed_aggregation=bd;
+        solver->mfamg_sa_refresh=br;
+        *modes=bm;*degree=bd;*refresh=br;
+    }
+done:
+    if(x)lis_vector_destroy(x);
+    if(work)lis_matrix_destroy(work);
     return err;
 }

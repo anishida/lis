@@ -14152,12 +14152,23 @@ static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
     if(lis_mfamg_sa_key(solver,A)!=h->key) return 0;
     if(!h->first_iter) h->first_iter=iter>0?iter:1;
     else if(iter>h->first_iter+h->first_iter/2+3) return 0;
-    if(!lis_mfamg_sa_refresh(h,A->ptr,A->index,A->value)) return 0;
+    if(solver->mfamg_sa_refresh==2) {
+        if(!lis_mfamg_sa_refresh_mode(h,A->ptr,A->index,A->value,1)) return 0;
+    } else if(!lis_mfamg_sa_refresh(h,A->ptr,A->index,A->value)) return 0;
     lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
     ++h->refreshes;
     return 1;
 }
 #endif
+
+LIS_INT lis_precon_mfamg_sa_local_rows(LIS_PRECON precon)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(precon && precon->mfamg && precon->mfamg->sa && precon->mfamg->sa->refreshes)
+        return precon->mfamg->sa->local_rows;
+#endif
+    return -1;
+}
 
 /* Refreshes since the last full setup, -1 without smoothed aggregation. */
 LIS_INT lis_precon_mfamg_sa_refreshes(LIS_PRECON precon)
