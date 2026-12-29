@@ -429,6 +429,12 @@ testmfamgsmoothed_SOURCES = testmfamgsmoothed.c
 testmfamgsmoothed_LDADD = $(LDADD) -lm
 TESTS += testmfamgsmoothed$(EXEEXT)
 
+# Newton loop with the FEA profile AUTO_V4 and Eisenstat-Walker forcing.
+test_PROGRAMS += testfeanewton
+testfeanewton_SOURCES = testfeanewton.c
+testfeanewton_LDADD = $(LDADD) -lm
+TESTS += testfeanewton$(EXEEXT)
+
 # Opt-in first-level multivector MFAMG aggregation regression.
 test_PROGRAMS += testmfamgfineagg
 testmfamgfineagg_SOURCES = testmfamgfineagg.c

@@ -82,6 +82,35 @@ err = lis_solver_set_eisenstat_walker(solver, fnorm, previous_norm,
                                        previous_eta, lower, 0.1, &eta);
 ```
 
+## With an FEA profile
+
+The profiles of lis_fea_select_profile hold fixed options and do not enable
+forcing: the tolerance needs ||F|| of the current step, which only the
+application knows. Set the options of the profile once and call the setter
+before every linear solve. `test/testfeanewton.c` is a complete example with
+LIS_FEA_PROFILE_AUTO_V4, load increments, step halving and the lower bound
+above. It takes the mesh, increments, load and tolerances as arguments:
+
+```sh
+test/testfeanewton 60 24 24 3 3e-3 1e-6
+```
+
+Bars of bricks with a strain-dependent shear modulus, three increments,
+Newton tolerance 1e-6, two OpenMP threads:
+
+| Unknowns | Linear tolerance | Newton steps | CG iterations | Linear solves | Total |
+|---|---|---|---|---|---|
+| 35547 | 1e-6 | 10 | 78 | 1.34 s | 2.57 s |
+| 35547 | 1e-4 | 10 | 56 | 1.21 s | 2.45 s |
+| 35547 | forcing | 11 | 32 | 1.13 s | 2.45 s |
+| 114375 | 1e-6 | 10 | 115 | 5.23 s | 9.37 s |
+| 114375 | 1e-4 | 10 | 83 | 4.48 s | 8.64 s |
+| 114375 | forcing | 11 | 48 | 4.05 s | 8.55 s |
+
+Forcing more than halves the iterations against 1e-6, but the MFAMG refresh
+and the assembly of every step remain, and there can be one step more. It gains
+little over a well chosen fixed tolerance. Contact was not measured.
+
 ## Preconditioner reuse
 
 In lis_solve_sequence a change to the outer tolerance alone keeps the setup of
