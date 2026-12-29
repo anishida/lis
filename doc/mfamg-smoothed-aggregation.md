@@ -232,8 +232,8 @@ The measurements cover linear plates only.
 
 ## Trying a correction with rollback
 
-For serial, unscaled CG with smoothed-aggregation MFAMG and 1 to 15 explicit
-basis vectors, save a copy of a previous slow, certified correction in
+For serial, unscaled CG, GMRES, FGMRES, GCRO-DR or FGCRO-DR with
+smoothed-aggregation MFAMG and 1 to 15 explicit basis vectors, save a copy of a previous slow, certified correction in
 `snapshot`. Keep it separate from the next initial guess. For the next
 related system, use this call in place of a normal sequence solve. Do not
 also append the snapshot with `lis_solver_enrich_mfamg_basis`.
@@ -251,7 +251,7 @@ if (status != LIS_SUCCESS) return status;
 The example filters dependent directions at relative tolerance 1e-6 and
 allows 50 iterations. Set either cost limit to zero to disable it. The time
 limit in seconds includes candidate preparation and hierarchy setup. Both
-limits are checked after the solve. They do not interrupt CG. Choose limits
+limits are checked after the solve. They do not interrupt it. Choose limits
 from comparable previous solves and allow for rebuilds and timing noise.
 
 | outcome | effect |
@@ -261,7 +261,8 @@ from comparable previous solves and allow for rebuilds and timing noise.
 | LIS_MFAMG_TRIAL_RESTORED | Keep a certified over-budget result and restore the old basis. |
 | LIS_MFAMG_TRIAL_RETRIED | On numerical failure or a failed true residual check, restore the original guess and basis and solve once more. |
 
-A restored basis needs a new hierarchy. Hard errors are propagated.
+A restored basis needs a new hierarchy, and recycled directions are dropped.
+With the adaptive MFAMG policy (FGMRES) the new hierarchy is then reused. Hard errors are propagated.
 Diagnostics describe the final solve. Always check both return code and
 status. Only this call is guarded. A later ordinary solve has no retained
 backup. Use default precision without custom setup, monitors, convergence

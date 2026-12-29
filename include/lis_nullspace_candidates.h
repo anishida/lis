@@ -189,7 +189,8 @@ LIS_INT lis_solver_enrich_mfamg_basis(
     LIS_MATRIX A,LIS_SOLVER solver,LIS_VECTOR correction,
     LIS_INT iteration_budget,LIS_INT max_modes,LIS_REAL relative_tolerance);
 
-/* Try one previously certified correction in a serial CG/MFAMG solve.
+/* Try one previously certified correction in a serial MFAMG solve with CG,
+ * GMRES, FGMRES, GCRO-DR or FGCRO-DR.
  * Requires 1..15 explicit columns. Zero disables either cost limit.
  * A slow certified solve keeps x and restores the original basis. Numerical
  * failure retries once from the original x. Check API and solver status. */

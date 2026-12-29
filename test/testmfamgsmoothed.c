@@ -492,7 +492,7 @@ done:
 
 /* Thin plate clamped at one end. Keep the two-layer rigid mode tests and
  * exercise the shell basis with one HEX8 through the thickness. */
-static int thin(double hz,int limit,int shell)
+static int thin(double hz,int limit,int shell,const char *method)
 {
     enum { NX=24,NY=12 };
     const int NZ=shell?1:2;
@@ -599,6 +599,7 @@ static int thin(double hz,int limit,int shell)
         }
         CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
     }
+    if(method) CHECK(!lis_solver_set_option(method,s));
     if(shell==4) {
         CHECK(!lis_solver_set_option("-i fgmres -restart 60",s));
         CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
@@ -626,7 +627,7 @@ static int thin(double hz,int limit,int shell)
             CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,0,0,&result));
             CHECK(result==LIS_MFAMG_TRIAL_RETRIED && s->retcode==LIS_MAXITER);
             CHECK(s->amg_coarse_basis==old && s->amg_coarse_basis_dim==6);
-            CHECK(s->sequence_initial_residual==s->sequence_rhs_norm);
+            CHECK(s->sequence_diag_initial_residual==s->sequence_diag_rhs_norm);
             CHECK(!lis_solver_set_option("-maxiter 500",s));
             lis_vector_set_all(0.,x);
             CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,1,0,&result));
@@ -829,12 +830,16 @@ int main(int argc,char **argv)
     ok&=refresh(3,1,3,0);   /* isolated node, then another pattern */
     ok&=refresh(3,0,3,1);   /* node map with empty slots */
     ok&=contact(0) & contact(1);
-    ok&=thin(1.,16,0);
-    ok&=thin(.2,35,0);
-    ok&=thin(.125,32,1);
-    ok&=thin(.125,32,2);
-    ok&=thin(.125,32,3);
-    ok&=thin(.125,32,4);   /* learning with a reused hierarchy */
+    ok&=thin(1.,16,0,NULL);
+    ok&=thin(.2,35,0,NULL);
+    ok&=thin(.125,32,1,NULL);
+    ok&=thin(.125,32,2,NULL);
+    ok&=thin(.125,32,3,NULL);
+    ok&=thin(.125,32,3,"-i gmres -restart 50");
+    ok&=thin(.125,32,3,"-i fgmres -restart 50");
+    ok&=thin(.125,32,3,"-i gcrodr -restart 50 -gcrodr_keep 4");
+    ok&=thin(.125,32,3,"-i fgcrodr -restart 50 -fgcrodr_k 4 -fgcrodr_intra 1 -fgcrodr_projected_relative 1");
+    ok&=thin(.125,32,4,NULL);   /* learning with a reused hierarchy */
     ok&=slow();
     ok&=single();
     ok&=device_cache(0) & device_cache(1);

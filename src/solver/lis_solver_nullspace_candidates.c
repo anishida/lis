@@ -1023,6 +1023,23 @@ LIS_INT lis_solver_enrich_mfamg_basis(
         relative_tolerance,NULL,0,1,NULL);
 }
 
+/* Methods whose sequence solve is certified and that use MFAMG as it is. */
+static int lis_mfamg_trial_solver(LIS_INT method)
+{
+    return method==LIS_SOLVER_CG || method==LIS_SOLVER_GMRES ||
+        method==LIS_SOLVER_FGMRES || method==LIS_SOLVER_GCRODR ||
+        method==LIS_SOLVER_FGCRODR;
+}
+
+/* Retire what depends on the basis: the hierarchy and recycled directions. */
+static LIS_INT lis_mfamg_trial_retire(LIS_SOLVER s)
+{
+    LIS_INT err=lis_solver_sequence_precon_destroy(s),e;
+    e=lis_gcrodr_clear_recycle(s);if(!err)err=e;
+    e=lis_fgcrodr_clear_recycle(s);if(!err)err=e;
+    return err;
+}
+
 static int lis_mfamg_trial_certified(LIS_SOLVER s)
 {
     return s->retcode==LIS_SUCCESS && s->sequence_true_residual_valid &&
@@ -1047,7 +1064,7 @@ LIS_INT lis_solve_sequence_mfamg_trial(
        !x->value || !b->value || x->precision!=LIS_PRECISION_DEFAULT ||
        b->precision!=LIS_PRECISION_DEFAULT || iteration_limit<0 ||
        !isfinite(seconds_limit) || seconds_limit<0 ||
-       solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_CG ||
+       !lis_mfamg_trial_solver(solver->options[LIS_OPTIONS_SOLVER]) ||
        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
        solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
        solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT ||
@@ -1073,7 +1090,7 @@ LIS_INT lis_solve_sequence_mfamg_trial(
      * replacement columns, even after a failed hierarchy build. */
     err=lis_vector_duplicate(A,&initial);
     if(!err)err=lis_vector_copy(x,initial);
-    if(!err)err=lis_solver_sequence_precon_destroy(solver);
+    if(!err)err=lis_mfamg_trial_retire(solver);
     if(err)goto done;
     solver->amg_coarse_basis=trial;
     solver->amg_coarse_basis_dim=dim+1;
@@ -1090,7 +1107,7 @@ LIS_INT lis_solve_sequence_mfamg_trial(
     }
 
     /* Preserve solve diagnostics when only the cost limit was exceeded. */
-    cleanup=lis_solver_sequence_precon_destroy(solver);
+    cleanup=lis_mfamg_trial_retire(solver);
     solver->amg_coarse_basis=old;
     solver->amg_coarse_basis_dim=dim;
     *outcome=LIS_MFAMG_TRIAL_RESTORED;
