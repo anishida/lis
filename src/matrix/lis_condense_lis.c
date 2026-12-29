@@ -20,6 +20,11 @@ LIS_MATRIX lis_sc_lis_matrix(const lis_sc_lis_session *s){return s?s->S:NULL;}
 
 #if defined(USE_COMPLEX) || defined(_COMPLEX) || defined(USE_MPI)
 /* Do not silently reinterpret complex scalars / distributed ghost indices. */
+lis_sc_status lis_sc_lis_find_blocks(LIS_MATRIX A,LIS_INT min_size,LIS_INT max_size,
+                                     LIS_INT *nblocks,LIS_INT *block_ptr,LIS_INT *block_dof){
+    (void)A;(void)min_size;(void)max_size;(void)nblocks;(void)block_ptr;(void)block_dof;
+    return LIS_SC_UNSUPPORTED;
+}
 lis_sc_status lis_sc_lis_create(LIS_MATRIX A,LIS_INT nblocks,
                                 const LIS_INT *block_ptr,const LIS_INT *block_dof,
                                 double tol,lis_sc_lis_session **out){
@@ -141,6 +146,30 @@ static void free_lis_csr(lis_sc_csr *view){
     free((void*)view->rowptr);free((void*)view->colind);
     free((void*)view->values);memset(view,0,sizeof(*view));
 }
+
+lis_sc_status lis_sc_lis_find_blocks(LIS_MATRIX A,LIS_INT min_size,LIS_INT max_size,
+                                     LIS_INT *nblocks,LIS_INT *block_ptr,LIS_INT *block_dof){
+    lis_sc_csr view={0};
+    size_t *bp=NULL,*bd=NULL,nb=0,i;
+    lis_sc_status st;
+    if(!nblocks||!block_ptr||!block_dof||min_size<1||max_size<min_size)
+        return LIS_SC_BAD_ARGUMENT;
+    st=read_lis_csr(A,&view);
+    if(st!=LIS_SC_OK)return st;
+    bp=(size_t*)sc_lis_calloc(view.n+1,sizeof(*bp));
+    bd=(size_t*)sc_lis_calloc(view.n,sizeof(*bd));
+    if(!bp||!bd)st=LIS_SC_OUT_OF_MEMORY;
+    else st=lis_sc_find_blocks(&view,(size_t)min_size,(size_t)max_size,&nb,bp,bd);
+    if(st==LIS_SC_OK){
+        /* All values are at most n, which is a LIS_INT. */
+        for(i=0;i<=nb;i++)block_ptr[i]=(LIS_INT)bp[i];
+        for(i=0;i<bp[nb];i++)block_dof[i]=(LIS_INT)bd[i];
+        *nblocks=(LIS_INT)nb;
+    }
+    free(bp);free(bd);free_lis_csr(&view);
+    return st;
+}
+
 static lis_sc_status read_lis_blocks(LIS_INT nblocks,
                                      const LIS_INT *block_ptr,
                                      const LIS_INT *block_dof,
