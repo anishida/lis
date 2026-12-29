@@ -1245,6 +1245,7 @@ PUBLIC :: CHKERR
 PUBLIC :: lis_memory_set_payload_limit
 PUBLIC :: lis_memory_get_payload_stats
 PUBLIC :: lis_matrix_connected_components
+PUBLIC :: lis_matrix_find_node_groups
 PUBLIC :: lis_matrix_diagnose_singularity_v1
 PUBLIC :: lis_matrix_materialize_csr_owned
 PUBLIC :: lis_matrix_materialize_csr_cached
@@ -4034,6 +4035,18 @@ INTERFACE
     INTEGER(LIS_INT), INTENT(OUT) :: component_count
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_matrix_connected_components
+
+  FUNCTION lis_matrix_find_node_groups(A, block, node, max_size, group, size) &
+    RESULT(ans) BIND(C, NAME="lis_matrix_find_node_groups")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    INTEGER(LIS_INT), VALUE :: block
+    INTEGER(LIS_INT), OPTIONAL, INTENT(IN) :: node(*)
+    INTEGER(LIS_INT), VALUE :: max_size
+    INTEGER(LIS_INT), INTENT(INOUT) :: group(*)
+    INTEGER(LIS_INT), INTENT(OUT) :: size
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_matrix_find_node_groups
 
   FUNCTION lis_matrix_diagnose_singularity_v1(A, graph_drop, exact_tol, &
       near_tol, small_tol, labels, flags, components, report) &
