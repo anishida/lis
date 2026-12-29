@@ -228,6 +228,49 @@ The extra work can outweigh the iteration savings. In a separate run with
 a cap of seven the thinner plate returned LIS_BREAKDOWN on the third solve.
 The measurements cover linear plates only.
 
+## Trying a correction with rollback
+
+For serial, unscaled CG with smoothed-aggregation MFAMG and 1 to 15 explicit
+basis vectors, save a copy of a previous slow, certified correction in
+`snapshot`. Keep it separate from the next initial guess. For the next
+related system, use this call in place of a normal sequence solve. Do not
+also append the snapshot with `lis_solver_enrich_mfamg_basis`.
+
+```c
+LIS_INT outcome, status;
+err = lis_solve_sequence_mfamg_trial(A, b, x, solver, snapshot,
+                                    1e-6, 50, 0.0, &outcome);
+if (err) return err;
+err = lis_solver_get_status(solver, &status);
+if (err) return err;
+if (status != LIS_SUCCESS) return status;
+```
+
+The example filters dependent directions at relative tolerance 1e-6 and
+allows 50 iterations. Set either cost limit to zero to disable it. The time
+limit in seconds includes candidate preparation and hierarchy setup. Both
+limits are checked after the solve. They do not interrupt CG. Choose limits
+from comparable previous solves and allow for rebuilds and timing noise.
+
+| outcome | effect |
+|---|---|
+| LIS_MFAMG_TRIAL_SKIPPED | Dependent snapshot. Solve with the existing basis. |
+| LIS_MFAMG_TRIAL_ACCEPTED | Keep the trial basis and hierarchy after a certified solve within budget. |
+| LIS_MFAMG_TRIAL_RESTORED | Keep a certified over-budget result and restore the old basis. |
+| LIS_MFAMG_TRIAL_RETRIED | On numerical failure or a failed true residual check, restore the original guess and basis and solve once more. |
+
+A restored basis needs a new hierarchy. Hard errors are propagated.
+Diagnostics describe the final solve. Always check both return code and
+status. Only this call is guarded. A later ordinary solve has no retained
+backup. Use default precision without custom setup, monitors, convergence
+callbacks or projected nullspaces.
+
+In five serial runs on the 0.125 plate above, trying the first correction
+at step 2 after two ordinary solves triggered recovery each time. The
+six-mode retry took 48 iterations with a true relative residual of 5.70e-7.
+Median CPU time for that step was 192 ms including the failed trial versus
+98 ms using the original basis directly.
+
 ## New matrix values
 
 `lis_solve_sequence` keeps the hierarchy between solves. After a change of

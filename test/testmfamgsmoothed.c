@@ -585,7 +585,7 @@ static int thin(double hz,int limit,int shell)
         }
         CHECK(!lis_solver_set_option("-mfamg_block_size 6",s));
         CHECK(!lis_solver_set_mfamg_node_map(s,n,pair));
-        if(shell==2){
+        if(shell>=2){
             CHECK(!lis_solver_prepare_amg_rigid_body_basis(A,s,nn,xyz,eq,cls,origin,1e-10,&diag));
             CHECK(!lis_solver_set_mfamg_node_map(s,n,pair));
         }else{
@@ -605,7 +605,33 @@ static int thin(double hz,int limit,int shell)
             for(i=1;i<=NX;i++)for(j=0;j<=NY;j++)for(k=0;k<=NZ;k++)
                 b1->value[3*NODE(i,j,k)+2]+=0.2*j/NY;
         lis_vector_set_all(0.,x);
-        CHECK(!lis_solve_sequence(A,b1,x,s));
+        if(shell==3 && step){
+            LIS_INT result;
+            LIS_VECTOR *old=s->amg_coarse_basis;
+            CHECK(lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,-1,0,&result)==LIS_ERR_ILL_ARG);
+            /* A numerical failure retries once, even if both solves fail. */
+            CHECK(!lis_solver_set_option("-maxiter 1",s));
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,0,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_RETRIED && s->retcode==LIS_MAXITER);
+            CHECK(s->amg_coarse_basis==old && s->amg_coarse_basis_dim==6);
+            CHECK(s->sequence_initial_residual==s->sequence_rhs_norm);
+            CHECK(!lis_solver_set_option("-maxiter 500",s));
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,1,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_RESTORED && s->retcode==LIS_SUCCESS);
+            CHECK(s->amg_coarse_basis==old && !s->sequence_precon);
+            CHECK(s->sequence_true_residual_valid && s->sequence_true_relative_residual<=1e-6);
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,limit,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_ACCEPTED && s->amg_coarse_basis_dim==7);
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,limit,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_SKIPPED && s->amg_coarse_basis_dim==7);
+        }else CHECK(!lis_solve_sequence(A,b1,x,s));
+        if(shell==3 && !step){
+            CHECK(!lis_vector_duplicate(A,&z[0]));
+            CHECK(!lis_vector_copy(x,z[0]));
+        }
         lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
         printf("thin hz=%g step=%d: %d iterations\n",hz,step,(int)iter);
         CHECK(status==0 && iter<=limit);
@@ -785,6 +811,7 @@ int main(int argc,char **argv)
     ok&=thin(.2,35,0);
     ok&=thin(.125,32,1);
     ok&=thin(.125,32,2);
+    ok&=thin(.125,32,3);
     ok&=slow();
     ok&=single();
     ok&=device_cache(0) & device_cache(1);

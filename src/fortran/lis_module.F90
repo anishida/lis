@@ -458,6 +458,10 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_TZ = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RX = 3
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RY = 4
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RZ = 5
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_SKIPPED = 0
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_ACCEPTED = 1
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_RESTORED = 2
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_RETRIED = 3
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_ESOLVER_SELECT_ASCENDING_REAL = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_ESOLVER_SELECT_POSITIVE_REAL = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_SOLVER_CAP_FLEXIBLE_PRECON = 1
@@ -1345,6 +1349,7 @@ PUBLIC :: lis_solver_prepare_amg_coarse_basis_ex
 PUBLIC :: lis_solver_prepare_amg_rigid_body_basis
 PUBLIC :: lis_solver_prepare_amg_shell_basis
 PUBLIC :: lis_solver_enrich_mfamg_basis
+PUBLIC :: lis_solve_sequence_mfamg_trial
 PUBLIC :: lis_solver_get_nullspace_dim
 PUBLIC :: lis_solver_copy_nullspace_vector
 PUBLIC :: lis_solver_build_nullspace_lift
@@ -5068,6 +5073,22 @@ INTERFACE
     REAL(LIS_REAL), VALUE :: relative_tolerance
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_enrich_mfamg_basis
+
+  FUNCTION lis_solve_sequence_mfamg_trial(A, b, x, solver, snapshot, &
+      relative_tolerance, iteration_limit, seconds_limit, outcome) &
+    RESULT(ans) BIND(C, NAME="lis_solve_sequence_mfamg_trial")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_VECTOR), VALUE :: b
+    TYPE(LIS_VECTOR), VALUE :: x
+    TYPE(LIS_SOLVER), VALUE :: solver
+    TYPE(LIS_VECTOR), VALUE :: snapshot
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    INTEGER(LIS_INT), VALUE :: iteration_limit
+    REAL(C_DOUBLE), VALUE :: seconds_limit
+    INTEGER(LIS_INT), INTENT(OUT) :: outcome
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solve_sequence_mfamg_trial
 
   FUNCTION lis_solver_get_nullspace_dim(solver, nvec) &
     RESULT(ans) BIND(C, NAME="lis_solver_get_nullspace_dim")
