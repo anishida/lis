@@ -340,7 +340,8 @@ C     lisf.h does not currently export the C error-code constants.
       if(LIS_SEQUENCE_PRECON_REFRESH_SAFE.ne.0.or.
      .   LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN.ne.1.or.
      .   LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC.ne.2.or.
-     .   LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP.ne.3) stop 1
+     .   LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP.ne.3.or.
+     .   LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK.ne.4) stop 1
       call lis_solver_get_sequence_precon_refresh_policy(
      .     s,got,ierr)
       call check_native_precon_f(ierr)
@@ -348,7 +349,7 @@ C     lisf.h does not currently export the C error-code constants.
       call lis_solver_get_sequence_precon_max_age(s,got,ierr)
       call check_native_precon_f(ierr)
       if(got.ne.0) stop 1
-      do policy=0,3
+      do policy=0,LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK
          call lis_solver_set_sequence_precon_refresh_policy(
      .        s,policy,ierr)
          call check_native_precon_f(ierr)
@@ -357,15 +358,19 @@ C     lisf.h does not currently export the C error-code constants.
          call check_native_precon_f(ierr)
          if(got.ne.policy) stop 1
       enddo
-      policy=4
+      policy=-1
       call lis_solver_set_sequence_precon_refresh_policy(
      .     s,policy,ierr)
       if(ierr.ne.ERR_ILL_ARG) stop 1
       call lis_solver_get_sequence_precon_refresh_policy(
      .     s,got,ierr)
       call check_native_precon_f(ierr)
-      if(got.ne.LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP)
-     .   stop 1
+      if(got.ne.LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK) stop 1
+C     Select adaptive ILUTP for the age and solve checks below.
+      policy=LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP
+      call lis_solver_set_sequence_precon_refresh_policy(
+     .     s,policy,ierr)
+      call check_native_precon_f(ierr)
       age=1
       call lis_solver_set_sequence_precon_max_age(s,age,ierr)
       call check_native_precon_f(ierr)
