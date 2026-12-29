@@ -16,6 +16,9 @@ typedef struct lis_adaptive_session lis_adaptive_session;
 #define LIS_ADAPT_HISTORY    64  /* reuse successful strategy on the same pattern */
 #define LIS_ADAPT_MFAMG_LOCAL 128 /* opt in to localized SA-MFAMG numeric refresh */
 #define LIS_ADAPT_EARLY_EXIT 256  /* certify a supplied guess before setup */
+#define LIS_ADAPT_MFAMG_FEEDBACK 512 /* bounded hierarchy reuse for CG/FGMRES */
+#define LIS_ADAPT_PREDICT    1024 /* certify last/extrapolated solution guesses */
+#define LIS_ADAPT_ILUTP     2048 /* opt-in limited-fill ILUTP profile tuning */
 
 typedef struct {
     LIS_INT solver,precon,attempts,iterations,restart,history_used;
@@ -23,6 +26,17 @@ typedef struct {
     LIS_INT eliminated,condensation_reused,full_retry;
     double initial_residual,mixed_residual,relative_residual;
 } lis_adaptive_report;
+
+/* Diagnostics of the most recent validated call. No changes to the original
+ * report layout. Prediction: 0 unused, 1 last solution, 2 extrapolation.
+ * ILUTP levels: -1 unused, 0 economy, 1 balanced, 2 strong. */
+typedef struct {
+    LIS_INT prediction_trials,prediction_used;
+    LIS_INT mfamg_age,mfamg_attempts;
+    LIS_INT ilutp_profile,ilutp_next,ilutp_attempts;
+    double prediction_initial,prediction_residual;
+} lis_adaptive_tuning_report;
+LIS_INT lis_adaptive_get_tuning(lis_adaptive_session *session,lis_adaptive_tuning_report *report);
 
 /* A session owns private copies. Use one session per sequence, never concurrently.
  * The first attempt may use maxiter iterations, all fallbacks together the same
