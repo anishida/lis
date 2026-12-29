@@ -524,6 +524,71 @@ done:
 /* -conv_cond nrm2_b in the GMRES family: the same result as NRM2_R from zero,
  * the target relative to b from a warm start, also across restarts and with a
  * recycled space, and no work for a guess that is good enough. */
+/* A retry of lis_solve_sequence keeps the residual the caller asked for. The
+ * iteration limit ends the first attempt early; reducing the residual again by
+ * the whole tolerance would not fit into the limit of the retry. */
+static int check_retry_target(void)
+{
+    static const char *names[] = {"cg","bicgstab","fgmres -restart 60","gcrodr -restart 60"};
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR b = NULL, x = NULL, r = NULL, e = NULL;
+    LIS_REAL rn, bn, resid, begin;
+    LIS_INT n = 400, is, ie, row, status, full, limit, iter;
+    char text[160];
+    int i = 0, warm = 0, failed = 1;
+#define RT_CHECK(c) do { if (!(c)) { fprintf(stderr,"retry %s warm=%d failure at %d: %s\n",names[i],warm,__LINE__,#c); goto done; } } while (0)
+    RT_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,n));
+    RT_CHECK(!lis_matrix_get_range(A,&is,&ie));
+    for (row = is; row < ie; row++) {
+        RT_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row,2.05,A));
+        if (row > 0) RT_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row-1,-1.0,A));
+        if (row < n-1) RT_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row+1,-1.0,A));
+    }
+    RT_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    RT_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&r) && !lis_vector_duplicate(A,&e));
+    for (row = is; row < ie; row++)
+        RT_CHECK(!lis_vector_set_value(LIS_INS_VALUE,row,1.0+(row*7)%5,e));
+    RT_CHECK(!lis_matvec(A,e,b) && !lis_vector_nrm2(b,&bn));
+    for (i = 0; i < (int)(sizeof(names)/sizeof(names[0])); i++) for (warm = 0; warm < 2; warm++) {
+        RT_CHECK(!lis_solver_create(&s));
+        sprintf(text,"-i %s -p jacobi -tol 1e-6 -maxiter 5000",names[i]);
+        RT_CHECK(!lis_solver_set_option(text,s));
+        RT_CHECK(!lis_vector_set_all(0.0,x) && !lis_solve_sequence(A,b,x,s));
+        RT_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+        RT_CHECK(!lis_solver_get_iter(s,&full) && s->sequence_diag_attempts == 1);
+        /* GCRO-DR recycles from the first solve and needs a lower limit. */
+        limit = i == 3 ? full/2 : 3*full/4;
+        s->options[LIS_OPTIONS_MAXITER] = limit;
+        RT_CHECK(!lis_vector_copy(e,x) && !lis_vector_scale(warm ? 0.5 : 0.0,x));
+        begin = warm ? 0.5*bn : bn;
+        RT_CHECK(!lis_solve_sequence(A,b,x,s));
+        RT_CHECK(!lis_solver_get_status(s,&status) && !lis_solver_get_iter(s,&iter));
+        RT_CHECK(!lis_solver_get_residualnorm(s,&resid));
+        RT_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r) && !lis_vector_nrm2(r,&rn));
+        printf("retry %s warm=%d: iterations %d, limit %d, retry %d, status %d, residual %.2e\n",names[i],warm,
+               (int)full,(int)limit,(int)iter,(int)status,(double)(rn/begin));
+        RT_CHECK(s->sequence_diag_first_retcode == LIS_MAXITER && s->sequence_diag_attempts > 1);
+        RT_CHECK(status == LIS_SUCCESS && (double)rn <= 1e-6*(1+1e-10)*(double)begin);
+        /* Relative to the start, or to b where the sequence certifies that. */
+        RT_CHECK(fabs((double)resid-(double)rn/(double)begin) <= 1e-9 ||
+                 fabs((double)resid-(double)rn/(double)bn) <= 1e-9);
+        RT_CHECK((double)s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] == 1e-6);
+        lis_solver_destroy(s); s = NULL;
+    }
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (e) lis_vector_destroy(e);
+    if (r) lis_vector_destroy(r);
+    if (x) lis_vector_destroy(x);
+    if (b) lis_vector_destroy(b);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef RT_CHECK
+}
+
 static int check_rhs_relative_krylov(void)
 {
     static const char *names[] = {"gmres","fgmres","gcrodr","fgcrodr",
@@ -2289,6 +2354,7 @@ cleanup:
 	failed |= check_eisenstat_walker();
 	failed |= check_eisenstat_walker_solvers();
 	failed |= check_rhs_relative_krylov();
+	failed |= check_retry_target();
 	failed |= check_eisenstat_walker_reuse();
 	failed |= check_adaptive_ilutp();
 	failed |= check_adaptive_ilutp_pilot();
