@@ -57,6 +57,8 @@ OPTIONAL = {"policy", "action", "policy_A", "policy_B", "precon_policy",
             "partition", "reports", "reference_xyz",
             ("lis_matrix_get_user_row", "cols"),
             ("lis_matrix_get_user_row", "vals"),
+            ("lis_matrix_find_node_groups", "node"),
+            ("lis_solver_set_mfamg_node_map", "node"),
             ("lis_matrix_set_blocksize", "row"),
             ("lis_matrix_set_blocksize", "col"),
             ("lis_solver_classify_nullspace_candidates", "groups"),
@@ -72,7 +74,8 @@ ARRAYS = {"solution", "eigenvector", "eigenvectors", "eigenvalues",
           "residuals", "dst", "reports",
           ("lis_matrix_get_user_row", "cols"),
           ("lis_matrix_get_user_row", "vals"),
-          ("lis_matrix_connected_components", "labels")}
+          ("lis_matrix_connected_components", "labels"),
+          ("lis_matrix_find_node_groups", "group")}
 ARRAY_FN_SCALARS = {"value", "qriter", "qrerr"}
 
 TYPES = {"LIS_INT": "INTEGER(LIS_INT)", "LIS_UNSIGNED_INT": "INTEGER(LIS_INT)",
