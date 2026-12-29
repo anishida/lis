@@ -1003,10 +1003,12 @@ LIS_INT lis_solver_enrich_mfamg_basis(
        solver->sequence_precon_matrix!=A)return LIS_ERR_ILL_ARG;
     err=lis_matrix_get_generation(A,&structure,&values);
     if(err)return err;
-    if(structure!=solver->sequence_precon_structure_generation ||
-       values!=solver->sequence_precon_value_generation)return LIS_ERR_ILL_ARG;
-    if(!solver->sequence_true_residual_valid ||
-       !isfinite((double)solver->sequence_true_relative_residual) ||
+    if(structure!=solver->sequence_precon_structure_generation)return LIS_ERR_ILL_ARG;
+    if(!solver->sequence_true_residual_valid)return LIS_SUCCESS;
+    /* Compare with the matrix solved. The hierarchy may be older when a
+     * reuse policy kept it. */
+    if(values!=solver->sequence_solved_value_generation)return LIS_ERR_ILL_ARG;
+    if(!isfinite((double)solver->sequence_true_relative_residual) ||
        !isfinite((double)solver->tol) || solver->tol<=0 ||
        solver->sequence_true_relative_residual>solver->tol)return LIS_SUCCESS;
 
