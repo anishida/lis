@@ -4178,9 +4178,16 @@ static LIS_INT lis_sequence_ilutp_pilot_stop(LIS_INT it,LIS_REAL res,void *arg)
                      p->r4<=0||res>0.25*p->r4);
 }
 
-static double lis_mfamg_feedback_decades(double tol)
+/* Decades the solve has to gain. A good initial guess leaves fewer with NRM2_B. */
+static double lis_mfamg_feedback_decades(LIS_SOLVER solver,double tol)
 {
-    return fmax(1.0,-log10(tol));
+    double decades=-log10(tol);
+    double begin=(double)solver->sequence_initial_residual;
+    double rhs=(double)solver->sequence_rhs_norm;
+    if(solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B &&
+       solver->sequence_warm_start_kept && begin>0 && rhs>begin)
+        decades+=log10(begin/rhs);
+    return fmax(1.0,decades);
 }
 /* Iterations above which a reused hierarchy counts as slow. */
 static double lis_mfamg_feedback_slow(const LIS_MFAMG_FEEDBACK *f,double decades)
@@ -4274,7 +4281,7 @@ static LIS_INT lis_solver_sequence_attempt(
             f->limited=LIS_FALSE;
             if(solver->sequence_precon_age>0 && f->iterations_per_decade>0)
             {
-                double limit=2.0*lis_mfamg_feedback_slow(f,lis_mfamg_feedback_decades(
+                double limit=2.0*lis_mfamg_feedback_slow(f,lis_mfamg_feedback_decades(solver,
                     (double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]));
                 if(limit<(double)maxiter)
                 {
@@ -4473,7 +4480,7 @@ static LIS_INT lis_sequence_mfamg_adaptive_retry(LIS_SOLVER solver,double solve_
     if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK)
     {
         LIS_MFAMG_FEEDBACK *f=lis_precon_mfamg_feedback(solver->sequence_precon);
-        double decades=lis_mfamg_feedback_decades(solve_tol);
+        double decades=lis_mfamg_feedback_decades(solver,solve_tol);
         /* FGMRES uses the initial residual. Normalize by requested decades
          * so that a tighter Newton tolerance alone need not trigger refresh. */
         if(!f || solver->retcode!=LIS_SUCCESS || solver->iter<=0 ||
@@ -4505,8 +4512,8 @@ static LIS_INT lis_sequence_mfamg_limited(LIS_SOLVER solver)
     return f && f->limited;
 }
 
-/* Refresh the hierarchy and continue from x. FGMRES measures relative to the
- * residual it starts with, so rescale the tolerance to keep the target of the
+/* Refresh the hierarchy and continue from x. NRM2_R measures relative to the
+ * residual FGMRES starts with, so rescale the tolerance to keep the target of the
  * original solve. The factor 0.999 covers rounding in the certification. */
 static LIS_INT lis_sequence_mfamg_continue(LIS_MATRIX A,LIS_MATRIX precon_A,
     LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER solver,double *solve_tol)
@@ -4518,7 +4525,8 @@ static LIS_INT lis_sequence_mfamg_continue(LIS_MATRIX A,LIS_MATRIX precon_A,
         (double)solver->sequence_initial_residual:rhs;
     const double now=fmin((double)solver->sequence_true_residual,rhs);
     LIS_INT err;
-    if(now>0 && begin>0)
+    /* NRM2_B already refers to b. */
+    if(solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R && now>0 && begin>0)
         *solve_tol=fmin(0.5,0.999*(double)tol*(begin/now));
     lis_precon_mfamg_feedback(solver->sequence_precon)->next=LIS_MFAMG_REFRESH;
     *option=(LIS_SCALAR)*solve_tol;

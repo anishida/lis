@@ -703,7 +703,7 @@ done:
 /* Feedback policy with smoothed aggregation. A small change keeps the
  * hierarchy. A large one gives the solve up early, refreshes the hierarchy in
  * the same call and continues from x, from zero or from a warm start. */
-static int feedback(void)
+static int feedback(const char *cond)
 {
 #ifndef USE_MPI
     LIS_MATRIX A=grid(12,0,0);
@@ -721,6 +721,7 @@ static int feedback(void)
     CHECK(!lis_solver_create(&s));
     CHECK(!lis_solver_set_option("-i fgmres -restart 40 -p mfamg -mfamg_block_size 3 "
         "-mfamg_smoothed_aggregation 2 -tol 1e-8 -maxiter 400 -scale none",s));
+    CHECK(!lis_solver_set_option(cond,s));
     CHECK(!lis_solver_set_near_nullspace(s,3,z));
     CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
     CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,8,400));
@@ -792,7 +793,7 @@ int main(int argc,char **argv)
     ok&=thin(1.,16);
     ok&=thin(.2,35);
     ok&=slow();
-    ok&=feedback();
+    ok&=feedback("-conv_cond nrm2_r") & feedback("-conv_cond nrm2_b");
     ok&=single();
     ok&=device_cache(0) & device_cache(1);
     ok&=refusals();
