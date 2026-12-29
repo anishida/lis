@@ -490,12 +490,12 @@ done:
     return ok;
 }
 
-/* Thin plate of bricks, two through the thickness, clamped at one end, six
- * rigid body modes. The nodes through the thickness are smoothed together, so
- * thin elements cost few more steps than thick ones, also after a refresh. */
-static int thin(double hz,int limit)
+/* Thin plate clamped at one end. Keep the two-layer rigid mode tests and
+ * exercise the shell basis with one HEX8 through the thickness. */
+static int thin(double hz,int limit,int shell)
 {
-    enum { NX=24,NY=12,NZ=2 };
+    enum { NX=24,NY=12 };
+    const int NZ=shell?1:2;
     const double h[3]={1,1,hz},gp=0.577350269189626;
     int nn=(NX+1)*(NY+1)*(NZ+1),n=3*nn,g,a,b,i,j,k,q,ok=0,step;
     double ke[24][24]={{0}},*full=calloc((size_t)n*81,sizeof(double));
@@ -504,6 +504,10 @@ static int thin(double hz,int limit)
     LIS_MATRIX A=NULL;
     LIS_VECTOR b1=NULL,x=NULL,z[6]={NULL};
     LIS_SOLVER s=NULL;
+    double *xyz=NULL;
+    int64_t *eq=NULL;
+    int32_t *cls=NULL;
+    LIS_INT *pair=NULL;
     CHECK(full!=NULL);
     for(g=0;g<8;++g) {              /* E=1, nu=0.3 */
         const double lame=0.3/(1.3*0.4),mu=1/2.6;
@@ -545,20 +549,51 @@ static int thin(double hz,int limit)
     }
     CHECK(!lis_matrix_set_csr(nnz,ptr,idx,val,A) && !lis_matrix_assemble(A));
     CHECK(!lis_vector_duplicate(A,&b1) && !lis_vector_duplicate(A,&x));
+    lis_vector_set_all(0.,b1);
     CHECK(!lis_solver_create(&s));
     CHECK(!lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 3 -mfamg_smoothed_aggregation 2 "
                                  "-tol 1e-6 -maxiter 500 -projected_maxiter 0",s));
-    for(q=0;q<6;++q) { CHECK(!lis_vector_duplicate(A,&z[q]));lis_vector_set_all(0.,z[q]); }
+    if(!shell)for(q=0;q<6;++q) { CHECK(!lis_vector_duplicate(A,&z[q]));lis_vector_set_all(0.,z[q]); }
     for(i=0;i<=NX;++i) for(j=0;j<=NY;++j) for(k=0;k<=NZ;++k) {
         int row=3*NODE(i,j,k);
         double c[3]={i-NX/2.,j-NY/2.,(k-NZ/2.)*hz};
-        for(q=0;q<3 && i;++q) {
+        for(q=0;q<3 && i && !shell;++q) {
             z[q]->value[row+q]=1;
             z[3+q]->value[row+(q+1)%3]=-c[(q+2)%3];z[3+q]->value[row+(q+2)%3]=c[(q+1)%3];
         }
         if(i) for(q=0;q<3;++q) b1->value[row+q]=q==2;
     }
-    CHECK(!lis_solver_set_near_nullspace(s,6,z));
+    if(!shell)CHECK(!lis_solver_set_near_nullspace(s,6,z));
+    else{
+        /* Cyclic permutation of axes, translated origin, scaled normal. */
+        const double normal[3]={5,0,0},zero[3]={0},origin[3]={2,-1,4};
+        LIS_AMG_BASIS_DIAGNOSTICS diag;
+        LIS_INT dim;
+        xyz=malloc(3*nn*sizeof(*xyz));eq=malloc(n*sizeof(*eq));
+        cls=malloc(n*sizeof(*cls));pair=malloc(n*sizeof(*pair));
+        CHECK(xyz && eq && cls && pair);
+        for(i=0;i<=NX;i++)for(j=0;j<=NY;j++)for(k=0;k<=NZ;k++){
+            int node=NODE(i,j,k);
+            xyz[3*node]=origin[0]+(k-.5)*hz;
+            xyz[3*node+1]=origin[1]+i-NX*.5;
+            xyz[3*node+2]=origin[2]+j-NY*.5;
+            for(q=0;q<3;q++){
+                int row=3*node+q;
+                eq[row]=node;cls[row]=i?(q+1)%3:LIS_AMG_DOF_EXCLUDED;
+                pair[row]=node/2;
+            }
+        }
+        CHECK(!lis_solver_set_option("-mfamg_block_size 6",s));
+        CHECK(!lis_solver_set_mfamg_node_map(s,n,pair));
+        CHECK(!lis_solver_prepare_amg_shell_basis(A,s,nn,xyz,eq,cls,origin,normal,1e-10,&diag));
+        CHECK(diag.input_count==9 && diag.accepted_count==9);
+        CHECK(lis_solver_prepare_amg_shell_basis(A,s,nn,xyz,eq,cls,origin,zero,1e-10,NULL)==LIS_ERR_ILL_ARG);
+        CHECK(lis_solver_prepare_amg_shell_basis(A,s,nn,xyz,eq,cls,origin,NULL,1e-10,NULL)==LIS_ERR_ILL_ARG);
+        cls[n-1]=LIS_AMG_DOF_RX;
+        CHECK(lis_solver_prepare_amg_shell_basis(A,s,nn,xyz,eq,cls,origin,normal,1e-10,NULL)==LIS_ERR_ILL_ARG);
+        CHECK(!lis_solver_get_amg_coarse_basis_dim(s,&dim) && dim==9);
+        CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
+    }
     for(step=0;step<2;++step) {
         double r=0,bn=0;
         lis_vector_set_all(0.,x);
@@ -583,7 +618,7 @@ done:
     if(b1) lis_vector_destroy(b1);
     if(x) lis_vector_destroy(x);
     if(A) lis_matrix_destroy(A);
-    free(full);
+    free(xyz);free(eq);free(cls);free(pair);free(full);
     return ok;
 }
 
@@ -790,8 +825,9 @@ int main(int argc,char **argv)
     ok&=refresh(3,1,3,0);   /* isolated node, then another pattern */
     ok&=refresh(3,0,3,1);   /* node map with empty slots */
     ok&=contact(0) & contact(1);
-    ok&=thin(1.,16);
-    ok&=thin(.2,35);
+    ok&=thin(1.,16,0);
+    ok&=thin(.2,35,0);
+    ok&=thin(.125,32,1);
     ok&=slow();
     ok&=feedback("-conv_cond nrm2_r") & feedback("-conv_cond nrm2_b");
     ok&=single();

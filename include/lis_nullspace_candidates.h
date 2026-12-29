@@ -167,6 +167,18 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
     const double *reference_xyz,LIS_REAL relative_tolerance,
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
 
+/* Flat shell modeled with displacement-only solid elements. Same geometry
+ * layout as above, with TX, TY, TZ or EXCLUDED only. normal[3] must be finite
+ * and nonzero. Choose reference_xyz on the midsurface (NULL means zero).
+ * Adds three quadratic bending fields to the six rigid candidates and filters
+ * dependent modes. Preserves the caller's node map, including paired faces.
+ * Single process. No change to solver options or exact nullspace. */
+LIS_INT lis_solver_prepare_amg_shell_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *reference_xyz,const double *normal,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
+
 /* Return the dimension of the exact right-nullspace currently bound. */
 LIS_INT lis_solver_get_nullspace_dim(
     LIS_SOLVER solver,
