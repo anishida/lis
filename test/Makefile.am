@@ -569,6 +569,12 @@ testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
 TESTS += testbicgstablinit$(EXEEXT)
 
+# Adaptive CSR sequence driver.
+test_PROGRAMS += testadaptive
+testadaptive_SOURCES = testadaptive.c
+testadaptive_LDADD = $(LDADD) -lm
+TESTS += testadaptive$(EXEEXT)
+
 
 # Native focused regressions (pcg-kkt); part of make check, not installed.
 check-local: check-fea-pcg-kkt
