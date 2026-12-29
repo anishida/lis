@@ -179,6 +179,16 @@ LIS_INT lis_solver_prepare_amg_shell_basis(
     const double *reference_xyz,const double *normal,LIS_REAL relative_tolerance,
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
 
+/* Call after lis_solve_sequence and before changing A or the solution.
+ * For unscaled smoothed-aggregation MFAMG, append at most one independent
+ * correction after a certified solve above iteration_budget. max_modes
+ * includes the original basis and must be in [1,16]. A successful addition
+ * resets the sequence cache and per-call diagnostics. Read these first.
+ * No change to solver options, node labels or exact nullspace. */
+LIS_INT lis_solver_enrich_mfamg_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,LIS_VECTOR correction,
+    LIS_INT iteration_budget,LIS_INT max_modes,LIS_REAL relative_tolerance);
+
 /* Return the dimension of the exact right-nullspace currently bound. */
 LIS_INT lis_solver_get_nullspace_dim(
     LIS_SOLVER solver,

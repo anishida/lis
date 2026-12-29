@@ -1265,6 +1265,7 @@ struct LIS_SOLVER_STRUCT
     LIS_INT projected_maxiter; /* -1 automatic, 0 off */
     LIS_INT mfamg_sa_refresh; /* keep aggregates when only values change */
     LIS_INT mfamg_sa_fp32, sequence_precon_mfamg_sa_fp32; /* binary32 values in the native cycle, -1 automatic */
+    LIS_UNSIGNED_INT sequence_solved_value_generation; /* of A, with sequence_true_residual_valid */
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

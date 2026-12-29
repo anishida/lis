@@ -187,6 +187,49 @@ Extra columns increase coarse work. Compare total time and check solver status.
 At thickness 0.0625 on this grid and 0.125 on a 72 by 36 by 1 grid, both
 bases returned LIS_BREAKDOWN at 1e-6. Both passed a separate run at 1e-5.
 
+## Learning from slow solves
+
+For a sequence of related unscaled systems, start with an explicit basis
+(e.g. six rigid modes) and smoothed-aggregation MFAMG. After each successful
+`lis_solve_sequence(A,b,x,solver)`, check the iterative status and read
+diagnostics before calling the optional helper. Use the same matrix and
+unmodified solution vector, before changing values, loads or tolerances.
+
+```c
+err = lis_solver_enrich_mfamg_basis(A, solver, x, 20, 8, 1e-6);
+if (err) return err;
+```
+
+If the solve took more than 20 iterations and the recorded true relative
+residual met tolerance, the helper tries the solution (the Newton correction
+for a tangent system) as one extra interpolation candidate. It needs no
+surface normals. This is snapshot enrichment, not an eigenmode estimate.
+The last argument filters relative linear dependence after two orthogonalization
+passes. The cap of eight includes the initial modes (maximum 16). Increase
+the cap when starting with nine shell modes. No columns are removed.
+
+A new independent column resets the sequence cache and per-call diagnostics.
+The next solve rebuilds the hierarchy. Redundant columns leave the cache
+intact. Read `lis_solver_get_amg_coarse_basis_dim` to check the resulting
+explicit dimension. Restore the original basis when the problem changes.
+The helper also accepts solves that reused an older hierarchy, see
+`lis_solver_set_sequence_mfamg_adaptive`.
+Check status after every solve, including those using learned columns.
+
+On the plate above, six solves from zero with stiffness multiplied by 1.05
+after each step and transverse load 1 + 0.05 step j/24 at row j (step 0 to 5),
+CG tolerance 1e-6. Median total CPU time over five serial runs including
+enrichment and hierarchy builds, excluding assembly.
+
+| thickness | rigid only | up to eight modes | rigid time | enriched time |
+|---|---|---|---|---|
+| 0.125 | 6 × 48 | 48, 32, 14, 14, 14, 14 | 508 ms | 459 ms |
+| 0.25 | 6 × 40 | 40, 30, 14, 15, 14, 14 | 411 ms | 420 ms |
+
+The extra work can outweigh the iteration savings. In a separate run with
+a cap of seven the thinner plate returned LIS_BREAKDOWN on the third solve.
+The measurements cover linear plates only.
+
 ## New matrix values
 
 `lis_solve_sequence` keeps the hierarchy between solves. After a change of

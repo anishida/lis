@@ -697,10 +697,11 @@ cleanup:
 
 #undef __FUNC__
 #define __FUNC__ "lis_solver_prepare_amg_coarse_basis"
-LIS_INT lis_solver_prepare_amg_coarse_basis_ex(
+static LIS_INT lis_prepare_amg_candidates(
     LIS_MATRIX A,LIS_SOLVER solver,LIS_INT nvec,LIS_VECTOR candidates[],
     const LIS_INT groups[],LIS_REAL relative_tolerance,
-    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics,size_t diagnostics_size)
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics,size_t diagnostics_size,
+    int require_full_rank)
 {
     LIS_AMG_BASIS_DIAGNOSTICS d;
     LIS_VECTOR *basis=NULL,v=NULL;
@@ -779,6 +780,9 @@ LIS_INT lis_solver_prepare_amg_coarse_basis_ex(
         }
     }
 
+    /* Appending a snapshot must never drop an existing mode or reset
+     * the sequence when the additional column is redundant. */
+    if(require_full_rank && d.accepted_count!=nvec)goto done;
     if(d.accepted_count==0)
     {
         if(diagnostics) memcpy(diagnostics,&d,diagnostics_size<sizeof(d)?diagnostics_size:sizeof(d));
@@ -791,6 +795,15 @@ done:
     if(v) lis_vector_destroy(v);
     lis_solver_candidate_destroy_array(basis,d.accepted_count);
     return err;
+}
+
+LIS_INT lis_solver_prepare_amg_coarse_basis_ex(
+    LIS_MATRIX A,LIS_SOLVER solver,LIS_INT nvec,LIS_VECTOR candidates[],
+    const LIS_INT groups[],LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics,size_t diagnostics_size)
+{
+    return lis_prepare_amg_candidates(A,solver,nvec,candidates,groups,
+        relative_tolerance,diagnostics,diagnostics_size,0);
 }
 
 LIS_INT lis_solver_prepare_amg_coarse_basis(
@@ -960,4 +973,48 @@ LIS_INT lis_solver_prepare_amg_shell_basis(
     if(!normal)return LIS_ERR_ILL_ARG;
     return lis_prepare_elastic_basis(A,solver,node_count,xyz,equation_node,dof_class,
                                      reference_xyz,normal,relative_tolerance,diagnostics);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_solver_enrich_mfamg_basis"
+LIS_INT lis_solver_enrich_mfamg_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,LIS_VECTOR correction,
+    LIS_INT iteration_budget,LIS_INT max_modes,LIS_REAL relative_tolerance)
+{
+    LIS_VECTOR candidates[16],*basis;
+    LIS_UNSIGNED_INT structure,values;
+    LIS_INT i,dim,err;
+
+    if(!A || !solver || !correction || iteration_budget<1 ||
+       max_modes<1 || max_modes>16 || !isfinite((double)relative_tolerance) ||
+       relative_tolerance<=0 || relative_tolerance>=1 ||
+       solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->mfamg_smoothed_aggregation<=0)
+        return LIS_ERR_ILL_ARG;
+    dim=lis_solver_amg_basis_dim(solver);
+    if(dim<=0)return LIS_ERR_ILL_ARG;
+    if(dim>=max_modes || solver->retcode!=LIS_SUCCESS ||
+       solver->iter<=iteration_budget)return LIS_SUCCESS;
+
+    /* Only learn from the just-completed sequence solve. A stale or
+     * uncertified result must not influence the next hierarchy. */
+    if(solver->A!=A || solver->xx!=correction ||
+       solver->sequence_precon_matrix!=A)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_get_generation(A,&structure,&values);
+    if(err)return err;
+    if(structure!=solver->sequence_precon_structure_generation)return LIS_ERR_ILL_ARG;
+    if(!solver->sequence_true_residual_valid)return LIS_SUCCESS;
+    /* Compare with the matrix solved. The hierarchy may be older when a
+     * reuse policy kept it. */
+    if(values!=solver->sequence_solved_value_generation)return LIS_ERR_ILL_ARG;
+    if(!isfinite((double)solver->sequence_true_relative_residual) ||
+       !isfinite((double)solver->tol) || solver->tol<=0 ||
+       solver->sequence_true_relative_residual>solver->tol)return LIS_SUCCESS;
+
+    basis=lis_solver_amg_basis_vectors(solver);
+    for(i=0;i<dim;i++)candidates[i]=basis[i];
+    candidates[dim]=correction;
+    return lis_prepare_amg_candidates(A,solver,dim+1,candidates,NULL,
+        relative_tolerance,NULL,0,1);
 }
