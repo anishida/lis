@@ -5725,6 +5725,7 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
 	if( solver->near_nullspace_dim>0 &&
 	    precon_type!=LIS_PRECON_TYPE_MFAMG &&
 	    precon_type!=LIS_PRECON_TYPE_MFAMG_ILUTP &&
+	    !(precon_type==LIS_PRECON_TYPE_KKT && solver->kkt_triangular==3) &&
 	    !(precon_type==LIS_PRECON_TYPE_HYBRID &&
 	      solver->options[LIS_OPTIONS_PPRECON]==
 	          LIS_PRECON_TYPE_MFAMG) )
@@ -6834,9 +6835,9 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
     }
     if(strcmp(arg1,"-kkt_triangular")==0)
     {
-        if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1") && strcmp(arg2,"2")))
+        if(!arg2 || arg2[0]<'0' || arg2[0]>'3' || arg2[1])
         {
-            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_triangular expects 0, 1 or 2");
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_triangular expects 0 to 3");
             return LIS_ERR_ILL_ARG;
         }
         solver->kkt_triangular=(LIS_INT)(arg2[0]-'0');

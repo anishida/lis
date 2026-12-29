@@ -14162,6 +14162,62 @@ static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
 }
 #endif
 
+/* Hierarchy for the leading n unknowns of solver->A with a CSR matrix of the
+ * caller, for block preconditioners. Basis, block size and node map are those
+ * of the whole system; their entries beyond n are not used. */
+LIS_INT lis_mfamg_sa_part_create(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,
+    const LIS_INT *index,const LIS_SCALAR *value,void **part)
+{
+    *part=NULL;
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    {
+        const double *basis[16];
+        const char *why=NULL;
+        const LIS_INT *node=NULL;
+        lis_mfamg_sa *h;
+        LIS_INT i,m=lis_solver_amg_basis_dim(solver),bs=solver->mfamg_block_size;
+        LIS_INT degree=solver->mfamg_smoothed_aggregation;
+        if(m<1 || m>16 || bs<1 || bs>LIS_MFAMG_BLOCK_MAX_SIZE ||
+           degree<0 || degree>LIS_MFAMG_SA_MAX_DEGREE) return LIS_ERR_ILL_ARG;
+        if(solver->mfamg_node_map_n==solver->A->n) node=solver->mfamg_node_map;
+        if(node!=NULL && bs==1) bs=solver->mfamg_node_map_block;
+        if(node==NULL && n%bs) bs=1;
+        for(i=0;i<m;i++)
+        {
+            LIS_VECTOR v=lis_solver_amg_basis_vectors(solver)[i];
+            if(v==NULL || v->n!=solver->A->n) return LIS_ERR_ILL_ARG;
+            basis[i]=v->value;
+        }
+        h=lis_mfamg_sa_create(n,ptr,index,value,bs,node,m,basis,degree?degree:2,&why);
+        if(h==NULL) return why?LIS_BREAKDOWN:LIS_OUT_OF_MEMORY;
+        lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
+        *part=h;
+        return LIS_SUCCESS;
+    }
+#else
+    (void)solver;(void)n;(void)ptr;(void)index;(void)value;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#endif
+}
+
+void lis_mfamg_sa_part_apply(void *part,const LIS_SCALAR *b,LIS_SCALAR *x)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    lis_mfamg_sa_apply(part,b,x);
+#else
+    (void)part;(void)b;(void)x;
+#endif
+}
+
+void lis_mfamg_sa_part_free(void *part)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(part) lis_mfamg_sa_free(part);
+#else
+    (void)part;
+#endif
+}
+
 LIS_INT lis_precon_mfamg_sa_local_rows(LIS_PRECON precon)
 {
 #ifdef LIS_MFAMG_SMOOTHED_AGGREGATION

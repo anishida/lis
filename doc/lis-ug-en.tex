@@ -2954,10 +2954,13 @@ For a saddle-point matrix with contiguous primal and constraint
 unknowns, use \verb|-p kkt -kkt_primal NP -scale none| with
 GMRES, FGMRES, GCRO-DR or FGCRO-DR. The option
 \verb|-kkt_triangular 0| (default) selects a positive block-diagonal
-approximation, and 1 selects a lower-triangular approximation.
+approximation, and 1 selects a lower-triangular approximation. For symmetric
+systems, 2 selects a dense Schur complement for up to 64 constraints and 3
+smoothed aggregation, which needs near-nullspace vectors
+(\verb|doc/kkt-schur.md|).
 The split must satisfy $0<NP<n$. With
 $A=\left(\begin{array}{cc}K&G^T\\G&-C\end{array}\right)$,
-the approximation uses $D=\mathrm{diag}(K)$ and
+modes 0 and 1 use $D=\mathrm{diag}(K)$ and
 $S=\mathrm{diag}(C+GD^{-1}G^T)$; positive finite $D$ and $S$ are
 required. It does not certify full operator symmetry or rank.
 

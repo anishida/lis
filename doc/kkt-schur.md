@@ -15,7 +15,8 @@ the caller must explicitly supply a positive split strictly below n. K and C are
 upper-right block is assumed to be the transpose of the lower-left
 block. The upper-right block is checked for valid finite CSR entries
 but is not used in the approximation. Modes 0 and 1 ignore off-diagonal
-entries of K and C; mode 2 uses the strict lower K and full C. Mode 2 checks numerical symmetry; modes 0 and 1 retain the original
+entries of K and C; mode 2 uses the strict lower K and full C. Mode 3 uses all of K and G and the diagonal of C. Modes 2 and 3
+check numerical symmetry; modes 0 and 1 retain the original
 assumption. No mode certifies definiteness, rank or invertibility of the
 full system.
 
@@ -104,10 +105,12 @@ The apply is the full block inverse of [H G^T; G -C]:
 Both transpose and normal callbacks use the same symmetric indefinite
 operator. Use a GMRES-family solver, not CG or MINRES. The application
 must supply a physically meaningful split. Mode 2 checks symmetry of K,
-C and the G/G^T blocks before setup, with local coefficient-relative
-tolerance 64*DBL_EPSILON; explicit zeros and missing entries compare as
+C and the G/G^T blocks before setup. Two coefficients agree if they differ by
+at most 64*DBL_EPSILON relative to themselves, or 1e-12 relative to the
+smaller of the largest entries of their two rows (assembly cancellation
+leaves rounding errors in small coefficients); explicit zeros and missing entries compare as
 zero. A mismatch returns LIS_ERR_ILL_ARG. This check is linear in n+nnz(A)
-and temporarily uses n+2*nnz(A) extra integer entries beyond row markers.
+and temporarily uses n+2*nnz(A) integer and n real entries beyond row markers.
 The dense Schur is checked for finite entries and positive diagonals;
 symmetry uses a tolerance of 64*DBL_EPSILON*m after normalizing by
 sqrt(S_ii*S_jj). Cholesky pivots are tested relative to the original S_ii,
@@ -138,3 +141,58 @@ examples/fea_quickstart/test_kkt_dense.c independently checks a coupled
 K, overlapping G, off-diagonal C, rank-deficient Schur rejection,
 constraint scales spanning 12 orders of magnitude, and asymmetric
 K, G/G^T and C rejection.
+
+## Mode 3: smoothed aggregation for many constraints (experimental)
+
+    -i fgmres -p kkt -kkt_primal NP -kkt_triangular 3 -mfamg_block_size 3 -scale none
+
+Modes 0 and 1 use only the diagonal of K and mode 2 one Gauss-Seidel sweep, so
+their iteration counts grow with the mesh. Mode 3 uses one cycle of the
+smoothed aggregation of `-p mfamg` (`mfamg-smoothed-aggregation.md`). The
+constraints are relaxed to `G u - W^-1 lambda = g` with the diagonal
+`W^-1 = diag(C) + 0.2 diag(G D^-1 G^T)`. Eliminating lambda gives
+
+    (K + G^T W G) u = f + G^T W g,    lambda = W (G u - g)
+
+and the cycle is applied to `K + G^T W G`. This matrix is positive definite
+also when a body is held only by the constraints and K is singular. The
+relaxation is part of the preconditioner only: the solution satisfies the
+original constraints to the solver tolerance. Rescaling a constraint does not
+change the preconditioner, but it changes the weight of that equation in the
+residual norm.
+
+The application has to pass the near-nullspace, normally the six rigid body
+modes, with `lis_solver_set_near_nullspace` (or as AMG coarse basis). The
+vectors have the length n of the whole system, with zeros for the multipliers
+and for prescribed displacements. Set `-mfamg_block_size` or a node map as for
+`-p mfamg`; `-mfamg_smoothed_aggregation` selects the prolongator degree
+(default here 2) and `-mfamg_sa_fp32` single precision storage.
+
+The preconditioner is symmetric and indefinite: use a GMRES-family solver.
+Limits: those of mode 2 except the number of constraints; 32-bit indices; at
+most 512 entries per constraint, because a constraint couples all its
+unknowns. LIS_ERR_ILL_ARG is returned without modes or for an unsymmetric
+matrix, which includes Coulomb friction with sliding, LIS_ERR_NOT_IMPLEMENTED
+for longer constraints. Off-diagonal entries of C are ignored. AUTO rebuilds
+the hierarchy after a change of the matrix values.
+
+Regression: `test/testkkt.c`.
+
+### Results
+
+Hexahedral meshes, FGMRES(100), relative residual 1e-8, two threads, setup
+included. Generated matrices, not taken from an application.
+
+| System | NP | constraints | mode 1 | ILUT 1e-2 | mode 3 |
+|---|---|---|---|---|---|
+| tied bodies, upper one floating | 45006 | 1587 | not converged | 439 it, 8.6 s | 15 it, 0.49 s |
+| same, finer | 147858 | 3675 | | | 16 it, 1.9 s |
+| normal contact, both clamped | 45006 | 506 | not converged | 285 it, 5.5 s | 35 it, 0.68 s |
+| same, finer | 147858 | 1190 | | | 44 it, 3.7 s |
+| 24 point ties, floating | 45006 | 24 | not converged | 849 it, 10.2 s | 14 it, 0.38 s |
+| Q1P0 displacement-pressure, nu 0.499 | 27783 | 8000 | not converged | not converged | 59 it, 0.47 s |
+| same, nu 0.5 | 46875 | 13824 | not converged | zero pivot | 153 it, 2.1 s |
+
+"Not converged" means 1500 iterations. For the point ties mode 2 takes 1424
+iterations and 12.9 s. The incompressible case still depends on the mesh
+size: point smoothing does not resolve the volumetric penalty well.

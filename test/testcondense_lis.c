@@ -1198,7 +1198,7 @@ static int check_native_kkt(void)
            solver->kkt_triangular!=0 || solver->kkt_primal!=4 ||
            lis_solver_set_matrix(a,solver))goto done;
         if(lis_solver_set_option("-kkt_primal 0",solver)==LIS_SUCCESS ||
-           lis_solver_set_option("-kkt_triangular 3",solver)==LIS_SUCCESS)goto done;
+           lis_solver_set_option("-kkt_triangular 4",solver)==LIS_SUCCESS)goto done;
         if(lis_solver_set_option("-kkt_primal 6",solver))goto done;
         err=lis_precon_create(solver,&pc);if(err)pc=NULL;
         if(err!=LIS_ERR_ILL_ARG)goto done;
