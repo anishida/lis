@@ -1114,6 +1114,16 @@ LIS_INT lis_matrix_get_inf_norm(LIS_MATRIX A, LIS_REAL *value)
 		}
 
 		row_sum = (LIS_REAL)0.0;
+
+		/* Strictly ascending columns have no duplicates to combine. */
+		for(k=1;k<row.nnz && row.index[k-1]<row.index[k];k++) ;
+		if( k>=row.nnz )
+		{
+			for(k=0;k<row.nnz;k++) row_sum += (LIS_REAL)fabs(row.value[k]);
+			if( row_sum>local_max ) local_max = row_sum;
+			continue;
+		}
+
 		for(k=0;k<row.nnz;k++)
 		{
 			LIS_SCALAR combined;

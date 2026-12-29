@@ -216,6 +216,60 @@ done:
     return failed;
 }
 
+/* Bar elements with two internal unknowns each: find them, eliminate them, solve. */
+static int check_find_blocks(void){
+    enum { E=40, NODES=E+1, TOTAL=NODES+2*E };
+    static const double ke[4][4]={{8,1,-2,-2},{1,8,-2,-2},{-2,-2,9,1},{-2,-2,1,9}};
+    LIS_INT nb=-1,bp[TOTAL+1],bd[TOTAL],i,j,e,status=-1;
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,g=NULL,u=NULL;
+    LIS_SOLVER solver=NULL;
+    lis_sc_lis_session *sc=NULL;
+    double rr=1.0;
+    int failed=1;
+#define NEED(c) do{if(!(c)){fprintf(stderr,"FIND_BLOCKS line %d: %s\n",__LINE__,#c);goto done;}}while(0)
+    NEED(!lis_matrix_create(LIS_COMM_WORLD,&a) && !lis_matrix_set_size(a,0,TOTAL));
+    /* Element e: nodes 3e and 3e+3, internal 3e+1 and 3e+2. */
+    for(e=0;e<E;e++){
+        LIS_INT dof[4]={3*e,3*e+3,3*e+1,3*e+2};
+        for(i=3;i>=0;i--)for(j=0;j<4;j++)
+            NEED(!lis_matrix_set_value(LIS_ADD_VALUE,dof[i],dof[j],(LIS_SCALAR)ke[i][j],a));
+    }
+    NEED(!lis_matrix_set_type(a,LIS_MATRIX_CSR) && !lis_matrix_assemble(a));
+    NEED(lis_sc_lis_find_blocks(a,0,4,&nb,bp,bd)==LIS_SC_BAD_ARGUMENT && nb==-1);
+    NEED(lis_sc_lis_find_blocks(a,2,1,&nb,bp,bd)==LIS_SC_BAD_ARGUMENT);
+    NEED(lis_sc_lis_find_blocks(a,2,4,NULL,bp,bd)==LIS_SC_BAD_ARGUMENT);
+    NEED(lis_sc_lis_find_blocks(NULL,2,4,&nb,bp,bd)==LIS_SC_BAD_ARGUMENT);
+    NEED(lis_sc_lis_find_blocks(a,4,8,&nb,bp,bd)==LIS_SC_OK && nb==0 && bp[0]==0);
+    /* The end nodes belong to one element and join its block. */
+    NEED(lis_sc_lis_find_blocks(a,2,4,&nb,bp,bd)==LIS_SC_OK && nb==E && bp[nb]==2*E+2);
+    for(e=1;e<E-1;e++)NEED(bp[e+1]-bp[e]==2 && bd[bp[e]]==3*e+1 && bd[bp[e]+1]==3*e+2);
+    NEED(lis_sc_lis_create(a,nb,bp,bd,1e-12,&sc)==LIS_SC_OK);
+    NEED(lis_sc_lis_matrix(sc)->n==NODES-2);
+    NEED(lis_sc_lis_matrix(sc)->nnz==3*(NODES-2)-2);
+    NEED(!lis_vector_duplicate(a,&b) && !lis_vector_duplicate(a,&x) && !lis_vector_duplicate(a,&truth));
+    NEED(!lis_vector_duplicate(lis_sc_lis_matrix(sc),&g) && !lis_vector_duplicate(lis_sc_lis_matrix(sc),&u));
+    for(i=0;i<TOTAL;i++)NEED(!lis_vector_set_value(LIS_INS_VALUE,i,(LIS_SCALAR)(1+i%5),truth));
+    NEED(!lis_matvec(a,truth,b) && lis_sc_lis_rhs(sc,b,g)==LIS_SC_OK);
+    NEED(!lis_solver_create(&solver) && !lis_solver_set_option("-i cg -p jacobi -tol 1e-12 -print none",solver));
+    NEED(!lis_solve(lis_sc_lis_matrix(sc),g,u,solver) && !lis_solver_get_status(solver,&status) && !status);
+    NEED(lis_sc_lis_reconstruct(sc,u,b,x)==LIS_SC_OK);
+    NEED(lis_sc_lis_residual(sc,b,x,&rr)==LIS_SC_OK && rr<1e-10);
+    puts("LIS find blocks PASS");
+    failed=0;
+#undef NEED
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(g)lis_vector_destroy(g);
+    if(u)lis_vector_destroy(u);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(truth)lis_vector_destroy(truth);
+    lis_sc_lis_destroy(sc);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
 static int check_managed_session(void){
     LIS_MATRIX a=NULL,next=NULL,old_s=NULL;
     LIS_VECTOR exact=NULL,b=NULL,x=NULL,r=NULL,kernel=NULL;
@@ -1350,6 +1404,7 @@ int main(int argc,char **argv){
     status=check_native_kkt();
     if(!status && sizeof(LIS_SCALAR)==8)status=check_native_kkt_input_guards();
     if(!status)status=check_native_adaptive_mfamg();
+    if(!status)status=check_find_blocks();
     if(!status)status=run(argc,argv);
 #endif
     lis_finalize();

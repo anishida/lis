@@ -95,6 +95,182 @@ lis_matrix_graph_union(
     }
 }
 
+/* Nodes with an order-independent hash of their neighbours, itself included. */
+typedef struct { uint64_t h1,h2; LIS_INT count,node; } LIS_NODE_KEY;
+typedef struct { LIS_INT label,row; } LIS_NODE_LABEL;
+
+static int lis_node_key_compare(const void *ap,const void *bp)
+{
+    const LIS_NODE_KEY *a=(const LIS_NODE_KEY *)ap,*b=(const LIS_NODE_KEY *)bp;
+    if(a->count!=b->count) return a->count<b->count?-1:1;
+    if(a->h1!=b->h1) return a->h1<b->h1?-1:1;
+    if(a->h2!=b->h2) return a->h2<b->h2?-1:1;
+    return (a->node>b->node)-(a->node<b->node);
+}
+static int lis_node_label_compare(const void *ap,const void *bp)
+{
+    const LIS_NODE_LABEL *a=(const LIS_NODE_LABEL *)ap,*b=(const LIS_NODE_LABEL *)bp;
+    if(a->label!=b->label) return a->label<b->label?-1:1;
+    return (a->row>b->row)-(a->row<b->row);
+}
+static uint64_t lis_node_mix(uint64_t x)
+{
+    x+=UINT64_C(0x9e3779b97f4a7c15);
+    x=(x^(x>>30))*UINT64_C(0xbf58476d1ce4e5b9);
+    x=(x^(x>>27))*UINT64_C(0x94d049bb133111eb);
+    return x^(x>>31);
+}
+/* Packs the nodes of every set, in order, into groups of at most size unknowns.
+ * set[k] holds the first node of the set of node k; open and fill are work arrays.
+ * Returns the number of groups, and the group of every node in out if not NULL. */
+static LIS_INT lis_node_pack(LIS_INT nn,const LIS_INT *set,const LIS_INT *len,LIS_INT size,
+                             LIS_INT *open,LIS_INT *fill,LIS_INT *out)
+{
+    LIS_INT k,groups=0;
+    for(k=0;k<nn;k++)
+    {
+        LIS_INT s=set[k];
+        if(s==k || fill[s]+len[k]>size) { open[s]=groups++;fill[s]=0; }
+        fill[s]+=len[k];
+        if(out) out[k]=open[s];
+    }
+    return groups;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_find_node_groups"
+LIS_INT
+lis_matrix_find_node_groups(
+    LIS_MATRIX A,
+    LIS_INT block,
+    const LIS_INT *node,
+    LIS_INT max_size,
+    LIS_INT *group,
+    LIS_INT *size)
+{
+    LIS_INT n,nn=0,i,j,k,q,err=LIS_SUCCESS,largest=0,best;
+    LIS_INT *work=NULL,*id,*start,*rows,*mark,*set,*len,*total,*open,*fill,*out;
+    LIS_NODE_KEY *key=NULL;
+    LIS_NODE_LABEL *label=NULL;
+
+    LIS_DEBUG_FUNC_IN;
+
+    if(A==NULL || group==NULL || size==NULL || max_size<1 || (node==NULL && block<1))
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"invalid node group arguments\n");
+        return LIS_ERR_ILL_ARG;
+    }
+    err = lis_matrix_check(A,LIS_MATRIX_CHECK_ALL);
+    if(err) return err;
+    if(A->nprocs!=1 || A->n!=A->gn || A->matrix_type!=LIS_MATRIX_CSR || A->is_splited)
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"node groups require a serial, unsplit CSR matrix\n");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+    n = A->n;
+    if(node==NULL && n%block)
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"block does not divide the matrix size\n");
+        return LIS_ERR_ILL_ARG;
+    }
+    if(n==0)
+    {
+        *size = 1;
+        return LIS_SUCCESS;
+    }
+    if((size_t)n>((size_t)-1)/(11*sizeof(LIS_NODE_KEY))) return LIS_OUT_OF_MEMORY;
+    work = (LIS_INT *)lis_malloc((10*(size_t)n+1)*sizeof(LIS_INT),"lis_matrix_find_node_groups::work");
+    key = (LIS_NODE_KEY *)lis_malloc((size_t)n*sizeof(*key),"lis_matrix_find_node_groups::key");
+    if(node) label = (LIS_NODE_LABEL *)lis_malloc((size_t)n*sizeof(*label),"lis_matrix_find_node_groups::label");
+    if(work==NULL || key==NULL || (node && label==NULL)) { err=LIS_OUT_OF_MEMORY;goto done; }
+    id=work;rows=id+n;mark=rows+n;set=mark+n;len=set+n;total=len+n;
+    open=total+n;fill=open+n;out=fill+n;start=out+n; /* start: n+1 */
+
+    /* Nodes 0,1,... by first appearance. mark: first row of the label of row i. */
+    if(node)
+    {
+        for(i=0;i<n;i++) { label[i].label=node[i];label[i].row=i; }
+        qsort(label,(size_t)n,sizeof(*label),lis_node_label_compare);
+        for(i=0;i<n;i++)
+            mark[label[i].row]=i && label[i].label>=0 && label[i].label==label[i-1].label
+                ?mark[label[i-1].row]:label[i].row;
+    }
+    else for(i=0;i<n;i++) mark[i]=i-i%block;
+    for(i=0;i<n;i++)
+    {
+        if(mark[i]==i) { len[nn]=0;id[i]=nn++; }
+        else id[i]=id[mark[i]];
+        if(++len[id[i]]>largest) largest=len[id[i]];
+    }
+    for(start[0]=0,k=0;k<nn;k++) { start[k+1]=start[k]+len[k];fill[k]=start[k]; }
+    for(i=0;i<n;i++) rows[fill[id[i]]++]=i;
+
+    /* Neighbours of every node, itself included. */
+    for(k=0;k<nn;k++) mark[k]=-1;
+    for(k=0;k<nn;k++)
+    {
+        uint64_t h=lis_node_mix((uint64_t)k);
+        key[k].node=k;key[k].count=1;key[k].h1=h;key[k].h2=lis_node_mix(h);mark[k]=k;
+        for(q=start[k];q<start[k+1];q++) for(j=A->ptr[rows[q]];j<A->ptr[rows[q]+1];j++)
+        {
+            LIS_INT c=A->index[j];
+            if(c<0 || c>=n) { err=LIS_ERR_ILL_ARG;goto done; }
+            c=id[c];
+            if(mark[c]==k) continue;
+            mark[c]=k;key[k].count++;
+            h=lis_node_mix((uint64_t)c);key[k].h1+=h;key[k].h2+=lis_node_mix(h);
+        }
+        set[k]=k;total[k]=len[k];
+    }
+    /* Equal hashes are compared entry by entry with the first node of the run. */
+    qsort(key,(size_t)nn,sizeof(*key),lis_node_key_compare);
+    for(k=0;k<nn;k++) mark[k]=-1;
+    for(i=0;i<nn;i=j)
+    {
+        LIS_INT first=key[i].node;
+        for(j=i+1;j<nn && key[j].count==key[i].count && key[j].h1==key[i].h1 && key[j].h2==key[i].h2;j++);
+        if(j==i+1) continue;
+        mark[first]=first;
+        for(q=start[first];q<start[first+1];q++)
+            for(k=A->ptr[rows[q]];k<A->ptr[rows[q]+1];k++) mark[id[A->index[k]]]=first;
+        for(k=i+1;k<j;k++)
+        {
+            LIS_INT other=key[k].node,p,same=mark[other]==first;
+            for(q=start[other];q<start[other+1] && same;q++)
+                for(p=A->ptr[rows[q]];p<A->ptr[rows[q]+1] && same;p++)
+                    same=mark[id[A->index[p]]]==first;
+            if(same) { set[other]=first;total[first]+=len[other]; }
+        }
+    }
+    /* The largest size of a set that needs little padding. */
+    best=largest;
+    if(max_size>n) max_size=n;
+    for(i=0;i<n;i++) mark[i]=0;      /* mark[s-1]: a set has s unknowns */
+    for(k=0;k<nn;k++) if(set[k]==k) mark[total[k]-1]=1;
+    for(i=max_size;i>largest;i--)
+    {
+        double slots;
+        if(!mark[i-1]) continue;
+        slots=(double)lis_node_pack(nn,set,len,i,open,fill,NULL)*(double)i;
+        if(slots<=1.1*(double)n) { best=i;break; }
+    }
+    if(best==largest) for(k=0;k<nn;k++) out[k]=k;
+    else (void)lis_node_pack(nn,set,len,best,open,fill,out);
+    for(i=0;i<n;i++) group[i]=out[id[i]];
+    *size=best;
+done:
+    if(work) lis_free(work);
+    if(key) lis_free(key);
+    if(label) lis_free(label);
+    if(err)
+    {
+        LIS_SETERR(err,"node groups could not be determined\n");
+        return err;
+    }
+    LIS_DEBUG_FUNC_OUT;
+    return LIS_SUCCESS;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_connected_components"
 LIS_INT
@@ -199,6 +375,24 @@ lis_matrix_connected_components(
         err = lis_precon_row_source_get(&row,i);
         if(err) goto cleanup;
 
+        /* Ascending without duplicates, as assembled by most codes: no copy.
+         * Nearly all neighbours are in the component already. */
+        for(k=1;k<row.nnz && row.index[k-1]<row.index[k];k++) ;
+        if(k>=row.nnz && (row.nnz<=0 ||
+           (row.index[0]>=0 && row.index[row.nnz-1]<active->n)))
+        {
+            root = lis_matrix_graph_find(parent,i);
+            for(k=0;k<row.nnz;k++)
+            {
+                if(parent[row.index[k]]==root ||
+                   !(lis_matrix_graph_scalar_abs(row.value[k])>drop_tolerance))
+                    continue;
+                lis_matrix_graph_union(parent,rank,i,row.index[k]);
+                root = lis_matrix_graph_find(parent,i);
+            }
+            continue;
+        }
+
         if(row.nnz>entry_capacity)
         {
             LIS_MATRIX_GRAPH_ENTRY *tmp;
@@ -227,7 +421,8 @@ lis_matrix_connected_components(
             entries[k].value = row.value[k];
         }
 
-        if(row.nnz>1)
+        for(k=1;k<row.nnz && row.index[k-1]<=row.index[k];k++) ;
+        if(k<row.nnz)
             qsort(entries,(size_t)row.nnz,sizeof(*entries),
                   lis_matrix_graph_entry_compare);
 
