@@ -601,7 +601,7 @@ static int thin(double hz,int limit,int shell,const char *method)
         }
         CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
     }
-    if(method) CHECK(!lis_solver_set_option(method,s));
+    if(method) CHECK(!lis_solver_set_option((char *)method,s));
     if(shell==4) {
         CHECK(!lis_solver_set_option("-i fgmres -restart 60",s));
         CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
@@ -823,7 +823,7 @@ static int predicted_start(LIS_MATRIX A,LIS_VECTOR p,const char *method)
     int ok=0;
     CHECK(!lis_solver_create(&s));
     CHECK(!lis_solver_set_option("-p jacobi -restart 60 -conv_cond nrm2_b -tol 1e-8 -maxiter 500",s));
-    CHECK(!lis_solver_set_option(method,s));
+    CHECK(!lis_solver_set_option((char *)method,s));
     CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&o));
     CHECK(!lis_matvec(A,p,b));
     for(i=0;i<A->n;i++){b->value[i]*=1+1e-5*(i%7);o->value[i]=0;}
@@ -962,7 +962,7 @@ static int feedback(const char *cond)
     CHECK(!lis_solver_create(&s));
     CHECK(!lis_solver_set_option("-i fgmres -restart 40 -p mfamg -mfamg_block_size 3 "
         "-mfamg_smoothed_aggregation 2 -tol 1e-8 -maxiter 400 -scale none",s));
-    CHECK(!lis_solver_set_option(cond,s));
+    CHECK(!lis_solver_set_option((char *)cond,s));
     CHECK(!lis_solver_set_near_nullspace(s,3,z));
     CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
     CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,8,400));
