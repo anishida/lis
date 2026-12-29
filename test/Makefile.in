@@ -185,8 +185,8 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
-	testadaptive$(EXEEXT) \
-	$(am__EXEEXT_6) $(am__EXEEXT_7) $(am__EXEEXT_8)
+	testadaptive$(EXEEXT) $(am__EXEEXT_6) $(am__EXEEXT_7) \
+	$(am__EXEEXT_8)
 @ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_2 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
 @ENABLE_FORTRAN_TRUE@am__append_3 = etest1f etest4f test1f test4f test7f testfortranargs
 @ENABLE_F90_TRUE@am__append_4 = test2f test6f test9f
