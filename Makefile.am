@@ -30,6 +30,7 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              doc/split-csr-import.md \
              doc/native-fallback.md \
              doc/factor-cache.md \
+             doc/inexact-newton.md \
              doc/ruiz-scaling.md \
              doc/structural-reuse.md \
              include/lis_matrix_split_view.h \

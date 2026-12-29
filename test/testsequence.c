@@ -411,6 +411,238 @@ done:
 static int check_structural_reuse(void){return 0;}
 #endif
 
+/* Every solver must meet the requested RHS-relative tolerance or be refused
+ * by the setter, never by the solve. */
+static int check_eisenstat_walker_solvers(void)
+{
+    static const char *names[] = {"cg","bicgstab","tfqmr","gmres","jacobi",
+        "gs","sor","fgmres","minres","gcrodr","fgcrodr"};
+    static const int rhs_norm[] = {1,1,0,1,0,0,0,1,0,1,1};
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR b = NULL, x = NULL, r = NULL;
+    LIS_REAL rn, bn;
+    LIS_INT status;
+    double eta;
+    char text[128];
+    int i, failed = 1;
+#define EW_CHECK(c) do { if (!(c)) { fprintf(stderr,"EW solver %s failure at %d: %s\n",names[i],__LINE__,#c); goto done; } } while (0)
+    for (i = 0; i < (int)(sizeof(names)/sizeof(names[0])); i++) {
+        EW_CHECK(!create_matrix(4.0,&A));
+        EW_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+                 !lis_vector_duplicate(A,&r));
+        EW_CHECK(!lis_vector_set_all(3.0,b) && !lis_vector_set_all(7.0,x));
+        EW_CHECK(!lis_solver_create(&s));
+        sprintf(text,"-i %s -p none -maxiter 200",names[i]);
+        EW_CHECK(!lis_solver_set_option(text,s));
+        EW_CHECK(!lis_solver_set_eisenstat_walker(s,1,0,0,1e-8,1e-3,&eta));
+        EW_CHECK(!lis_solve_sequence(A,b,x,s));
+        EW_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+        EW_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r));
+        EW_CHECK(!lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn));
+        EW_CHECK((double)rn <= eta*(1+1e-10)*(double)bn);
+        /* A warm start needs a real NRM2_B test. */
+        EW_CHECK(!lis_solver_set_option("-initx_zeros false -tol 1e-5",s));
+        eta = -1;
+        EW_CHECK(lis_solver_set_eisenstat_walker(s,1,0,0,1e-8,1e-3,&eta) ==
+                 (rhs_norm[i] ? LIS_SUCCESS : LIS_ERR_NOT_IMPLEMENTED));
+        if (!rhs_norm[i])
+            EW_CHECK(eta == -1 && s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] == 1e-5);
+        lis_solver_destroy(s); s = NULL;
+        lis_vector_destroy(r); r = NULL;
+        lis_vector_destroy(x); x = NULL;
+        lis_vector_destroy(b); b = NULL;
+        lis_matrix_destroy(A); A = NULL;
+    }
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (r) lis_vector_destroy(r);
+    if (x) lis_vector_destroy(x);
+    if (b) lis_vector_destroy(b);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef EW_CHECK
+}
+
+/* A new tolerance alone must keep the setup of built-in PCs. A mark left in
+ * the cached object shows whether it survived; an address could be reused. */
+static int check_eisenstat_walker_reuse(void)
+{
+    static const char *pcs[] = {"jacobi","ilut","mfamg","hybrid"};
+    static const int kept[] = {1,1,1,0};
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR b = NULL, x = NULL, one = NULL;
+    LIS_INT n = 512, is, ie, row, status;
+    double eta, eta2;
+    char text[128];
+    int i, failed = 1;
+#define EW_CHECK(c) do { if (!(c)) { fprintf(stderr,"EW reuse %s failure at %d: %s\n",pcs[i],__LINE__,#c); goto done; } } while (0)
+    i = 0;
+    EW_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,n));
+    EW_CHECK(!lis_matrix_get_range(A,&is,&ie));
+    for (row = is; row < ie; row++) {
+        EW_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row,2.1,A));
+        if (row > 0) EW_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row-1,-1.0,A));
+        if (row < n-1) EW_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row+1,-1.0,A));
+    }
+    EW_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    EW_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&one));
+    EW_CHECK(!lis_vector_set_all(1.0,b) && !lis_vector_set_all(1.0,one));
+    for (i = 0; i < (int)(sizeof(pcs)/sizeof(pcs[0])); i++) {
+        EW_CHECK(!lis_solver_create(&s));
+        sprintf(text,"-i fgmres -p %s -maxiter 1000",pcs[i]);
+        EW_CHECK(!lis_solver_set_option(text,s));
+        EW_CHECK(!lis_solver_set_near_nullspace(s,1,&one));
+        EW_CHECK(!lis_solver_set_eisenstat_walker(s,1,0,0,1e-8,0.1,&eta));
+        EW_CHECK(!lis_solve_sequence(A,b,x,s));
+        EW_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+        EW_CHECK(s->sequence_precon != NULL);
+        s->sequence_precon->user_data = &eta; /* unused by built-in PCs */
+        EW_CHECK(!lis_solver_set_eisenstat_walker(s,0.1,1,eta,1e-8,0.1,&eta2));
+        EW_CHECK(eta2 < eta);
+        EW_CHECK(!lis_solve_sequence(A,b,x,s));
+        EW_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+        EW_CHECK((double)s->resid <= eta2);
+        EW_CHECK((s->sequence_precon->user_data == &eta) == kept[i]);
+        s->sequence_precon->user_data = NULL;
+        lis_solver_destroy(s); s = NULL;
+    }
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (one) lis_vector_destroy(one);
+    if (x) lis_vector_destroy(x);
+    if (b) lis_vector_destroy(b);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef EW_CHECK
+}
+
+/* -conv_cond nrm2_b in the GMRES family: the same result as NRM2_R from zero,
+ * the target relative to b from a warm start, also across restarts and with a
+ * recycled space, and no work for a guess that is good enough. */
+static int check_rhs_relative_krylov(void)
+{
+    static const char *names[] = {"gmres","fgmres","gcrodr","fgcrodr",
+        "fgcrodr -fgcrodr_k 3 -fgcrodr_intra 1"};
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR b = NULL, x = NULL, r = NULL, e = NULL;
+    LIS_REAL rn, bn, resid;
+    LIS_INT n = 400, is, ie, row, status, iter[4];
+    char text[160];
+    int i = 0, k, failed = 1;
+#define RB_CHECK(c) do { if (!(c)) { fprintf(stderr,"nrm2_b %s failure at %d: %s\n",names[i],__LINE__,#c); goto done; } } while (0)
+    RB_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,n));
+    RB_CHECK(!lis_matrix_get_range(A,&is,&ie));
+    for (row = is; row < ie; row++) {
+        RB_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row,2.05,A));
+        if (row > 0) RB_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row-1,-1.02,A));
+        if (row < n-1) RB_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row+1,-1.0,A));
+    }
+    RB_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    RB_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&r) && !lis_vector_duplicate(A,&e));
+    for (row = is; row < ie; row++)
+        RB_CHECK(!lis_vector_set_value(LIS_INS_VALUE,row,1.0+(row*7)%5,e));
+    RB_CHECK(!lis_matvec(A,e,b) && !lis_vector_nrm2(b,&bn));
+    for (i = 0; i < (int)(sizeof(names)/sizeof(names[0])); i++) {
+        for (k = 0; k < 4; k++) {
+            /* 0: NRM2_R from zero, 1: NRM2_B from zero, 2: warm, 3: solved */
+            RB_CHECK(!lis_solver_create(&s));
+            sprintf(text,"-i %s -p jacobi -restart 20 -tol 1e-6 -maxiter 5000 -conv_cond %s -initx_zeros %s",
+                    names[i],k ? "nrm2_b" : "nrm2_r",k < 2 ? "true" : "false");
+            RB_CHECK(!lis_solver_set_option(text,s));
+            if (strstr(names[i],"fgcrodr"))
+                RB_CHECK(!lis_solver_set_option("-fgcrodr_projected_relative 1",s));
+            for (row = is; row < ie; row++) {
+                double v = 1.0+(row*7)%5;
+                if (k == 2) v *= 1.0+1e-3*((row*3)%7);
+                if (k == 3) v *= 1.0+1e-9*((row*3)%7);
+                RB_CHECK(!lis_vector_set_value(LIS_INS_VALUE,row,v,x));
+            }
+            RB_CHECK(!lis_solve(A,b,x,s));
+            RB_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+            RB_CHECK(!lis_solver_get_iter(s,&iter[k]) && !lis_solver_get_residualnorm(s,&resid));
+            RB_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r) && !lis_vector_nrm2(r,&rn));
+            RB_CHECK((double)rn <= 1e-6*(1+1e-10)*(double)bn);
+            RB_CHECK(fabs((double)resid-(double)rn/(double)bn) <= 1e-9);
+            lis_solver_destroy(s); s = NULL;
+        }
+        printf("nrm2_b %s: iterations %d %d %d %d\n",names[i],(int)iter[0],(int)iter[1],(int)iter[2],(int)iter[3]);
+        RB_CHECK(iter[1] == iter[0] && 4*iter[2] < 3*iter[0] && iter[3] <= 1);
+        RB_CHECK(!lis_solver_create(&s));
+        sprintf(text,"-i %s -p jacobi -conv_cond nrm1_b",names[i]);
+        RB_CHECK(!lis_solver_set_option(text,s) && lis_solve(A,b,x,s) == LIS_ERR_ILL_ARG);
+        lis_solver_destroy(s); s = NULL;
+    }
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (e) lis_vector_destroy(e);
+    if (r) lis_vector_destroy(r);
+    if (x) lis_vector_destroy(x);
+    if (b) lis_vector_destroy(b);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef RB_CHECK
+}
+
+static int check_eisenstat_walker(void)
+{
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR rhs = NULL, x = NULL;
+    double eta = -1;
+    int failed = 1;
+#define EW_CHECK(c) do { if (!(c)) { fprintf(stderr,"EW failure at %d: %s\n",__LINE__,#c); goto done; } } while (0)
+#define EW(f,p,e) lis_solver_set_eisenstat_walker(s,f,p,e,1e-8,0.5,&eta)
+    EW_CHECK(lis_solver_create(&s) == LIS_SUCCESS);
+    EW_CHECK(!EW(10,0,0) && eta == 0.5);
+    EW_CHECK(s->options[LIS_OPTIONS_CONV_COND] == LIS_CONV_COND_NRM2_B);
+    EW_CHECK(!EW(1,10,eta) && fabs(eta-0.225) < 1e-15);
+    EW_CHECK(!EW(0.1,1,eta) && fabs(eta-0.009) < 1e-15);
+    EW_CHECK(!EW(1e-30,0.1,eta) && eta == 1e-8);
+    EW_CHECK(!EW(1e300,1e-300,eta) && eta == 0.5);
+    EW_CHECK(!EW(1,2,0.1) && fabs(eta-0.225) < 1e-15);
+    EW_CHECK(EW(NAN,0,0) == LIS_ERR_ILL_ARG);
+    EW_CHECK(EW(0,1,0.1) == LIS_ERR_ILL_ARG);
+    EW_CHECK(EW(1,0,0.1) == LIS_ERR_ILL_ARG);
+    EW_CHECK(EW(1,1,0) == LIS_ERR_ILL_ARG);
+    EW_CHECK(EW(1,INFINITY,0.1) == LIS_ERR_ILL_ARG);
+    EW_CHECK(lis_solver_set_eisenstat_walker(s,1,0,0,0.5,0.1,&eta) == LIS_ERR_ILL_ARG);
+    EW_CHECK(lis_solver_set_eisenstat_walker(s,1,0,0,0.1,1,&eta) == LIS_ERR_ILL_ARG);
+    EW_CHECK(lis_solver_set_eisenstat_walker(s,1,0,0,0.1,0.5,NULL) == LIS_ERR_ILL_ARG);
+    EW_CHECK(fabs(eta-0.225) < 1e-15 && s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] == eta);
+    EW_CHECK(!EW(1,0,0) && eta == 0.5);
+    /* 2I x = 1. Warm start at 0.4 has RHS-relative error 0.2.
+     * Accept it with eta=0.5 but solve with a tighter forcing term. */
+    EW_CHECK(!create_matrix(2.0,&A));
+    EW_CHECK(!lis_vector_duplicate(A,&rhs) && !lis_vector_duplicate(A,&x));
+    EW_CHECK(!lis_vector_set_all(1.0,rhs) && !lis_vector_set_all(0.4,x));
+    EW_CHECK(!lis_solver_set_option("-i cg -p none -initx_zeros false",s));
+    EW_CHECK(!EW(1,0,0));
+    EW_CHECK(!lis_solve_sequence(A,rhs,x,s) && s->retcode == LIS_SUCCESS);
+    EW_CHECK(fabs((double)s->resid-0.2) < 1e-10);
+    EW_CHECK(!EW(0.1,1,eta));
+    EW_CHECK(eta == 0.225);
+    EW_CHECK(!EW(0.01,0.1,eta));
+    EW_CHECK(!lis_solve_sequence(A,rhs,x,s) && s->retcode == LIS_SUCCESS);
+    EW_CHECK((double)s->resid < 1e-10);
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (x) lis_vector_destroy(x);
+    if (rhs) lis_vector_destroy(rhs);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef EW
+#undef EW_CHECK
+}
+
 int main(int argc, char **argv)
 {
 	LIS_MATRIX A0 = NULL;
@@ -2054,6 +2286,10 @@ cleanup:
 		create_count,
 		destroy_count);
 
+	failed |= check_eisenstat_walker();
+	failed |= check_eisenstat_walker_solvers();
+	failed |= check_rhs_relative_krylov();
+	failed |= check_eisenstat_walker_reuse();
 	failed |= check_adaptive_ilutp();
 	failed |= check_adaptive_ilutp_pilot();
 	failed |= check_native_nd_solver();

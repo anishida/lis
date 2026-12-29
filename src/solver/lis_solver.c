@@ -111,13 +111,13 @@ LIS_SOLVER_EXECUTE lis_solver_execute_conv_cond[] = {
 	NULL,
 	lis_cg       , lis_bicg      , lis_cgs, 
 	lis_bicgstab , lis_bicgstabl , lis_gpbicg, 
-	NULL         , lis_orthomin  , NULL,
+	NULL         , lis_orthomin  , lis_gmres,
 	NULL         , NULL          , NULL,
 	lis_bicgsafe , lis_cr        , lis_bicr,
 	lis_crs      , lis_bicrstab  , lis_gpbicr,
-	lis_bicrsafe , NULL          , lis_idrs, 
+	lis_bicrsafe , lis_fgmres    , lis_idrs, 
 	lis_idr1     , NULL          , lis_cocg,
-	lis_cocr, NULL, NULL
+	lis_cocr, lis_gcrodr, lis_fgcrodr
 };
 
 #ifdef USE_QUAD_PRECISION
@@ -3003,6 +3003,56 @@ int lis_solver_ilutp_memory_equal(const LIS_ILUTP_MEMORY_OPTIONS *a,
         a->drop_u==b->drop_u && a->store_l==b->store_l;
 }
 
+/* Eisenstat-Walker choice 2, gamma=0.9, alpha=2. History belongs to the
+ * nonlinear driver so a rejected trial cannot advance it. */
+LIS_INT lis_solver_set_eisenstat_walker(
+    LIS_SOLVER solver, double fnorm, double previous_norm, double previous_eta,
+    double eta_min, double eta_max, double *eta)
+{
+    double next, guard, ratio;
+    LIS_INT nsolver, conv = LIS_CONV_COND_NRM2_B;
+    if (!solver || !eta || !isfinite(fnorm) || fnorm <= 0 ||
+        !isfinite(previous_norm) || previous_norm < 0 ||
+        !isfinite(previous_eta) || previous_eta < 0 || previous_eta >= 1 ||
+        ((previous_norm == 0) != (previous_eta == 0)) ||
+        !(eta_min > 0 && eta_min <= eta_max && eta_max < 1))
+        return LIS_ERR_ILL_ARG;
+
+    /* Custom tests and scaled systems need their own residual contract. */
+    if (solver->convergence || solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE)
+        return LIS_ERR_NOT_IMPLEMENTED;
+
+    /* TFQMR, MINRES and stationary methods implement only NRM2_R, and so do
+     * GMRES-type methods in extended precision. With a zero initial guess
+     * r0 = b, so it is the same test. lis_solve_sequence keeps x only if
+     * ||r0|| < ||b||, which makes the test stricter, not looser. */
+    nsolver = solver->options[LIS_OPTIONS_SOLVER];
+    if (nsolver < 1 || nsolver > LIS_SOLVERS_LEN)
+        return LIS_ERR_ILL_ARG;
+    if (lis_solver_execute_conv_cond[nsolver] == NULL ||
+        (solver->options[LIS_OPTIONS_PRECISION] != LIS_PRECISION_DEFAULT &&
+         (nsolver == LIS_SOLVER_GMRES || nsolver == LIS_SOLVER_FGMRES ||
+          nsolver == LIS_SOLVER_GCRODR || nsolver == LIS_SOLVER_FGCRODR))) {
+        if (!solver->options[LIS_OPTIONS_INITGUESS_ZEROS])
+            return LIS_ERR_NOT_IMPLEMENTED;
+        conv = LIS_CONV_COND_NRM2_R;
+    }
+
+    next = eta_max;
+    if (previous_norm > 0 && fnorm * 0.5 < previous_norm) {
+        ratio = fnorm / previous_norm;
+        next = 0.9 * ratio * ratio;
+        guard = 0.9 * previous_eta * previous_eta;
+        if (guard > 0.1 && next < guard) next = guard;
+        if (next < eta_min) next = eta_min;
+        if (next > eta_max) next = eta_max;
+    }
+    solver->options[LIS_OPTIONS_CONV_COND] = conv;
+    solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] = next;
+    *eta = next;
+    return LIS_SUCCESS;
+}
+
 static LIS_INT lis_solver_sequence_precon_config_matches(
 	LIS_SOLVER solver)
 {
@@ -3014,12 +3064,22 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 		return LIS_FALSE;
 	}
 
-	if( memcmp(
-		solver->sequence_precon_params,
-		solver->params,
-		sizeof(solver->params))!=0 )
+	/* Setup of the built-in PCs is independent of the outer stopping tolerance.
+	 * Keep the complete key for Hybrid, whose inner solver is configured from
+	 * the parent, and for user-defined PCs, which may read it. */
 	{
-		return LIS_FALSE;
+		size_t i;
+		LIS_INT pc = solver->options[LIS_OPTIONS_PRECON];
+		LIS_INT ignore_tol = pc!=LIS_PRECON_TYPE_HYBRID &&
+			pc<LIS_PRECON_TYPE_USERDEF;
+		for(i=0;i<LIS_PARAMS_LEN;i++)
+		{
+			if(i==LIS_PARAMS_RESID-LIS_OPTIONS_LEN && ignore_tol)
+				continue;
+			if(memcmp(&solver->sequence_precon_params[i],&solver->params[i],
+			          sizeof(solver->params[i]))!=0)
+				return LIS_FALSE;
+		}
 	}
 
 	if(solver->sequence_precon_kkt_primal!=solver->kkt_primal ||
@@ -4989,6 +5049,15 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
 	if( conv_cond>0 && lis_solver_execute_conv_cond[nsolver]==NULL )
 	{
 		LIS_SETERR1(LIS_ERR_ILL_ARG,"Option conv_cond is not implemented for solver %s\n",lis_solvername[nsolver]);
+		return LIS_ERR_ILL_ARG;
+	}
+	/* The projected residual of these solvers is a 2-norm in FP64. */
+	if( (nsolver==LIS_SOLVER_GMRES || nsolver==LIS_SOLVER_FGMRES ||
+	     nsolver==LIS_SOLVER_GCRODR || nsolver==LIS_SOLVER_FGCRODR) &&
+	    (conv_cond==LIS_CONV_COND_NRM1_B ||
+	     (conv_cond==LIS_CONV_COND_NRM2_B && precision!=LIS_PRECISION_DEFAULT)) )
+	{
+		LIS_SETERR1(LIS_ERR_ILL_ARG,"Option conv_cond is not implemented for solver %s with this norm or precision\n",lis_solvername[nsolver]);
 		return LIS_ERR_ILL_ARG;
 	}
 	#ifdef USE_MPI
