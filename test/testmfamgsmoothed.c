@@ -599,7 +599,12 @@ static int thin(double hz,int limit,int shell)
         }
         CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
     }
-    for(step=0;step<(shell==2?4:2);++step) {
+    if(shell==4) {
+        CHECK(!lis_solver_set_option("-i fgmres -restart 60",s));
+        CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+        CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,4,500));
+    }
+    for(step=0;step<(shell==2 || shell==4?4:2);++step) {
         double r=0,bn=0;
         if(step==2)
             for(i=1;i<=NX;i++)for(j=0;j<=NY;j++)for(k=0;k<=NZ;k++)
@@ -659,8 +664,18 @@ static int thin(double hz,int limit,int shell)
             CHECK(s->sequence_precon==(step%2?cached:NULL));
             CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
         }
+        if(shell==4) { /* steps 1 and 3 reuse the hierarchy of an older matrix */
+            LIS_INT dim;
+            CHECK(s->sequence_precon_age==step%2);
+            if(step==1) {
+                CHECK(!lis_solver_enrich_mfamg_basis(A,s,x,1,8,1e-5));
+                CHECK(!lis_solver_get_amg_coarse_basis_dim(s,&dim) && dim==7 && !s->sequence_precon);
+            }
+        }
         for(q=0;q<A->nnz;++q) A->value[q]*=1.5;
         CHECK(!lis_matrix_mark_values_changed(A));
+        if(shell==4 && step!=1)
+            CHECK(lis_solver_enrich_mfamg_basis(A,s,x,1,9,1e-5)==LIS_ERR_ILL_ARG);
         if(shell==2 && step%2)
             CHECK(lis_solver_enrich_mfamg_basis(A,s,x,1,9,1e-5)==LIS_ERR_ILL_ARG);
     }
@@ -812,6 +827,7 @@ int main(int argc,char **argv)
     ok&=thin(.125,32,1);
     ok&=thin(.125,32,2);
     ok&=thin(.125,32,3);
+    ok&=thin(.125,32,4);   /* learning with a reused hierarchy */
     ok&=slow();
     ok&=single();
     ok&=device_cache(0) & device_cache(1);

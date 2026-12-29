@@ -212,6 +212,8 @@ A new independent column resets the sequence cache and per-call diagnostics.
 The next solve rebuilds the hierarchy. Redundant columns leave the cache
 intact. Read `lis_solver_get_amg_coarse_basis_dim` to check the resulting
 explicit dimension. Restore the original basis when the problem changes.
+The helper also accepts solves that reused an older hierarchy, see
+`lis_solver_set_sequence_mfamg_adaptive`.
 Check status after every solve, including those using learned columns.
 
 On the plate above, six solves from zero with stiffness multiplied by 1.05
