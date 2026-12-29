@@ -27,21 +27,41 @@ The return code includes numerical failures. On success the driver has checked
 the original full system in double precision after undoing the permutation
 and reconstructing eliminated unknowns. The criterion is ||b - Ax||₂ / ||b||₂,
 or the absolute residual for zero RHS. Failed solves leave x unchanged.
-A call can do several solves. The iteration cap applies separately to each
-method, and LIS sequence recovery can also run internally.
+A call can do several solves. The first may use maxiter iterations. All
+fallbacks together, including the retry of the full system, get the same number
+again. A guess that already meets the tolerance is returned without a solve,
+with solver 0 in the report.
 
 ## Method and parameter selection
 
 - Set LIS_ADAPT_SPD only when every operator is known to be symmetric positive
-  definite. This enables Jacobi-preconditioned CG as the first choice.
-  General systems start with FGMRES. Breakdown, exhausted iterations or a
-  failed residual check allow a different method from zero. The general
-  alternatives are unpreconditioned FGMRES and GCRO-DR. Each is selected
-  at most once per operator attempt. API errors propagate immediately.
+  definite. The methods are tried in this order, from zero after a failure:
+
+  | methods | with LIS_ADAPT_SPD | general |
+  |---|---|---|
+  | after lis_adaptive_set_mfamg | CG, MFAMG | FGMRES, MFAMG |
+  | then | CG, Jacobi | |
+  | then | FGMRES, ILUT | FGMRES, ILUT |
+  | last | GCRO-DR | GCRO-DR |
+
+  Each is selected at most once per operator attempt. If a preconditioner
+  refuses the matrix, the next method follows. Lack of memory is returned.
+- Use lis_adaptive_set_mfamg for finite elements. It takes the modes of
+  smoothed aggregation (for solids the six rigid body modes) and optional node
+  labels on the full system. The driver restricts them to the unknowns left by
+  condensation and applies its permutation. The hierarchy is refreshed when
+  only values change, see mfamg-smoothed-aggregation.md.
+
+```c
+/* z[0..5]: rigid body modes, zero in constrained rows */
+err = lis_adaptive_set_mfamg(session, 6, z, 3, NULL);
+```
+
 - LIS_ADAPT_HISTORY keeps the last certified strategy in memory for matching
   CSR patterns. After an FGMRES solve of at least 12 iterations it tries
   GCRO-DR to recycle across RHS changes. The restart length is estimated
   from the previous iteration count plus one third, bounded to 16 through 64.
+  The preconditioner stays the same.
   A changed pattern resets this prediction. Use separate sessions for
   unrelated problems with identical patterns. No profile is saved to disk.
 - LIS_ADAPT_MIXED computes three damped Jacobi corrections with row-normalized

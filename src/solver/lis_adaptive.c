@@ -4,6 +4,7 @@
 #elif defined(HAVE_CONFIG_WIN_H)
 #include "lis_config_win.h"
 #endif
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -29,6 +30,12 @@ LIS_INT lis_adaptive_solve(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,
     (void)s;(void)A;(void)b;(void)x;(void)tol;(void)limit;(void)r;
     return LIS_ERR_NOT_IMPLEMENTED;
 }
+LIS_INT lis_adaptive_set_mfamg(lis_adaptive_session *s,LIS_INT nvec,
+    LIS_VECTOR vectors[],LIS_INT block_size,const LIS_INT *node)
+{
+    (void)s;(void)nvec;(void)vectors;(void)block_size;(void)node;
+    return LIS_ERR_NOT_IMPLEMENTED;
+}
 void lis_adaptive_destroy(lis_adaptive_session *s){(void)s;}
 #else
 
@@ -36,20 +43,32 @@ extern uint16_t lis_half_from_double(double);
 
 struct lis_adaptive_session {
     int flags,n,nnz,*ptr,*idx,*perm,*source;
-    int last_solver,last_iter,reordered,threads,cooldown;
+    int last_solver,last_precon,last_iter,reordered,threads,cooldown,budget;
+    /* MFAMG input on the full system and in the ordering of work */
+    LIS_VECTOR *modes,*work_modes;
+    int nmodes,block,modes_n,*node,*work_node;
     LIS_MATRIX work;
     LIS_SOLVER solver;
     lis_sc_lis_session *sc;
     int *blocks,*dofs,nb,full_n,skip_pattern;
 };
 
+static void drop_modes(LIS_VECTOR **v,int count)
+{
+    int i;
+    if(*v)for(i=0;i<count;i++)if((*v)[i])lis_vector_destroy((*v)[i]);
+    free(*v);*v=NULL;
+}
+
 static void retire(lis_adaptive_session *s)
 {
+    drop_modes(&s->work_modes,s->nmodes);
+    free(s->work_node);s->work_node=NULL;
     if(s->solver)lis_solver_destroy(s->solver);
     if(s->work)lis_matrix_destroy(s->work);
     free(s->ptr);free(s->idx);free(s->perm);free(s->source);
     s->solver=NULL;s->work=NULL;s->ptr=s->idx=s->perm=s->source=NULL;
-    s->last_solver=s->last_iter=s->cooldown=0;
+    s->last_solver=s->last_precon=s->last_iter=s->cooldown=0;
 }
 
 void lis_adaptive_destroy(lis_adaptive_session *s)
@@ -57,7 +76,41 @@ void lis_adaptive_destroy(lis_adaptive_session *s)
     if(!s)return;
     retire(s);
     lis_sc_lis_destroy(s->sc);
+    drop_modes(&s->modes,s->nmodes);free(s->node);
     free(s->blocks);free(s->dofs);free(s);
+}
+
+LIS_INT lis_adaptive_set_mfamg(lis_adaptive_session *s,LIS_INT nvec,
+    LIS_VECTOR vectors[],LIS_INT block_size,const LIS_INT *node)
+{
+    LIS_VECTOR *copy=NULL;
+    int *label=NULL,i,n=0,err=LIS_OUT_OF_MEMORY;
+    if(!s || nvec<0 || nvec>16 || (nvec && (!vectors || block_size<1 || block_size>16)))
+        return LIS_ERR_ILL_ARG;
+    for(i=0;i<nvec;i++){
+        LIS_VECTOR v=vectors[i];
+        int j;
+        if(!v || v->label!=LIS_LABEL_VECTOR || !v->value || v->precision ||
+           v->n!=v->gn || v->n<1 || v->n!=vectors[0]->n)return LIS_ERR_ILL_ARG;
+        for(j=0;j<v->n;j++)if(!isfinite(v->value[j]))return LIS_ERR_ILL_ARG;
+    }
+    if(nvec){
+        n=vectors[0]->n;
+        copy=calloc((size_t)nvec,sizeof(*copy));label=malloc((size_t)n*sizeof(int));
+        if(!copy || !label)goto fail;
+        for(i=0;i<n;i++)label[i]=node?node[i]:i/block_size;
+        for(i=0;i<nvec;i++){
+            err=lis_vector_duplicate(vectors[i],&copy[i]);
+            if(!err)err=lis_vector_copy(vectors[i],copy[i]);
+            if(err)goto fail;
+        }
+    }
+    retire(s);
+    drop_modes(&s->modes,s->nmodes);free(s->node);
+    s->modes=copy;s->node=label;s->nmodes=nvec;s->block=block_size;s->modes_n=n;
+    return LIS_SUCCESS;
+fail:
+    drop_modes(&copy,nvec);free(label);return err;
 }
 
 LIS_INT lis_adaptive_create(LIS_INT flags,lis_adaptive_session **out)
@@ -339,50 +392,129 @@ static int condense(lis_adaptive_session *s,LIS_MATRIX A,lis_adaptive_report *r)
     return 1;
 }
 
+/* Restrict the modes and node labels to the retained unknowns and apply the
+ * permutation. Kept as long as the pattern of the working system. */
+static int map_modes(lis_adaptive_session *s,LIS_MATRIX M,int reduced)
+{
+    LIS_VECTOR tmp=NULL;
+    int i,k,err=LIS_OUT_OF_MEMORY,*label=NULL;
+    s->work_modes=calloc((size_t)s->nmodes,sizeof(LIS_VECTOR));
+    s->work_node=malloc((size_t)M->n*sizeof(int));
+    label=malloc((size_t)M->n*sizeof(int));
+    if(!s->work_modes || !s->work_node || !label)goto fail;
+    if(!reduced)memcpy(label,s->node,(size_t)M->n*sizeof(int));
+    else if(lis_sc_lis_labels(s->sc,s->node,(size_t)s->modes_n,label,(size_t)M->n)!=LIS_SC_OK){
+        err=LIS_ERR_ILL_ARG;goto fail;
+    }
+    for(i=0;i<M->n;i++)s->work_node[i]=label[s->perm[i]];
+    err=lis_vector_duplicate(M,&tmp);
+    if(err)goto fail;
+    for(k=0;k<s->nmodes;k++){
+        err=lis_vector_duplicate(M,&s->work_modes[k]);
+        if(err)goto fail;
+        if(!reduced)memcpy(tmp->value,s->modes[k]->value,(size_t)M->n*sizeof(double));
+        else if(lis_sc_lis_modes(s->sc,1,&s->modes[k],&tmp)!=LIS_SC_OK){
+            err=LIS_ERR_ILL_ARG;goto fail;
+        }
+        for(i=0;i<M->n;i++)s->work_modes[k]->value[i]=tmp->value[s->perm[i]];
+    }
+    lis_vector_destroy(tmp);free(label);
+    return LIS_SUCCESS;
+fail:
+    if(tmp)lis_vector_destroy(tmp);
+    free(label);
+    drop_modes(&s->work_modes,s->nmodes);free(s->work_node);s->work_node=NULL;
+    return err;
+}
+
+typedef struct {int solver,precon;} method;
+
+static int make_solver(lis_adaptive_session *s,method m)
+{
+    int err=lis_solver_create(&s->solver);
+    if(err)return err;
+    s->solver->options[LIS_OPTIONS_SOLVER]=m.solver;
+    s->solver->options[LIS_OPTIONS_PRECON]=m.precon;
+    if(m.precon==LIS_PRECON_TYPE_MFAMG){
+        char text[32];
+        sprintf(text,"%d",s->block);
+        err=lis_solver_set_option2("-mfamg_block_size",text,s->solver);
+        if(!err)err=lis_solver_set_option2("-mfamg_smoothed_aggregation","2",s->solver);
+        if(!err)err=lis_solver_set_amg_coarse_basis(s->solver,s->nmodes,s->work_modes);
+        if(!err)err=lis_solver_set_mfamg_node_map(s->solver,s->work->n,s->work_node);
+    }
+    if(err){lis_solver_destroy(s->solver);s->solver=NULL;}
+    return err;
+}
+
+static void add_method(method *list,int *count,int solver,int precon)
+{
+    int i;
+    for(i=0;i<*count;i++)if(list[i].solver==solver && list[i].precon==precon)return;
+    list[*count].solver=solver;list[(*count)++].precon=precon;
+}
+
 static int strategy(lis_adaptive_session *s,LIS_VECTOR b,LIS_VECTOR x,
                     double tol,int limit,int same,lis_adaptive_report *r)
 {
-    int methods[3],count=0,i,err=LIS_BREAKDOWN,restart=32;
+    method list[8];
+    int count=0,i,err=LIS_BREAKDOWN,restart=32,spd=s->flags&LIS_ADAPT_SPD;
     int history=(s->flags&LIS_ADAPT_HISTORY) && same && s->last_solver;
+    double norm,bn;
+    err=lis_solver_compute_true_residual(s->work,b,x,&norm,&bn);
+    if(err)return err;
+    if(norm<=tol*(bn>0?bn:1)){r->solver=0;return LIS_SUCCESS;}  /* nothing to do */
     if(history){
         /* Predict a bounded restart length from the last certified cost.
          * Promote a successful general solve to recycling for repeated RHS. */
         int it=s->last_iter;
         restart=it<12?16:it>48?64:it+it/3;
-        methods[count++]=s->last_solver==LIS_SOLVER_FGMRES && it>=12 ?
-            LIS_SOLVER_GCRODR:s->last_solver;
-    }else if(s->flags&LIS_ADAPT_SPD)methods[count++]=LIS_SOLVER_CG;
-    else methods[count++]=LIS_SOLVER_FGMRES;
-    if(methods[0]!=LIS_SOLVER_FGMRES)methods[count++]=LIS_SOLVER_FGMRES;
-    if(methods[0]!=LIS_SOLVER_GCRODR)methods[count++]=LIS_SOLVER_GCRODR;
+        add_method(list,&count,s->last_solver==LIS_SOLVER_FGMRES && it>=12?
+            LIS_SOLVER_GCRODR:s->last_solver,s->last_precon);
+    }
+    if(s->work_modes)add_method(list,&count,spd?LIS_SOLVER_CG:LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_MFAMG);
+    if(spd)add_method(list,&count,LIS_SOLVER_CG,LIS_PRECON_TYPE_JACOBI);
+    add_method(list,&count,LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_ILUT);
+    add_method(list,&count,LIS_SOLVER_GCRODR,LIS_PRECON_TYPE_NONE);
     r->history_used=history;
     for(i=0;i<count;i++){
-        int method=methods[i];
-        if(s->solver && s->solver->options[LIS_OPTIONS_SOLVER]!=method){
+        /* The first attempt of a call gets the full limit. All others share
+         * one more, so a hopeless system costs at most twice the limit. */
+        int cap=r->attempts?(s->budget<limit?s->budget:limit):limit;
+        double target=tol;
+        if(cap<1)break;
+        if(s->solver && (s->solver->options[LIS_OPTIONS_SOLVER]!=list[i].solver ||
+                         s->solver->options[LIS_OPTIONS_PRECON]!=list[i].precon)){
             lis_solver_destroy(s->solver);s->solver=NULL;
         }
         if(!s->solver){
-            err=lis_solver_create(&s->solver);
-            if(err)return err;
-            s->solver->options[LIS_OPTIONS_SOLVER]=method;
-            s->solver->options[LIS_OPTIONS_PRECON]=method==LIS_SOLVER_CG?
-                LIS_PRECON_TYPE_JACOBI:LIS_PRECON_TYPE_NONE;
+            err=make_solver(s,list[i]);
+            if(err==LIS_OUT_OF_MEMORY)return err;
+            if(err)continue;
         }
         if(i)lis_vector_set_all(0,x);
-        s->solver->options[LIS_OPTIONS_CONV_COND]=method==LIS_SOLVER_CG?
+        /* NRM2_R is relative to the initial residual. Rescale it for a guess
+         * better than zero. The factor covers rounding in the final check. */
+        if(list[i].solver!=LIS_SOLVER_CG && !i && norm<bn)target=fmin(.5,.999*tol*(bn/norm));
+        s->solver->options[LIS_OPTIONS_CONV_COND]=list[i].solver==LIS_SOLVER_CG?
             LIS_CONV_COND_NRM2_B:LIS_CONV_COND_NRM2_R;
         s->solver->options[LIS_OPTIONS_RESTART]=restart;
-        s->solver->options[LIS_OPTIONS_MAXITER]=limit;
-        s->solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=tol;
-        r->attempts++;r->solver=method;r->restart=method==LIS_SOLVER_CG?0:restart;
+        s->solver->options[LIS_OPTIONS_MAXITER]=cap;
+        s->solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=target;
+        if(r->attempts++)s->budget-=cap;
+        r->solver=list[i].solver;r->precon=list[i].precon;
+        r->restart=list[i].solver==LIS_SOLVER_CG?0:restart;
         err=lis_solve_sequence(s->work,b,x,s->solver);
         if(!err)err=s->solver->retcode;
         if(!err && (!s->solver->sequence_true_residual_valid ||
            !(s->solver->sequence_true_relative_residual<=tol)))err=LIS_BREAKDOWN;
         if(s->solver->iter>0 && s->solver->iter<=INT_MAX-r->iterations)
             r->iterations+=s->solver->iter;
+        if(r->attempts>1 && err!=LIS_MAXITER && s->solver->iter>=0 && s->solver->iter<cap)
+            s->budget+=cap-s->solver->iter;  /* not used */
         if(!err)return LIS_SUCCESS;
-        if(err!=LIS_BREAKDOWN && err!=LIS_MAXITER)return err;
+        /* A preconditioner may refuse the matrix. The next method may not. */
+        if(err==LIS_OUT_OF_MEMORY)return err;
     }
     return err;
 }
@@ -395,6 +527,10 @@ static int attempt(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR 
     int i,same,err=prepare(s,M,&same);
     double norm,bn,start,mix_time=0,solve_time;
     if(err)return err;
+    if(s->modes && !s->work_modes){
+        err=map_modes(s,M,reduced);
+        if(err)return err;
+    }
     r->reordered=s->reordered;r->first_touch_threads=s->threads;
     r->eliminated=A->n-M->n;
     err=lis_vector_duplicate(M,&rhs);
@@ -436,8 +572,8 @@ static int attempt(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR 
         err=LIS_BREAKDOWN;goto done;
     }
     err=lis_vector_copy(candidate,x);
-    if(!err){
-        s->last_solver=r->solver;
+    if(!err && r->solver){
+        s->last_solver=r->solver;s->last_precon=r->precon;
         s->last_iter=s->solver->iter;
         /* Estimate the cost saved by the initial residual reduction
          * assuming geometric convergence. Recheck after four solves. */
@@ -481,7 +617,9 @@ LIS_INT lis_adaptive_solve(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,
         !isfinite(b->value[i]) || !isfinite(x->value[i]))return LIS_ERR_ILL_ARG;
     for(i=0;i<A->nnz;i++)if(A->index[i]<0 || A->index[i]>=A->n ||
         !isfinite(A->value[i]))return LIS_ERR_ILL_ARG;
+    if(s->modes && s->modes_n!=A->n)return LIS_ERR_ILL_ARG;
     memset(r,0,sizeof(*r));
+    s->budget=limit;
     r->relative_residual=r->initial_residual=r->mixed_residual=HUGE_VAL;
     reduced=(s->flags&LIS_ADAPT_CONDENSE) && condense(s,A,r);
     err=attempt(s,A,b,x,tol,limit,reduced,r);

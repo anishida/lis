@@ -16,18 +16,25 @@ typedef struct lis_adaptive_session lis_adaptive_session;
 #define LIS_ADAPT_HISTORY    64  /* reuse successful strategy on the same pattern */
 
 typedef struct {
-    LIS_INT solver,attempts,iterations,restart,history_used;
+    LIS_INT solver,precon,attempts,iterations,restart,history_used;
     LIS_INT reordered,first_touch_threads,device_rows,mixed_accepted,mixed_skipped;
     LIS_INT eliminated,condensation_reused,full_retry;
     double initial_residual,mixed_residual,relative_residual;
 } lis_adaptive_report;
 
 /* A session owns private copies. Use one session per sequence, never concurrently.
- * The iteration cap applies per attempt. On failure x remains unchanged.
+ * The first attempt may use maxiter iterations, all fallbacks together the same
+ * number again. On failure x remains unchanged.
  * Only use distinct, full-size, default-precision b and x. */
 LIS_INT lis_adaptive_create(LIS_INT flags,lis_adaptive_session **out);
 LIS_INT lis_adaptive_solve(lis_adaptive_session *session,LIS_MATRIX A,
     LIS_VECTOR b,LIS_VECTOR x,double tolerance,LIS_INT maxiter,lis_adaptive_report *report);
+/* Try smoothed-aggregation MFAMG first. vectors: 1..16 modes on the full system,
+ * e.g. rigid body modes, zero in constrained rows. node[n]: labels of the mesh
+ * nodes, NULL for consecutive groups of block_size (1..16) unknowns. Copied.
+ * nvec=0 returns to Jacobi and ILUT. Resets the history. */
+LIS_INT lis_adaptive_set_mfamg(lis_adaptive_session *session,LIS_INT nvec,
+    LIS_VECTOR vectors[],LIS_INT block_size,const LIS_INT *node);
 void lis_adaptive_destroy(lis_adaptive_session *session);
 
 #ifdef __cplusplus
