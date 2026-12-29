@@ -82,6 +82,12 @@ err = lis_solver_set_eisenstat_walker(solver, fnorm, previous_norm,
                                        previous_eta, lower, 0.1, &eta);
 ```
 
+If the first attempt of lis_solve_sequence fails and reusable state from an
+earlier call exists, it is discarded and the solve continues from the last x.
+The retry aims at the residual norm requested at the start of the call, not at
+a further reduction by the whole tolerance. With a convergence callback the
+tolerance is passed on unchanged.
+
 ## With an FEA profile
 
 The profiles of lis_fea_select_profile hold fixed options and do not enable
