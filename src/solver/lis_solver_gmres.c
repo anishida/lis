@@ -1697,12 +1697,14 @@ LIS_INT lis_fgmres_with_stop(LIS_SOLVER solver,LIS_FGMRES_STOP stop,void *data)
 	else
 	{
 		lis_vector_nrm2(v[0],&nrm2);
+		rnorm = nrm2;
 		nrm2 *= bnrm2;
+		bnrm2 = 1.0/rnorm; /* scales v[0]; solver->bnrm stays 1/||b|| */
 	}
 	rnorm   = 1.0/bnrm2;
 
-	/* The FGMRES-supported NRM2_R condition uses ||r0|| as the
-	 * normalization denominator. solver->bnrm = 1/||r0||.
+	/* solver->bnrm = 1/||r0|| for NRM2_R and 1/||b|| for NRM2_B normalizes
+	 * the projected and the true residual.
 	 * Explicit physical-residual certification remains authoritative.
 	 */
 

@@ -174,18 +174,18 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
 	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
 	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testadaptive$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
+	testadaptive$(EXEEXT) \
 	$(am__EXEEXT_6) $(am__EXEEXT_7) $(am__EXEEXT_8)
 @ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_2 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
 @ENABLE_FORTRAN_TRUE@am__append_3 = etest1f etest4f test1f test4f test7f testfortranargs
@@ -2306,21 +2306,20 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testmfamgfineagg$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
 	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testadaptive$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
+	testca_mfamg_profiles.sh testcondense_differential.sh \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
-	$(am__append_11)
+	testadaptive$(EXEEXT) $(am__append_11)
 testmatrixformats_SOURCES = testmatrixformats.c
 testthreads_SOURCES = testthreads.c
 testfgcrodr_SOURCES = testfgcrodr.c
@@ -2385,8 +2384,6 @@ testcondense_oom_SOURCES = testcondense_oom.c
 testcondense_oom_LDADD = $(LDADD) -lm
 testcomposite_core_SOURCES = testcomposite_core.c
 testcomposite_core_LDADD = $(LDADD) -lm
-testadaptive_SOURCES = testadaptive.c
-testadaptive_LDADD = $(LDADD) -lm
 testcondense_lis_SOURCES = testcondense_lis.c
 testcondense_lis_LDADD = $(LDADD) -lm
 testuserbicgstabl_SOURCES = testuserbicgstabl.c
@@ -2427,6 +2424,8 @@ testuserserialcontract_SOURCES = testuserserialcontract.c
 testuserserialcontract_LDADD = $(LDADD) -lm
 testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
+testadaptive_SOURCES = testadaptive.c
+testadaptive_LDADD = $(LDADD) -lm
 OMP_FIXED_TEST_SIDE = 40
 OMP_FIXED_TEST_BLOCK = 127
 OMP_FIXED_TEST_REQUIRED = 0
@@ -4949,13 +4948,6 @@ testcomposite_core.log: testcomposite_core$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
-testadaptive.log: testadaptive$(EXEEXT)
-	@p='testadaptive$(EXEEXT)'; \
-	b='testadaptive'; \
-	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
-	--log-file $$b.log --trs-file $$b.trs \
-	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
-	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testcondense_lis.log: testcondense_lis$(EXEEXT)
 	@p='testcondense_lis$(EXEEXT)'; \
 	b='testcondense_lis'; \
@@ -5120,6 +5112,13 @@ testuserserialcontract.log: testuserserialcontract$(EXEEXT)
 testbicgstablinit.log: testbicgstablinit$(EXEEXT)
 	@p='testbicgstablinit$(EXEEXT)'; \
 	b='testbicgstablinit'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testadaptive.log: testadaptive$(EXEEXT)
+	@p='testadaptive$(EXEEXT)'; \
+	b='testadaptive'; \
 	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \

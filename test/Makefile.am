@@ -454,18 +454,16 @@ testilutras_LDADD = $(LDADD) -lm
 TESTS += testilutras$(EXEEXT)
 
 # Opt-in generic static condensation and contact-aware solver integration.
-test_PROGRAMS += testcondense_core testcomposite_core testadaptive testcondense_lis testcondense_oom
+test_PROGRAMS += testcondense_core testcomposite_core testcondense_lis testcondense_oom
 testcondense_core_SOURCES = testcondense_core.c
 testcondense_core_LDADD = $(LDADD) -lm
 testcondense_oom_SOURCES = testcondense_oom.c
 testcondense_oom_LDADD = $(LDADD) -lm
 testcomposite_core_SOURCES = testcomposite_core.c
 testcomposite_core_LDADD = $(LDADD) -lm
-testadaptive_SOURCES = testadaptive.c
-testadaptive_LDADD = $(LDADD) -lm
 testcondense_lis_SOURCES = testcondense_lis.c
 testcondense_lis_LDADD = $(LDADD) -lm
-TESTS += testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) testadaptive$(EXEEXT) testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT)
+TESTS += testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT)
 TESTS += testca_mfamg_ilutp.sh testca_mfamg_profiles.sh testcondense_differential.sh
 EXTRA_DIST += testca_mfamg_ilutp.sh testca_mfamg_profiles.sh testcondense_differential.sh
 
@@ -564,6 +562,12 @@ test_PROGRAMS += testbicgstablinit
 testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
 TESTS += testbicgstablinit$(EXEEXT)
+
+# Adaptive CSR sequence driver.
+test_PROGRAMS += testadaptive
+testadaptive_SOURCES = testadaptive.c
+testadaptive_LDADD = $(LDADD) -lm
+TESTS += testadaptive$(EXEEXT)
 
 
 # Native focused regressions (pcg-kkt); part of make check, not installed.

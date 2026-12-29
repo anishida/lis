@@ -1,5 +1,8 @@
 #include "lis_condense_core.h"
 #include <math.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -272,6 +275,15 @@ static void test_numeric_pattern_reuse(void){
         double *snapshot=(double*)malloc(S->nnz*sizeof(double));
         if(!snapshot){fprintf(stderr,"OOM\n");exit(2);}
         memcpy(snapshot,S->values,S->nnz*sizeof(double));
+        /* A singular first block fails after acquiring the cached map.
+         * The next update must still be able to use the original plan. */
+        {
+            double saved=v[3*N+3];
+            v[3*N+3]=0.0;
+            CHECK(lis_sc_build(&p,&A,&B,LIS_SC_NUMERIC,1e-13)==LIS_SC_SINGULAR_BLOCK);
+            CHECK(p==kept);
+            v[3*N+3]=saved;
+        }
         v[3*N+4]=0.07;
         CHECK(lis_sc_build(&p,&A,&B,LIS_SC_NUMERIC,1e-13)==LIS_SC_COUPLED_BLOCKS);
         CHECK(p==kept);
@@ -334,6 +346,27 @@ static void test_condensed_pattern(void){
             }
             CHECK(wrong==0);
         }
+        /* Record the map, then activate stored zeros. Stage two independent
+         * candidates and compare with a fresh build after releasing the base. */
+        CHECK(lis_sc_build(&p,&a,&B,LIS_SC_NUMERIC,1e-13)==LIS_SC_OK);
+        for(i=0;i<nz;i++)v[i]=v[i]==0.0?-0.25:v[i]*0.75;
+        {
+            lis_sc_plan *next=NULL,*discard=NULL,*ref=NULL;
+            CHECK(lis_sc_stage(&next,p,&a,&B,LIS_SC_NUMERIC,1e-13)==LIS_SC_OK);
+            CHECK(lis_sc_stage(&discard,p,&a,&B,LIS_SC_NUMERIC,1e-13)==LIS_SC_OK);
+            lis_sc_free(discard);
+            lis_sc_free(p);
+            p=next;
+            CHECK(lis_sc_build(&ref,&a,&B,LIS_SC_FULL,1e-13)==LIS_SC_OK);
+            if(p && ref){
+                const lis_sc_csr *x=lis_sc_matrix(p),*y=lis_sc_matrix(ref);
+                CHECK(x->nnz==y->nnz && !memcmp(x->values,y->values,x->nnz*sizeof(double)));
+                CHECK(lis_sc_build(&p,&a,&B,LIS_SC_NUMERIC,1e-13)==LIS_SC_OK);
+                x=lis_sc_matrix(p);
+                CHECK(x->nnz==y->nnz && !memcmp(x->values,y->values,y->nnz*sizeof(double)));
+            }
+            lis_sc_free(ref);
+        }
         lis_sc_free(p);
     }
 #undef RND
@@ -341,7 +374,7 @@ static void test_condensed_pattern(void){
 
 /* One physical unknown shared by many blocks, so its row is long, and blocks of very
  * different size and number of neighbors. Checked with S = Kuu - Kuq*inverse(Kqq)*Kqu,
- * where every Kqq is a multiple of the identity, for two sets of values. */
+ * where every Kqq is a multiple of the identity, for three sets of values. */
 static void test_long_rows(void){
     enum { SMALL=600, PHYS=301, N=PHYS+SMALL+40+2 };
     /* physical: 0 hub, 1..300. blocks: SMALL of one unknown (hub, 1+b%300), one of 40
@@ -353,10 +386,10 @@ static void test_long_rows(void){
     for(i=0;i<N-PHYS;i++)bd[i]=PHYS+i;
     for(b=0;b<=SMALL;b++)bp[b]=b;
     bp[SMALL+1]=SMALL+40;bp[SMALL+2]=SMALL+42;
-    for(step=0;step<2;step++){
+    for(step=0;step<3;step++){
         lis_sc_csr a;
         lis_sc_blocks B={SMALL+2,bp,bd};
-        double c=step?0.5:0.25;
+        double c=0.25*(step+1);
         memset(D,0,(size_t)N*N*sizeof(*D));
         for(i=0;i<N;i++)D[i*N+i]=i<PHYS?4096:8;
 #define LINK(q,u) (D[(q)*N+(u)]=c,D[(u)*N+(q)]=2*c)
@@ -439,6 +472,61 @@ static void randomized_properties(void){
         lis_sc_free(P);csr_free(&A);
     }
 }
+
+#ifdef _OPENMP
+/* Every row group has three writers, with varying block sizes and one-way
+ * edges. Compare FULL, map construction and repeated map reads bitwise. */
+static void test_parallel_blocks(void){
+    /* Large enough for LIS_SC_PARALLEL_GRAIN. */
+    enum { GROUPS=64, WIDTH=12, U=GROUPS*WIDTH, BLOCKS=GROUPS*3, N=U+GROUPS*24 };
+    int saved=omp_get_max_threads();
+    size_t bp[BLOCKS+1],bd[N-U],b,i,j,q=0,step;
+    double *D=calloc((size_t)N*N,sizeof(*D));
+    lis_sc_blocks B={BLOCKS,bp,bd};
+    lis_sc_plan *serial=NULL,*parallel=NULL;
+    if(!D)exit(2);
+    for(i=0;i<N;i++)D[i*N+i]=12.5;
+    for(b=0;b<BLOCKS;b++){
+        size_t first=WIDTH*(b%GROUPS),m=6+2*(b/GROUPS);
+        bp[b]=q;
+        for(i=0;i<m;i++){
+            size_t row=U+q;
+            bd[q++]=row;
+            for(j=0;j<=m;j++){
+                size_t u=first+j;
+                D[row*N+u]=(double)(b+i+1)/201;
+                if(j!=1)D[u*N+row]=-0.3/(1+i+j);
+            }
+        }
+    }
+    bp[BLOCKS]=q;
+    for(step=0;step<4;step++){
+        lis_sc_csr A;
+        lis_sc_reuse_mode mode=step?LIS_SC_NUMERIC:LIS_SC_FULL;
+        D[U*N]+=0.125;
+        csr_from_dense(N,D,&A);
+        omp_set_num_threads(1);
+        CHECK(lis_sc_build(&serial,&A,&B,mode,1e-13)==LIS_SC_OK);
+        omp_set_num_threads(step%2?4:2);
+        CHECK(lis_sc_build(&parallel,&A,&B,mode,1e-13)==LIS_SC_OK);
+        if(serial && parallel){
+            const lis_sc_csr *x=lis_sc_matrix(serial),*y=lis_sc_matrix(parallel);
+            CHECK(x->nnz==y->nnz && !memcmp(x->values,y->values,x->nnz*sizeof(double)));
+            if(step==3){
+                lis_sc_plan *old=parallel;
+                size_t r=U+bp[GROUPS];
+                /* Make a block in the second color singular. */
+                ((double*)A.values)[A.rowptr[r+1]-1]=0;
+                CHECK(lis_sc_build(&parallel,&A,&B,mode,1e-13)==LIS_SC_SINGULAR_BLOCK);
+                CHECK(parallel==old && !memcmp(x->values,y->values,x->nnz*sizeof(double)));
+            }
+        }
+        csr_free(&A);
+    }
+    omp_set_num_threads(saved);
+    lis_sc_free(serial);lis_sc_free(parallel);free(D);
+}
+#endif
 
 /* nx x ny quadrilaterals, nodal unknowns per node and internal ones per element, in a
  * scrambled order. kind[i]: 0 nodal, else 1 + element of an internal unknown. */
@@ -631,6 +719,9 @@ static void test_find_blocks_random(void){
 }
 
 int main(void){
+#ifdef _OPENMP
+    test_parallel_blocks();
+#endif
     test_find_blocks();test_find_blocks_special();test_find_blocks_limits();test_find_blocks_random();
     randomized_properties();
     test_condensed_pattern();

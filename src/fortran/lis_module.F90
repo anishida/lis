@@ -303,6 +303,8 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
   & LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
   & LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP = 3
+INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
+  & LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK = 4
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MATRIX_ASSEMBLING = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MATRIX_CSR = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MATRIX_CSC = 2
@@ -458,6 +460,10 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_TZ = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RX = 3
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RY = 4
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RZ = 5
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_SKIPPED = 0
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_ACCEPTED = 1
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_RESTORED = 2
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_RETRIED = 3
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_ESOLVER_SELECT_ASCENDING_REAL = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_ESOLVER_SELECT_POSITIVE_REAL = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_SOLVER_CAP_FLEXIBLE_PRECON = 1
@@ -1161,6 +1167,7 @@ PUBLIC :: lis_solver_set_sequence_mfamg_adaptive
 PUBLIC :: lis_solver_get_sequence_precon_max_age
 PUBLIC :: lis_solver_get_sequence_precon_age
 PUBLIC :: lis_solver_get_rhistory
+PUBLIC :: lis_solver_set_eisenstat_walker
 PUBLIC :: lis_solver_set_option
 PUBLIC :: lis_solver_set_optionC
 PUBLIC :: lis_solver_set_matrix
@@ -1343,6 +1350,9 @@ PUBLIC :: lis_solver_classify_component_nullspace_candidates
 PUBLIC :: lis_solver_prepare_amg_coarse_basis
 PUBLIC :: lis_solver_prepare_amg_coarse_basis_ex
 PUBLIC :: lis_solver_prepare_amg_rigid_body_basis
+PUBLIC :: lis_solver_prepare_amg_shell_basis
+PUBLIC :: lis_solver_enrich_mfamg_basis
+PUBLIC :: lis_solve_sequence_mfamg_trial
 PUBLIC :: lis_solver_get_nullspace_dim
 PUBLIC :: lis_solver_copy_nullspace_vector
 PUBLIC :: lis_solver_build_nullspace_lift
@@ -3147,6 +3157,20 @@ INTERFACE
     TYPE(LIS_VECTOR), VALUE :: v
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_get_rhistory
+
+  FUNCTION lis_solver_set_eisenstat_walker(solver, fnorm, previous_norm, &
+      previous_eta, eta_min, eta_max, eta) &
+    RESULT(ans) BIND(C, NAME="lis_solver_set_eisenstat_walker")
+    IMPORT
+    TYPE(LIS_SOLVER), VALUE :: solver
+    REAL(C_DOUBLE), VALUE :: fnorm
+    REAL(C_DOUBLE), VALUE :: previous_norm
+    REAL(C_DOUBLE), VALUE :: previous_eta
+    REAL(C_DOUBLE), VALUE :: eta_min
+    REAL(C_DOUBLE), VALUE :: eta_max
+    REAL(C_DOUBLE), INTENT(OUT) :: eta
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_set_eisenstat_walker
 
   FUNCTION c_lis_solver_set_option(text, solver) &
     RESULT(ans) BIND(C, NAME="lis_solver_set_option")
@@ -5035,6 +5059,53 @@ INTERFACE
     TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_prepare_amg_rigid_body_basis
+
+  FUNCTION lis_solver_prepare_amg_shell_basis(A, solver, node_count, xyz, &
+      equation_node, dof_class, reference_xyz, normal, relative_tolerance, &
+      diagnostics) &
+    RESULT(ans) BIND(C, NAME="lis_solver_prepare_amg_shell_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(C_INT64_T), VALUE :: node_count
+    REAL(C_DOUBLE), INTENT(IN) :: xyz(*)
+    INTEGER(C_INT64_T), INTENT(IN) :: equation_node(*)
+    INTEGER(C_INT32_T), INTENT(IN) :: dof_class(*)
+    REAL(C_DOUBLE), OPTIONAL, INTENT(IN) :: reference_xyz(*)
+    REAL(C_DOUBLE), INTENT(IN) :: normal(*)
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_prepare_amg_shell_basis
+
+  FUNCTION lis_solver_enrich_mfamg_basis(A, solver, correction, &
+      iteration_budget, max_modes, relative_tolerance) &
+    RESULT(ans) BIND(C, NAME="lis_solver_enrich_mfamg_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    TYPE(LIS_VECTOR), VALUE :: correction
+    INTEGER(LIS_INT), VALUE :: iteration_budget
+    INTEGER(LIS_INT), VALUE :: max_modes
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_enrich_mfamg_basis
+
+  FUNCTION lis_solve_sequence_mfamg_trial(A, b, x, solver, snapshot, &
+      relative_tolerance, iteration_limit, seconds_limit, outcome) &
+    RESULT(ans) BIND(C, NAME="lis_solve_sequence_mfamg_trial")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_VECTOR), VALUE :: b
+    TYPE(LIS_VECTOR), VALUE :: x
+    TYPE(LIS_SOLVER), VALUE :: solver
+    TYPE(LIS_VECTOR), VALUE :: snapshot
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    INTEGER(LIS_INT), VALUE :: iteration_limit
+    REAL(C_DOUBLE), VALUE :: seconds_limit
+    INTEGER(LIS_INT), INTENT(OUT) :: outcome
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solve_sequence_mfamg_trial
 
   FUNCTION lis_solver_get_nullspace_dim(solver, nvec) &
     RESULT(ans) BIND(C, NAME="lis_solver_get_nullspace_dim")
