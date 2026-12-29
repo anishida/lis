@@ -701,7 +701,7 @@ static LIS_INT lis_prepare_amg_candidates(
     LIS_MATRIX A,LIS_SOLVER solver,LIS_INT nvec,LIS_VECTOR candidates[],
     const LIS_INT groups[],LIS_REAL relative_tolerance,
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics,size_t diagnostics_size,
-    int require_full_rank)
+    int require_full_rank,LIS_VECTOR **staged)
 {
     LIS_AMG_BASIS_DIAGNOSTICS d;
     LIS_VECTOR *basis=NULL,v=NULL;
@@ -789,6 +789,10 @@ static LIS_INT lis_prepare_amg_candidates(
         err=LIS_BREAKDOWN;
         goto done;
     }
+    if(staged){
+        *staged=basis;
+        return LIS_SUCCESS;
+    }
     err=lis_solver_set_amg_coarse_basis(solver,d.accepted_count,basis);
     if(!err && diagnostics) memcpy(diagnostics,&d,diagnostics_size<sizeof(d)?diagnostics_size:sizeof(d));
 done:
@@ -803,7 +807,7 @@ LIS_INT lis_solver_prepare_amg_coarse_basis_ex(
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics,size_t diagnostics_size)
 {
     return lis_prepare_amg_candidates(A,solver,nvec,candidates,groups,
-        relative_tolerance,diagnostics,diagnostics_size,0);
+        relative_tolerance,diagnostics,diagnostics_size,0,NULL);
 }
 
 LIS_INT lis_solver_prepare_amg_coarse_basis(
@@ -1016,5 +1020,112 @@ LIS_INT lis_solver_enrich_mfamg_basis(
     for(i=0;i<dim;i++)candidates[i]=basis[i];
     candidates[dim]=correction;
     return lis_prepare_amg_candidates(A,solver,dim+1,candidates,NULL,
-        relative_tolerance,NULL,0,1);
+        relative_tolerance,NULL,0,1,NULL);
+}
+
+/* Methods whose sequence solve is certified and that use MFAMG as it is. */
+static int lis_mfamg_trial_solver(LIS_INT method)
+{
+    return method==LIS_SOLVER_CG || method==LIS_SOLVER_GMRES ||
+        method==LIS_SOLVER_FGMRES || method==LIS_SOLVER_GCRODR ||
+        method==LIS_SOLVER_FGCRODR;
+}
+
+/* Retire what depends on the basis: the hierarchy and recycled directions. */
+static LIS_INT lis_mfamg_trial_retire(LIS_SOLVER s)
+{
+    LIS_INT err=lis_solver_sequence_precon_destroy(s),e;
+    e=lis_gcrodr_clear_recycle(s);if(!err)err=e;
+    e=lis_fgcrodr_clear_recycle(s);if(!err)err=e;
+    return err;
+}
+
+static int lis_mfamg_trial_certified(LIS_SOLVER s)
+{
+    return s->retcode==LIS_SUCCESS && s->sequence_true_residual_valid &&
+        isfinite((double)s->sequence_true_relative_residual) &&
+        s->sequence_true_relative_residual<=(LIS_REAL)s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_sequence_mfamg_trial"
+LIS_INT lis_solve_sequence_mfamg_trial(
+    LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER solver,
+    LIS_VECTOR snapshot,LIS_REAL relative_tolerance,LIS_INT iteration_limit,
+    double seconds_limit,LIS_INT *outcome)
+{
+    LIS_VECTOR candidates[16],*old,*trial=NULL,initial=NULL;
+    LIS_INT i,dim,err,cleanup,status;
+    double start,elapsed;
+
+    if(!A || !solver || !outcome || !snapshot || !x || !b || b==x ||
+       !lis_solver_candidate_vector_compatible(A,x) ||
+       !lis_solver_candidate_vector_compatible(A,b) ||
+       !x->value || !b->value || x->precision!=LIS_PRECISION_DEFAULT ||
+       b->precision!=LIS_PRECISION_DEFAULT || iteration_limit<0 ||
+       !isfinite(seconds_limit) || seconds_limit<0 ||
+       !lis_mfamg_trial_solver(solver->options[LIS_OPTIONS_SOLVER]) ||
+       solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT ||
+       solver->mfamg_smoothed_aggregation<=0 || solver->setup ||
+       solver->monitor || solver->convergence || solver->nullspace_dim ||
+       solver->left_nullspace_dim ||
+       !isfinite((double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]) ||
+       (LIS_REAL)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]<=0)
+        return LIS_ERR_ILL_ARG;
+    dim=solver->amg_coarse_basis_dim;
+    if(dim<1 || dim>=16)return LIS_ERR_ILL_ARG;
+    old=solver->amg_coarse_basis;
+    for(i=0;i<dim;i++)candidates[i]=old[i];
+    candidates[dim]=snapshot;
+    *outcome=LIS_MFAMG_TRIAL_SKIPPED;
+    start=lis_wtime();
+    err=lis_prepare_amg_candidates(A,solver,dim+1,candidates,NULL,
+        relative_tolerance,NULL,0,1,&trial);
+    if(err)return err;
+    if(!trial)goto original;
+
+    /* Own both bases until the trial is decided. Rollback never allocates
+     * replacement columns, even after a failed hierarchy build. */
+    err=lis_vector_duplicate(A,&initial);
+    if(!err)err=lis_vector_copy(x,initial);
+    if(!err)err=lis_mfamg_trial_retire(solver);
+    if(err)goto done;
+    solver->amg_coarse_basis=trial;
+    solver->amg_coarse_basis_dim=dim+1;
+    err=lis_solve_sequence(A,b,x,solver);
+    elapsed=lis_wtime()-start;
+    status=err?err:solver->retcode;
+    if(!err && lis_mfamg_trial_certified(solver) &&
+       (!iteration_limit || solver->iter<=iteration_limit) &&
+       (!seconds_limit || (elapsed>=0 && elapsed<=seconds_limit))){
+        *outcome=LIS_MFAMG_TRIAL_ACCEPTED;
+        lis_solver_candidate_destroy_array(old,dim);
+        trial=NULL;
+        goto done;
+    }
+
+    /* Preserve solve diagnostics when only the cost limit was exceeded. */
+    cleanup=lis_mfamg_trial_retire(solver);
+    solver->amg_coarse_basis=old;
+    solver->amg_coarse_basis_dim=dim;
+    *outcome=LIS_MFAMG_TRIAL_RESTORED;
+    if(cleanup){if(!err)err=cleanup;goto done;}
+    if(!err && lis_mfamg_trial_certified(solver))goto done;
+    if(status!=LIS_SUCCESS && status!=LIS_MAXITER && status!=LIS_BREAKDOWN)
+        goto done;
+    err=lis_vector_copy(initial,x);
+    if(err)goto done;
+    *outcome=LIS_MFAMG_TRIAL_RETRIED;
+original:
+    err=lis_solve_sequence(A,b,x,solver);
+    if(!err && solver->retcode==LIS_SUCCESS && !lis_mfamg_trial_certified(solver)){
+        solver->retcode=LIS_BREAKDOWN;
+        solver->sequence_diag_final_retcode=LIS_BREAKDOWN;
+    }
+done:
+    if(initial)lis_vector_destroy(initial);
+    lis_solver_candidate_destroy_array(trial,dim+1);
+    return err;
 }

@@ -492,7 +492,7 @@ done:
 
 /* Thin plate clamped at one end. Keep the two-layer rigid mode tests and
  * exercise the shell basis with one HEX8 through the thickness. */
-static int thin(double hz,int limit,int shell)
+static int thin(double hz,int limit,int shell,const char *method)
 {
     enum { NX=24,NY=12 };
     const int NZ=shell?1:2;
@@ -599,7 +599,8 @@ static int thin(double hz,int limit,int shell)
         }
         CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
     }
-    if(shell==3) {
+    if(method) CHECK(!lis_solver_set_option(method,s));
+    if(shell==4) {
         CHECK(!lis_solver_set_option("-i fgmres -restart 60",s));
         CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
         CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,4,500));
@@ -611,13 +612,39 @@ static int thin(double hz,int limit,int shell)
         goto done;
 #endif
     }
-    for(step=0;step<(shell>=2?4:2);++step) {
+    for(step=0;step<(shell==2 || shell==4?4:2);++step) {
         double r=0,bn=0;
         if(step==2)
             for(i=1;i<=NX;i++)for(j=0;j<=NY;j++)for(k=0;k<=NZ;k++)
                 b1->value[3*NODE(i,j,k)+2]+=0.2*j/NY;
         lis_vector_set_all(0.,x);
-        CHECK(!lis_solve_sequence(A,b1,x,s));
+        if(shell==3 && step){
+            LIS_INT result;
+            LIS_VECTOR *old=s->amg_coarse_basis;
+            CHECK(lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,-1,0,&result)==LIS_ERR_ILL_ARG);
+            /* A numerical failure retries once, even if both solves fail. */
+            CHECK(!lis_solver_set_option("-maxiter 1",s));
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,0,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_RETRIED && s->retcode==LIS_MAXITER);
+            CHECK(s->amg_coarse_basis==old && s->amg_coarse_basis_dim==6);
+            CHECK(s->sequence_diag_initial_residual==s->sequence_diag_rhs_norm);
+            CHECK(!lis_solver_set_option("-maxiter 500",s));
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,1,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_RESTORED && s->retcode==LIS_SUCCESS);
+            CHECK(s->amg_coarse_basis==old && !s->sequence_precon);
+            CHECK(s->sequence_true_residual_valid && s->sequence_true_relative_residual<=1e-6);
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,limit,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_ACCEPTED && s->amg_coarse_basis_dim==7);
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,limit,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_SKIPPED && s->amg_coarse_basis_dim==7);
+        }else CHECK(!lis_solve_sequence(A,b1,x,s));
+        if(shell==3 && !step){
+            CHECK(!lis_vector_duplicate(A,&z[0]));
+            CHECK(!lis_vector_copy(x,z[0]));
+        }
         lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
         printf("thin hz=%g step=%d: %d iterations\n",hz,step,(int)iter);
         CHECK(status==0 && iter<=limit);
@@ -645,7 +672,7 @@ static int thin(double hz,int limit,int shell)
             CHECK(s->sequence_precon==(step%2?cached:NULL));
             CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
         }
-        if(shell==3) { /* steps 1 and 3 reuse the hierarchy of an older matrix */
+        if(shell==4) { /* steps 1 and 3 reuse the hierarchy of an older matrix */
             LIS_INT dim;
             CHECK(s->sequence_precon_age==step%2);
             if(step==1) {
@@ -655,7 +682,7 @@ static int thin(double hz,int limit,int shell)
         }
         for(q=0;q<A->nnz;++q) A->value[q]*=1.5;
         CHECK(!lis_matrix_mark_values_changed(A));
-        if(shell==3 && step!=1)
+        if(shell==4 && step!=1)
             CHECK(lis_solver_enrich_mfamg_basis(A,s,x,1,9,1e-5)==LIS_ERR_ILL_ARG);
         if(shell==2 && step%2)
             CHECK(lis_solver_enrich_mfamg_basis(A,s,x,1,9,1e-5)==LIS_ERR_ILL_ARG);
@@ -875,11 +902,16 @@ int main(int argc,char **argv)
     ok&=refresh(3,1,3,0);   /* isolated node, then another pattern */
     ok&=refresh(3,0,3,1);   /* node map with empty slots */
     ok&=contact(0) & contact(1);
-    ok&=thin(1.,16,0);
-    ok&=thin(.2,35,0);
-    ok&=thin(.125,32,1);
-    ok&=thin(.125,32,2);
-    ok&=thin(.125,32,3);   /* learning with a reused hierarchy */
+    ok&=thin(1.,16,0,NULL);
+    ok&=thin(.2,35,0,NULL);
+    ok&=thin(.125,32,1,NULL);
+    ok&=thin(.125,32,2,NULL);
+    ok&=thin(.125,32,3,NULL);
+    ok&=thin(.125,32,3,"-i gmres -restart 50");
+    ok&=thin(.125,32,3,"-i fgmres -restart 50");
+    ok&=thin(.125,32,3,"-i gcrodr -restart 50 -gcrodr_keep 4");
+    ok&=thin(.125,32,3,"-i fgcrodr -restart 50 -fgcrodr_k 4 -fgcrodr_intra 1 -fgcrodr_projected_relative 1");
+    ok&=thin(.125,32,4,NULL);   /* learning with a reused hierarchy */
     ok&=slow();
     ok&=feedback("-conv_cond nrm2_r") & feedback("-conv_cond nrm2_b");
     ok&=single();
