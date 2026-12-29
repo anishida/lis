@@ -414,7 +414,7 @@ done:
 /* Penalty contact without friction: every node of one layer is tied along an
  * inclined normal to four nodes of the next. Closes, stiffens and opens within
  * one pattern. With map, some unknowns are removed and nodes are labelled. */
-static int contact(int map)
+static int contact(int map,int refresh)
 {
     enum { M=12 };
     static const double stiff[]={0,1e2,1e4,1e6,0},weight[5]={1,-.3,-.3,-.2,-.2},normal[3]={.36,.48,.8};
@@ -455,6 +455,7 @@ static int contact(int map)
         CHECK(!lis_vector_duplicate(A,&z[q]));
         for(i=0;i<F->n;++i) if(to[i]>=0) z[q]->value[to[i]]=i%3==q;
     }
+    if(refresh==2) CHECK(!lis_solver_set_option("-mfamg_sa_refresh 2",s));
     CHECK(!lis_solver_set_near_nullspace(s,3,z));
     if(map) CHECK(!lis_solver_set_mfamg_node_map(s,n,node));
     for(i=0;i<n;++i) b->value[i]=1.+(i*7)%5;
@@ -465,7 +466,8 @@ static int contact(int map)
         lis_vector_set_all(0.,x);
         CHECK(!lis_solve_sequence(A,b,x,s));
         lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
-        printf("contact map=%d stiffness=%g: %d iterations\n",map,stiff[step],(int)iter);
+        printf("contact map=%d refresh=%d stiffness=%g: %d iterations, local %d\n",map,refresh,stiff[step],(int)iter,
+               (int)lis_precon_mfamg_sa_local_rows(s->sequence_precon));
         CHECK(status==0 && iter<=20);
         for(i=0;i<n;++i) {
             double t=b->value[i];
@@ -701,14 +703,15 @@ done:
 }
 
 /* A predicted start saves iterations with a residual target relative to b. */
-static int predicted_start(LIS_MATRIX A,LIS_VECTOR p)
+static int predicted_start(LIS_MATRIX A,LIS_VECTOR p,const char *method)
 {
     LIS_SOLVER s=NULL;
     LIS_VECTOR b=NULL,x=NULL,o=NULL;
     LIS_INT i,choice,iter[2]={0,0};
     int ok=0;
     CHECK(!lis_solver_create(&s));
-    CHECK(!lis_solver_set_option("-i cg -p jacobi -conv_cond nrm2_b -tol 1e-8 -maxiter 500",s));
+    CHECK(!lis_solver_set_option("-p jacobi -restart 60 -conv_cond nrm2_b -tol 1e-8 -maxiter 500",s));
+    CHECK(!lis_solver_set_option(method,s));
     CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&o));
     CHECK(!lis_matvec(A,p,b));
     for(i=0;i<A->n;i++){b->value[i]*=1+1e-5*(i%7);o->value[i]=0;}
@@ -773,7 +776,10 @@ static int adaptive_sequence(void)
     CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==1);
     CHECK(!lis_matvec(A,p,b));
     CHECK(!lis_solver_predict_newton(A,b,x,p,o,&choice) && choice==2);
-    CHECK(predicted_start(A,p));
+    CHECK(predicted_start(A,p,"-i cg") && predicted_start(A,p,"-i gmres"));
+    CHECK(predicted_start(A,p,"-i fgmres") && predicted_start(A,p,"-i gcrodr"));
+    CHECK(predicted_start(A,p,"-i fgcrodr"));
+    CHECK(!lis_solver_set_option("-i fgmres",s));
     for(i=0;i<A->n;i++)b->value[i]=1+(i*17)%11;
     for(k=B->ptr[0];k<B->ptr[1];k++)if(!B->index[k])B->value[k]+=.25;
     CHECK(!lis_matrix_mark_values_changed(B));
@@ -782,6 +788,7 @@ static int adaptive_sequence(void)
     CHECK(!lis_solver_tune_mfamg(A,B,b,s,6,2,&modes,&degree,&policy));
     CHECK((modes==6 || modes==diag.accepted_count) && degree>=1 && degree<=2 && policy>=0 && policy<=2);
     printf("tune: %d modes, degree %d, refresh %d\n",modes,degree,policy);
+    CHECK(!lis_solver_set_option("-i gcrodr",s));
     CHECK(!lis_solver_set_option("-mfamg_sa_refresh 2",s));
     lis_vector_set_all(0.,x);
     CHECK(!lis_solve_sequence(A,b,x,s) && !s->retcode);
@@ -840,7 +847,8 @@ int main(int argc,char **argv)
     ok&=refresh(3,1,3,0);   /* isolated node, then another pattern */
     ok&=refresh(3,0,3,1);   /* node map with empty slots */
     ok&=adaptive_sequence();
-    ok&=contact(0) & contact(1);
+    ok&=contact(0,1) & contact(1,1);
+    ok&=contact(0,2) & contact(1,2);
     ok&=thin(1.,16);
     ok&=thin(.2,35);
     ok&=slow();

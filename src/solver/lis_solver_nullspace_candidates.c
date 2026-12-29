@@ -1119,6 +1119,8 @@ LIS_INT lis_solver_tune_mfamg(
        !lis_solver_candidate_vector_compatible(first,b) || !b->value || b->precision ||
        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
        (solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_CG &&
+        solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_GMRES &&
+        solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES &&
         solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_GCRODR) ||
        solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
        solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT ||

@@ -22,6 +22,7 @@ extern "C"
 #define LIS_FEA_PROFILE_OFF                  0
 #define LIS_FEA_PROFILE_AUTO_V2              1
 #define LIS_FEA_PROFILE_AUTO_V3              2
+#define LIS_FEA_PROFILE_AUTO_V4              3
 
 #define LIS_FEA_ANALYSIS_UNKNOWN             0
 #define LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE 1
@@ -99,6 +100,14 @@ typedef struct
  * only semidefinite. Bind the modes and the node map, for instance with
  * lis_solver_prepare_amg_rigid_body_basis(). An indefinite tangent is
  * reported as LIS_BREAKDOWN; the AUTO_V2 candidate remains available then.
+ *
+ * AUTO_V4 decides like AUTO_V3 with these differences:
+ * - Every candidate has -conv_cond nrm2_b: the tolerance is relative to b, so
+ *   a good initial guess saves iterations. From zero nothing changes.
+ * - MFAMG_SA is returned for 6 to 16 vectors, for instance the rigid body and
+ *   bending modes of lis_solver_prepare_amg_curved_shell_basis().
+ * - Without contact MFAMG_SA has -mfamg_sa_refresh 2: when few rows of the
+ *   tangent change, only the affected part of the hierarchy is recomputed.
  */
 extern LIS_INT lis_fea_select_profile(
     const LIS_FEA_PROFILE_INPUT *input,

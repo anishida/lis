@@ -35,6 +35,9 @@ definite; an indefinite one is refused at setup. `vcycle_smooth_steps`,
 
 `lis_fea_select_profile` returns these options for a solid without contact or
 with frictionless contact when `LIS_FEA_PROFILE_AUTO_V3` is requested.
+`LIS_FEA_PROFILE_AUTO_V4` also accepts 7 to 16 modes, measures the residual
+relative to b (`-conv_cond nrm2_b`) and, without contact, refreshes the
+hierarchy locally (`-mfamg_sa_refresh 2`).
 
 No further option is needed. On the CPU the cycle runs in binary32 where that
 is safe. With an OpenCL build, the environment variable `LIS_OPENCL=1` alone
@@ -176,8 +179,8 @@ and 3 or 6 modes; without them a new hierarchy took 3.2 s.)
 
 These optional helpers target serial real FP64 CSR systems with 32-bit
 indices and no scaling. The default setup and refresh settings are unchanged.
-For a dedicated solver use CG or GCRO-DR, standalone MFAMG and smoothed
-aggregation. Use a fixed equation layout throughout a sequence.
+For a dedicated solver use CG, GMRES, FGMRES or GCRO-DR, standalone MFAMG and
+smoothed aggregation. Recycled modes need GCRO-DR. Use a fixed equation layout throughout a sequence.
 
 ### Curved solid shells
 
@@ -261,11 +264,11 @@ The predictor spends three matrix-vector products to compare the true
 residual of the current guess (0), zero (1), previous (2) and twice previous
 minus older (3). It only changes x. The usual sequence warm-start rules apply.
 
-Set `-conv_cond nrm2_b` with CG. The default `nrm2_r` measures the residual
+Set `-conv_cond nrm2_b`. The default `nrm2_r` measures the residual
 relative to that of the initial guess, so a better guess tightens the target
 instead of saving iterations. On a 48 by 24 by 0.25 plate with six rigid modes the
 iterations per solve fell from 42 to 30 with `nrm2_b`, and not at all with
-`nrm2_r`. GCRO-DR implements only `nrm2_r`; there prediction does not pay.
+`nrm2_r`. GMRES, FGMRES, GCRO-DR and FGCRO-DR support it as well.
 
 For GCRO-DR configure a nonzero recycle dimension below the restart length.
 After a slow certified solve and before changing A, optionally promote

@@ -658,6 +658,31 @@ static int check_fea_profile_selection(void)
                       LIS_SUCCESS && solver->mfamg_smoothed_aggregation==2 &&
                       solver->mfamg_block_size==3 && solver->mfamg_contact_aware==0);
         }
+        /* AUTO_V4: the same candidates, tolerance relative to b, up to 16
+         * modes, and the local refresh for a solid without contact. */
+        for(k=0;k<10;k++)
+        {
+            static const LIS_INT basis[5]={5,6,7,16,17};
+            LIS_FEA_PROFILE_DECISION v3;
+            int sa=k%5>0 && k%5<4;
+            in.contact=k<5?LIS_FEA_CONTACT_NONE:LIS_FEA_CONTACT_FRICTIONLESS;
+            in.partition_count=in.n;
+            in.basis_count=basis[k%5];
+            in.requested=LIS_FEA_PROFILE_AUTO_V3;
+            FEA_CHECK(lis_fea_select_profile(&in,&v3)==LIS_SUCCESS);
+            in.requested=LIS_FEA_PROFILE_AUTO_V4;
+            FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                      strcmp(out.reason,v3.reason)==0 &&
+                      (out.profile==LIS_FEA_PROFILE_MFAMG_SA)==sa &&
+                      (sa || out.profile==v3.profile));
+            FEA_CHECK(lis_solver_set_option_replace(out.options,solver)==LIS_SUCCESS &&
+                      solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B &&
+                      solver->mfamg_sa_refresh==(sa && k<5?2:1));
+            FEA_CHECK(!strncmp(out.options,v3.options,strlen(v3.options)) || (sa && k%5!=1));
+            FEA_CHECK(lis_solver_set_option_replace(v3.options,solver)==LIS_SUCCESS &&
+                      solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+                      solver->mfamg_sa_refresh==1);
+        }
         in.symmetric_psd=0;
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
                   out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_OPERATOR_CLASS)==0);
@@ -677,7 +702,7 @@ static int check_fea_profile_selection(void)
     out.profile=-77;
     out.reason="sentinel";
     out.options="sentinel";
-    in.requested=LIS_FEA_PROFILE_AUTO_V3+1;
+    in.requested=LIS_FEA_PROFILE_AUTO_V4+1;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
               out.profile==-77);
     in.requested=-1;

@@ -192,7 +192,7 @@ LIS_INT lis_solver_recycle_mfamg_basis(
     LIS_INT *added);
 
 /* Calibrate on two assembled serial CSR tangents with identical pattern.
- * Times private CG or GCRO-DR probes. The current setup is kept unless another
+ * Times private probes with CG, GMRES, FGMRES or GCRO-DR. The current setup is kept unless another
  * one takes at least 20 % less time. On success install the chosen prefix
  * (min_modes or full), degree (1..max_degree) and refresh policy (0..2). */
 LIS_INT lis_solver_tune_mfamg(
