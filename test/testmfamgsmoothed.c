@@ -944,7 +944,7 @@ done:
 /* Feedback policy with smoothed aggregation. A small change keeps the
  * hierarchy. A large one gives the solve up early, refreshes the hierarchy in
  * the same call and continues from x, from zero or from a warm start. */
-static int feedback(const char *cond)
+static int feedback(const char *method,const char *cond)
 {
 #ifndef USE_MPI
     LIS_MATRIX A=grid(12,0,0);
@@ -962,11 +962,21 @@ static int feedback(const char *cond)
     CHECK(!lis_solver_create(&s));
     CHECK(!lis_solver_set_option("-i fgmres -restart 40 -p mfamg -mfamg_block_size 3 "
         "-mfamg_smoothed_aggregation 2 -tol 1e-8 -maxiter 400 -scale none",s));
+    CHECK(!lis_solver_set_option((char *)method,s));
     CHECK(!lis_solver_set_option((char *)cond,s));
     CHECK(!lis_solver_set_near_nullspace(s,3,z));
     CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
     CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,8,400));
     CHECK(!lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK));
+    if(s->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_CG){
+        /* CG feedback is deliberately restricted to SA-MFAMG with an
+         * RHS-relative target that stays fixed across a fresh recurrence. */
+        CHECK(!lis_solver_set_option("-conv_cond nrm2_r",s));
+        CHECK(lis_solve_sequence(A,b,x,s)==LIS_ERR_NOT_IMPLEMENTED);
+        CHECK(!lis_solver_set_option("-conv_cond nrm2_b -mfamg_smoothed_aggregation 0",s));
+        CHECK(lis_solve_sequence(A,b,x,s)==LIS_ERR_NOT_IMPLEMENTED);
+        CHECK(!lis_solver_set_option("-mfamg_smoothed_aggregation 2",s));
+    }
     maxiter=s->options[LIS_OPTIONS_MAXITER];
     for(step=0;step<5;++step) {
         const int large=step==2 || step==4;
@@ -992,6 +1002,9 @@ static int feedback(const char *cond)
         CHECK(!lis_solve_sequence(A,b,x,s) && !lis_solver_get_status(s,&status) && status==0);
         CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.,r));
         CHECK(!lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn<=1e-8*bn);
+        printf("feedback %s %s step %d: attempts %d age %d iterations %d true residual %.3g\n",
+            method,cond,step,(int)s->sequence_diag_attempts,(int)s->sequence_precon_age,
+            (int)s->iter,(double)(rn/bn));
         CHECK(s->sequence_diag_attempts==(large?2:1) && s->sequence_diag_precon_rebuilds==0);
         CHECK(s->sequence_diag_first_retcode==(large?LIS_MAXITER:LIS_SUCCESS));
         CHECK(s->sequence_precon_age==(step==1 || step==3));
@@ -1044,7 +1057,8 @@ int main(int argc,char **argv)
     ok&=thin(.125,32,3,"-i fgcrodr -restart 50 -fgcrodr_k 4 -fgcrodr_intra 1 -fgcrodr_projected_relative 1");
     ok&=thin(.125,32,4,NULL);   /* learning with a reused hierarchy */
     ok&=slow();
-    ok&=feedback("-conv_cond nrm2_r") & feedback("-conv_cond nrm2_b");
+    ok&=feedback("-i fgmres","-conv_cond nrm2_r") & feedback("-i fgmres","-conv_cond nrm2_b");
+    ok&=feedback("-i cg","-conv_cond nrm2_b");
     ok&=single();
     ok&=device_cache(0) & device_cache(1);
     ok&=refusals();

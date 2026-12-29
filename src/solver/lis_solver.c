@@ -4482,8 +4482,10 @@ static LIS_INT lis_sequence_mfamg_adaptive_retry(LIS_SOLVER solver,double solve_
     {
         LIS_MFAMG_FEEDBACK *f=lis_precon_mfamg_feedback(solver->sequence_precon);
         double decades=lis_mfamg_feedback_decades(solver,solve_tol);
-        /* FGMRES uses the initial residual. Normalize by requested decades
-         * so that a tighter Newton tolerance alone need not trigger refresh. */
+        /* Normalize by the requested residual reduction (including a warm
+         * start with NRM2_B). A tighter Newton tolerance alone need not trigger
+         * refresh. CG uses NRM2_B in this policy and starts a fresh recurrence
+         * whenever a refreshed hierarchy continues the solve. */
         if(!f || solver->retcode!=LIS_SUCCESS || solver->iter<=0 ||
            !(solver->sequence_rhs_norm>0) ||
            (solver->sequence_warm_start_kept && solver->sequence_initial_residual==0))
@@ -4513,9 +4515,10 @@ static LIS_INT lis_sequence_mfamg_limited(LIS_SOLVER solver)
     return f && f->limited;
 }
 
-/* Refresh the hierarchy and continue from x. NRM2_R measures relative to the
- * residual FGMRES starts with, so rescale the tolerance to keep the target of the
- * original solve. The factor 0.999 covers rounding in the certification. */
+/* Refresh the hierarchy between kernel calls and restart from x. In
+ * particular, CG must not carry a conjugate direction across a change of
+ * preconditioner. NRM2_R (FGMRES) needs a rescaled tolerance to preserve the
+ * original goal; NRM2_B (including CG) already measures relative to b. */
 static LIS_INT lis_sequence_mfamg_continue(LIS_MATRIX A,LIS_MATRIX precon_A,
     LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER solver,double *solve_tol)
 {
@@ -4622,14 +4625,18 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
            A->is_scaled || A->is_splited ||
            solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
            solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
-           solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+           (solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES &&
+            !(solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_CG &&
+              solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK &&
+              sizeof(LIS_INT)==4 && solver->mfamg_smoothed_aggregation>0 &&
+              solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B)) ||
            solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
            solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
            solver->options[LIS_OPTIONS_ADDS] || solver->nullspace_dim ||
            solver->setup || solver->convergence || solver->monitor)
         {
             LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-                "adaptive MFAMG requires AUTO standalone FGMRES/MFAMG, unscaled real-double serial CSR and default convergence");
+                "adaptive MFAMG requires AUTO standalone FGMRES/MFAMG (or feedback CG/SA-MFAMG with nrm2_b and int32), unscaled real-double serial CSR and default convergence");
             solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
             return LIS_ERR_NOT_IMPLEMENTED;
         }

@@ -116,7 +116,10 @@ fail:
 LIS_INT lis_adaptive_create(LIS_INT flags,lis_adaptive_session **out)
 {
     lis_adaptive_session *s;
-    if(!out || (flags & ~127) ||
+    const int supported=LIS_ADAPT_SPD|LIS_ADAPT_MIXED|LIS_ADAPT_ORDER|
+        LIS_ADAPT_FIRST_TOUCH|LIS_ADAPT_OFFLOAD|LIS_ADAPT_CONDENSE|LIS_ADAPT_HISTORY|
+        LIS_ADAPT_MFAMG_LOCAL|LIS_ADAPT_EARLY_EXIT;
+    if(!out || (flags & ~supported) ||
        ((flags&LIS_ADAPT_OFFLOAD) && !(flags&LIS_ADAPT_MIXED)))return LIS_ERR_ILL_ARG;
     s=calloc(1,sizeof(*s));
     if(!s)return LIS_OUT_OF_MEMORY;
@@ -440,6 +443,8 @@ static int make_solver(lis_adaptive_session *s,method m)
         sprintf(text,"%d",s->block);
         err=lis_solver_set_option2("-mfamg_block_size",text,s->solver);
         if(!err)err=lis_solver_set_option2("-mfamg_smoothed_aggregation","2",s->solver);
+        if(!err && (s->flags&LIS_ADAPT_MFAMG_LOCAL))
+            err=lis_solver_set_option2("-mfamg_sa_refresh","2",s->solver);
         if(!err)err=lis_solver_set_amg_coarse_basis(s->solver,s->nmodes,s->work_modes);
         if(!err)err=lis_solver_set_mfamg_node_map(s->solver,s->work->n,s->work_node);
     }
@@ -600,10 +605,41 @@ done:
     return err;
 }
 
+/* Try the caller's full-system guess before allocating condensed/permuted
+ * working state. Avoid an extra SpMV for ordinary zero starts: a nonzero RHS
+ * cannot meet a relative tolerance below one then. Zero RHS uses an absolute
+ * residual. Keep the existing session unchanged on an early success. */
+static int early_exit(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,double tol,
+                      lis_adaptive_report *r,int *accepted)
+{
+    int i,err;
+    LIS_REAL norm,bn;
+    *accepted=0;
+    for(i=0;i<A->n && x->value[i]==0.0;i++){}
+    if(i==A->n){
+        for(i=0;i<A->n && b->value[i]==0.0;i++){}
+        if(i==A->n){
+            r->relative_residual=0.0;
+            *accepted=1;
+        }
+        return LIS_SUCCESS;
+    }
+    err=lis_solver_compute_true_residual(A,b,x,&norm,&bn);
+    if(err)return err;
+    if(isfinite(norm) && isfinite(bn)){
+        double relative=norm/(bn>0?bn:1);
+        if(isfinite(relative) && relative<=tol){
+            r->relative_residual=relative;
+            *accepted=1;
+        }
+    }
+    return LIS_SUCCESS;
+}
+
 LIS_INT lis_adaptive_solve(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,
     LIS_VECTOR x,double tol,LIS_INT limit,lis_adaptive_report *r)
 {
-    int i,reduced,err;
+    int i,reduced,err,accepted;
     if(!s || !A || !b || !x || !r || b==x || !b->value || !x->value ||
        b->value==x->value || b->label!=LIS_LABEL_VECTOR || x->label!=LIS_LABEL_VECTOR ||
        A->label!=LIS_LABEL_MATRIX || A->nprocs!=1 || A->n!=A->gn ||
@@ -619,8 +655,12 @@ LIS_INT lis_adaptive_solve(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,
         !isfinite(A->value[i]))return LIS_ERR_ILL_ARG;
     if(s->modes && s->modes_n!=A->n)return LIS_ERR_ILL_ARG;
     memset(r,0,sizeof(*r));
-    s->budget=limit;
     r->relative_residual=r->initial_residual=r->mixed_residual=HUGE_VAL;
+    if(s->flags&LIS_ADAPT_EARLY_EXIT){
+        err=early_exit(A,b,x,tol,r,&accepted);
+        if(err || accepted)return err;
+    }
+    s->budget=limit;
     reduced=(s->flags&LIS_ADAPT_CONDENSE) && condense(s,A,r);
     err=attempt(s,A,b,x,tol,limit,reduced,r);
     if(reduced && (err==LIS_BREAKDOWN || err==LIS_MAXITER)){
