@@ -174,14 +174,15 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
 	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
 	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testadaptive$(EXEEXT) testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testadaptive$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -610,9 +611,12 @@ am_testabi_OBJECTS = testabi.$(OBJEXT)
 testabi_OBJECTS = $(am_testabi_OBJECTS)
 testabi_LDADD = $(LDADD)
 testabi_DEPENDENCIES =
+am_testadaptive_OBJECTS = testadaptive.$(OBJEXT)
+testadaptive_OBJECTS = $(am_testadaptive_OBJECTS)
+am__DEPENDENCIES_1 =
+testadaptive_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testbicgstablinit_OBJECTS = testbicgstablinit.$(OBJEXT)
 testbicgstablinit_OBJECTS = $(am_testbicgstablinit_OBJECTS)
-am__DEPENDENCIES_1 =
 testbicgstablinit_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testblockgram_OBJECTS = testblockgram.$(OBJEXT)
 testblockgram_OBJECTS = $(am_testblockgram_OBJECTS)
@@ -656,10 +660,6 @@ testcomposite_core_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testcondense_core_OBJECTS = testcondense_core.$(OBJEXT)
 testcondense_core_OBJECTS = $(am_testcondense_core_OBJECTS)
 testcondense_core_DEPENDENCIES = $(am__DEPENDENCIES_1)
-am_testadaptive_OBJECTS = testadaptive.$(OBJEXT)
-testadaptive_OBJECTS = $(am_testadaptive_OBJECTS)
-testadaptive_DEPENDENCIES = $(am__DEPENDENCIES_1)
-
 am_testcondense_lis_OBJECTS = testcondense_lis.$(OBJEXT)
 testcondense_lis_OBJECTS = $(am_testcondense_lis_OBJECTS)
 testcondense_lis_DEPENDENCIES = $(am__DEPENDENCIES_1)
@@ -1273,7 +1273,8 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/test_opencl_fp32_mpi.Po \
 	./$(DEPDIR)/test_opencl_fp32_precon_native.Po \
 	./$(DEPDIR)/test_opencl_mpi.Po ./$(DEPDIR)/testabi.Po \
-	./$(DEPDIR)/testbicgstablinit.Po ./$(DEPDIR)/testblockgram.Po \
+	./$(DEPDIR)/testadaptive.Po ./$(DEPDIR)/testbicgstablinit.Po \
+	./$(DEPDIR)/testblockgram.Po \
 	./$(DEPDIR)/testblockorthogonal.Po \
 	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testbreakretry.Po \
 	./$(DEPDIR)/testcapabilities.Po \
@@ -1282,7 +1283,6 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testcomponentnullspace.Po \
 	./$(DEPDIR)/testcomposite_core.Po \
 	./$(DEPDIR)/testcondense_core.Po \
-	./$(DEPDIR)/testadaptive.Po \
 	./$(DEPDIR)/testcondense_lis.Po \
 	./$(DEPDIR)/testcondense_oom.Po \
 	./$(DEPDIR)/testcsrtransposeoom.Po ./$(DEPDIR)/testdiagonal.Po \
@@ -1460,13 +1460,14 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(test_opencl_fp32_mpi_SOURCES) \
 	$(test_opencl_fp32_precon_native_SOURCES) \
 	$(test_opencl_mpi_SOURCES) $(testabi_SOURCES) \
-	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
-	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
-	$(testbreakretry_SOURCES) $(testcapabilities_SOURCES) \
-	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
-	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
+	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
+	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
+	$(testblockrank_SOURCES) $(testbreakretry_SOURCES) \
+	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
+	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
+	$(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
-	$(testadaptive_SOURCES) $(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
+	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(testcsrtransposeoom_SOURCES) $(testdiagonal_SOURCES) \
 	$(testeigenbreakdown_SOURCES) $(testesolverselection_SOURCES) \
 	$(testesubspaceretry_SOURCES) testexactnullspace.c \
@@ -1581,13 +1582,14 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(am__test_opencl_fp32_mpi_SOURCES_DIST) \
 	$(am__test_opencl_fp32_precon_native_SOURCES_DIST) \
 	$(am__test_opencl_mpi_SOURCES_DIST) $(testabi_SOURCES) \
-	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
-	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
-	$(testbreakretry_SOURCES) $(testcapabilities_SOURCES) \
-	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
-	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
+	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
+	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
+	$(testblockrank_SOURCES) $(testbreakretry_SOURCES) \
+	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
+	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
+	$(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
-	$(testadaptive_SOURCES) $(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
+	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(am__testcsrtransposeoom_SOURCES_DIST) \
 	$(testdiagonal_SOURCES) $(testeigenbreakdown_SOURCES) \
 	$(testesolverselection_SOURCES) $(testesubspaceretry_SOURCES) \
@@ -2304,16 +2306,17 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testmfamgfineagg$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
 	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testadaptive$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
-	testca_mfamg_profiles.sh testcondense_differential.sh \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testadaptive$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
+	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -2384,7 +2387,6 @@ testcomposite_core_SOURCES = testcomposite_core.c
 testcomposite_core_LDADD = $(LDADD) -lm
 testadaptive_SOURCES = testadaptive.c
 testadaptive_LDADD = $(LDADD) -lm
-
 testcondense_lis_SOURCES = testcondense_lis.c
 testcondense_lis_LDADD = $(LDADD) -lm
 testuserbicgstabl_SOURCES = testuserbicgstabl.c
@@ -2870,6 +2872,10 @@ testabi$(EXEEXT): $(testabi_OBJECTS) $(testabi_DEPENDENCIES) $(EXTRA_testabi_DEP
 	@rm -f testabi$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testabi_OBJECTS) $(testabi_LDADD) $(LIBS)
 
+testadaptive$(EXEEXT): $(testadaptive_OBJECTS) $(testadaptive_DEPENDENCIES) $(EXTRA_testadaptive_DEPENDENCIES) 
+	@rm -f testadaptive$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testadaptive_OBJECTS) $(testadaptive_LDADD) $(LIBS)
+
 testbicgstablinit$(EXEEXT): $(testbicgstablinit_OBJECTS) $(testbicgstablinit_DEPENDENCIES) $(EXTRA_testbicgstablinit_DEPENDENCIES) 
 	@rm -f testbicgstablinit$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testbicgstablinit_OBJECTS) $(testbicgstablinit_LDADD) $(LIBS)
@@ -2917,10 +2923,6 @@ testcomposite_core$(EXEEXT): $(testcomposite_core_OBJECTS) $(testcomposite_core_
 testcondense_core$(EXEEXT): $(testcondense_core_OBJECTS) $(testcondense_core_DEPENDENCIES) $(EXTRA_testcondense_core_DEPENDENCIES) 
 	@rm -f testcondense_core$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testcondense_core_OBJECTS) $(testcondense_core_LDADD) $(LIBS)
-
-testadaptive$(EXEEXT): $(testadaptive_OBJECTS) $(testadaptive_DEPENDENCIES) $(EXTRA_testadaptive_DEPENDENCIES)
-	@rm -f testadaptive$(EXEEXT)
-	$(AM_V_CCLD)$(LINK) $(testadaptive_OBJECTS) $(testadaptive_LDADD) $(LIBS)
 
 testcondense_lis$(EXEEXT): $(testcondense_lis_OBJECTS) $(testcondense_lis_DEPENDENCIES) $(EXTRA_testcondense_lis_DEPENDENCIES) 
 	@rm -f testcondense_lis$(EXEEXT)
@@ -3551,6 +3553,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32_precon_native.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_mpi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testabi.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testadaptive.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbicgstablinit.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockgram.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockorthogonal.Po@am__quote@ # am--include-marker
@@ -3563,7 +3566,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcomponentnullspace.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcomposite_core.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondense_core.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testadaptive.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondense_lis.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondense_oom.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcsrtransposeoom.Po@am__quote@ # am--include-marker
@@ -4954,7 +4956,6 @@ testadaptive.log: testadaptive$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
-
 testcondense_lis.log: testcondense_lis$(EXEEXT)
 	@p='testcondense_lis$(EXEEXT)'; \
 	b='testcondense_lis'; \
@@ -5299,6 +5300,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/test_opencl_fp32_precon_native.Po
 	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
+	-rm -f ./$(DEPDIR)/testadaptive.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
@@ -5311,7 +5313,6 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testcomponentnullspace.Po
 	-rm -f ./$(DEPDIR)/testcomposite_core.Po
 	-rm -f ./$(DEPDIR)/testcondense_core.Po
-	-rm -f ./$(DEPDIR)/testadaptive.Po
 	-rm -f ./$(DEPDIR)/testcondense_lis.Po
 	-rm -f ./$(DEPDIR)/testcondense_oom.Po
 	-rm -f ./$(DEPDIR)/testcsrtransposeoom.Po
@@ -5549,6 +5550,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/test_opencl_fp32_precon_native.Po
 	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
+	-rm -f ./$(DEPDIR)/testadaptive.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
@@ -5561,7 +5563,6 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testcomponentnullspace.Po
 	-rm -f ./$(DEPDIR)/testcomposite_core.Po
 	-rm -f ./$(DEPDIR)/testcondense_core.Po
-	-rm -f ./$(DEPDIR)/testadaptive.Po
 	-rm -f ./$(DEPDIR)/testcondense_lis.Po
 	-rm -f ./$(DEPDIR)/testcondense_oom.Po
 	-rm -f ./$(DEPDIR)/testcsrtransposeoom.Po
