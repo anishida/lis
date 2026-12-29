@@ -493,6 +493,19 @@ CG feedback is opt-in and does not change the default refresh policy or
 the caller's responsibility to ensure SPD and a suitable preconditioner.
 Other CG convergence criteria are not supported by this policy.
 
+Feedback pays off when the stiffness changes slowly. After an abrupt change the
+solve first spends iterations on the old hierarchy and only then refreshes it.
+CG times for a solid with 59049 unknowns, eight stiffness changes and two
+OpenMP threads:
+
+| Change per step | Default refresh | Feedback |
+|---|---|---|
+| 3% of the elements | 2.20 s | 0.95 s |
+| all elements by up to 3% | 2.22 s | 0.97 s |
+| another fifth of the model 100 times softer | 3.20 s | 5.58 s |
+
+Keep the default refresh when most steps change the stiffness abruptly.
+
 ## Single precision cycle
 
 The V-cycle on the CPU runs with binary32 copies of the matrix values. Setup,
