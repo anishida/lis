@@ -1344,6 +1344,7 @@ PUBLIC :: lis_solver_prepare_amg_coarse_basis
 PUBLIC :: lis_solver_prepare_amg_coarse_basis_ex
 PUBLIC :: lis_solver_prepare_amg_rigid_body_basis
 PUBLIC :: lis_solver_prepare_amg_shell_basis
+PUBLIC :: lis_solver_enrich_mfamg_basis
 PUBLIC :: lis_solver_get_nullspace_dim
 PUBLIC :: lis_solver_copy_nullspace_vector
 PUBLIC :: lis_solver_build_nullspace_lift
@@ -5054,6 +5055,19 @@ INTERFACE
     TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_prepare_amg_shell_basis
+
+  FUNCTION lis_solver_enrich_mfamg_basis(A, solver, correction, &
+      iteration_budget, max_modes, relative_tolerance) &
+    RESULT(ans) BIND(C, NAME="lis_solver_enrich_mfamg_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    TYPE(LIS_VECTOR), VALUE :: correction
+    INTEGER(LIS_INT), VALUE :: iteration_budget
+    INTEGER(LIS_INT), VALUE :: max_modes
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_enrich_mfamg_basis
 
   FUNCTION lis_solver_get_nullspace_dim(solver, nvec) &
     RESULT(ans) BIND(C, NAME="lis_solver_get_nullspace_dim")
