@@ -363,6 +363,9 @@ extern "C" {
 #define LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN 1
 #define LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC 2
 #define LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP 3
+/* With AUTO + positive MFAMG age and budget, refresh on the next value
+ * change instead of repeating an already certified expensive solve. */
+#define LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK 4
 
 #define LIS_MATRIX_ASSEMBLING 0
 #define LIS_MATRIX_CSR 1

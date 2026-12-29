@@ -1221,7 +1221,8 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
        solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
        solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE ||
        solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
-       solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
+       (solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R &&
+        solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_B) ||
        solver->monitor || solver->convergence || solver->nullspace_dim ||
        solver->left_nullspace_dim || lis_opencl_near_nullspace_blocks(solver) ||
        solver->precision!=LIS_PRECISION_DOUBLE ||
@@ -1317,7 +1318,8 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
        solver->options[LIS_OPTIONS_ADDS] || solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
        solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE ||
        solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
-       solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
+       (solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R &&
+        solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_B) ||
        solver->monitor || solver->convergence || solver->nullspace_dim ||
        solver->left_nullspace_dim || lis_opencl_near_nullspace_blocks(solver) ||
        solver->precision!=LIS_PRECISION_DOUBLE || A->matrix_type!=LIS_MATRIX_CSR ||
@@ -1496,7 +1498,8 @@ static int lis_opencl_try_mpi_recycle(LIS_SOLVER solver,LIS_VECTOR r,lis_opencl_
        precon==solver->precon->precon_type && (precon==LIS_PRECON_TYPE_NONE || precon==LIS_PRECON_TYPE_JACOBI) &&
        !solver->options[LIS_OPTIONS_ADDS] && solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
        solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE && !solver->options[LIS_OPTIONS_MAXITER_NO_IMP] &&
-       solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+       (solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R ||
+        solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B) &&
        !solver->monitor && !solver->convergence && !solver->nullspace_dim &&
        !solver->left_nullspace_dim && !solver->near_nullspace_dim && solver->precision==LIS_PRECISION_DOUBLE &&
        A->matrix_type==LIS_MATRIX_CSR && !A->is_splited && A->np>=A->n &&

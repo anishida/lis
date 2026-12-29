@@ -194,6 +194,7 @@ static void lis_mfamg_galerkin_work_free(struct LIS_MFAMG_GALERKIN_WORK *w)
 
 struct LIS_MFAMG_STRUCT
 {
+    LIS_MFAMG_FEEDBACK feedback;
     LIS_INT nlevels;
     LIS_INT half_mode;
     LIS_INT level_capacity;
@@ -14158,6 +14159,11 @@ static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
     return 1;
 }
 #endif
+
+LIS_MFAMG_FEEDBACK *lis_precon_mfamg_feedback(LIS_PRECON precon)
+{
+    return precon && precon->mfamg ? &precon->mfamg->feedback : NULL;
+}
 
 /* Refreshes since the last full setup, -1 without smoothed aggregation. */
 LIS_INT lis_precon_mfamg_sa_refreshes(LIS_PRECON precon)

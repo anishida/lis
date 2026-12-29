@@ -417,7 +417,7 @@ static int check_eisenstat_walker_solvers(void)
 {
     static const char *names[] = {"cg","bicgstab","tfqmr","gmres","jacobi",
         "gs","sor","fgmres","minres","gcrodr","fgcrodr"};
-    static const int rhs_norm[] = {1,1,0,0,0,0,0,0,0,0,0};
+    static const int rhs_norm[] = {1,1,0,1,0,0,0,1,0,1,1};
     LIS_SOLVER s = NULL;
     LIS_MATRIX A = NULL;
     LIS_VECTOR b = NULL, x = NULL, r = NULL;
@@ -519,6 +519,76 @@ done:
     if (A) lis_matrix_destroy(A);
     return failed;
 #undef EW_CHECK
+}
+
+/* -conv_cond nrm2_b in the GMRES family: the same result as NRM2_R from zero,
+ * the target relative to b from a warm start, also across restarts and with a
+ * recycled space, and no work for a guess that is good enough. */
+static int check_rhs_relative_krylov(void)
+{
+    static const char *names[] = {"gmres","fgmres","gcrodr","fgcrodr",
+        "fgcrodr -fgcrodr_k 3 -fgcrodr_intra 1"};
+    LIS_SOLVER s = NULL;
+    LIS_MATRIX A = NULL;
+    LIS_VECTOR b = NULL, x = NULL, r = NULL, e = NULL;
+    LIS_REAL rn, bn, resid;
+    LIS_INT n = 400, is, ie, row, status, iter[4];
+    char text[160];
+    int i = 0, k, failed = 1;
+#define RB_CHECK(c) do { if (!(c)) { fprintf(stderr,"nrm2_b %s failure at %d: %s\n",names[i],__LINE__,#c); goto done; } } while (0)
+    RB_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,n));
+    RB_CHECK(!lis_matrix_get_range(A,&is,&ie));
+    for (row = is; row < ie; row++) {
+        RB_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row,2.05,A));
+        if (row > 0) RB_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row-1,-1.02,A));
+        if (row < n-1) RB_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,row,row+1,-1.0,A));
+    }
+    RB_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    RB_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&r) && !lis_vector_duplicate(A,&e));
+    for (row = is; row < ie; row++)
+        RB_CHECK(!lis_vector_set_value(LIS_INS_VALUE,row,1.0+(row*7)%5,e));
+    RB_CHECK(!lis_matvec(A,e,b) && !lis_vector_nrm2(b,&bn));
+    for (i = 0; i < (int)(sizeof(names)/sizeof(names[0])); i++) {
+        for (k = 0; k < 4; k++) {
+            /* 0: NRM2_R from zero, 1: NRM2_B from zero, 2: warm, 3: solved */
+            RB_CHECK(!lis_solver_create(&s));
+            sprintf(text,"-i %s -p jacobi -restart 20 -tol 1e-6 -maxiter 5000 -conv_cond %s -initx_zeros %s",
+                    names[i],k ? "nrm2_b" : "nrm2_r",k < 2 ? "true" : "false");
+            RB_CHECK(!lis_solver_set_option(text,s));
+            if (strstr(names[i],"fgcrodr"))
+                RB_CHECK(!lis_solver_set_option("-fgcrodr_projected_relative 1",s));
+            for (row = is; row < ie; row++) {
+                double v = 1.0+(row*7)%5;
+                if (k == 2) v *= 1.0+1e-3*((row*3)%7);
+                if (k == 3) v *= 1.0+1e-9*((row*3)%7);
+                RB_CHECK(!lis_vector_set_value(LIS_INS_VALUE,row,v,x));
+            }
+            RB_CHECK(!lis_solve(A,b,x,s));
+            RB_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
+            RB_CHECK(!lis_solver_get_iter(s,&iter[k]) && !lis_solver_get_residualnorm(s,&resid));
+            RB_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r) && !lis_vector_nrm2(r,&rn));
+            RB_CHECK((double)rn <= 1e-6*(1+1e-10)*(double)bn);
+            RB_CHECK(fabs((double)resid-(double)rn/(double)bn) <= 1e-9);
+            lis_solver_destroy(s); s = NULL;
+        }
+        printf("nrm2_b %s: iterations %d %d %d %d\n",names[i],(int)iter[0],(int)iter[1],(int)iter[2],(int)iter[3]);
+        RB_CHECK(iter[1] == iter[0] && 4*iter[2] < 3*iter[0] && iter[3] <= 1);
+        RB_CHECK(!lis_solver_create(&s));
+        sprintf(text,"-i %s -p jacobi -conv_cond nrm1_b",names[i]);
+        RB_CHECK(!lis_solver_set_option(text,s) && lis_solve(A,b,x,s) == LIS_ERR_ILL_ARG);
+        lis_solver_destroy(s); s = NULL;
+    }
+    failed = 0;
+done:
+    if (s) lis_solver_destroy(s);
+    if (e) lis_vector_destroy(e);
+    if (r) lis_vector_destroy(r);
+    if (x) lis_vector_destroy(x);
+    if (b) lis_vector_destroy(b);
+    if (A) lis_matrix_destroy(A);
+    return failed;
+#undef RB_CHECK
 }
 
 static int check_eisenstat_walker(void)
@@ -2218,6 +2288,7 @@ cleanup:
 
 	failed |= check_eisenstat_walker();
 	failed |= check_eisenstat_walker_solvers();
+	failed |= check_rhs_relative_krylov();
 	failed |= check_eisenstat_walker_reuse();
 	failed |= check_adaptive_ilutp();
 	failed |= check_adaptive_ilutp_pilot();

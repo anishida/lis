@@ -50,17 +50,19 @@ An increase in the norm can loosen the tolerance. The driver remains
 responsible for stagnation, failed linear solves and load cutbacks.
 
 The target is ||rhs - J d||_2 <= eta ||rhs||_2 even with a warm start.
-Solvers that implement LIS_CONV_COND_NRM2_B use it. GMRES, FGMRES, GCRO-DR,
-FGCRO-DR, MINRES, TFQMR, Jacobi, Gauss-Seidel and SOR implement only
-LIS_CONV_COND_NRM2_R. They use it with a zero initial guess (the default),
+Solvers that implement LIS_CONV_COND_NRM2_B use it. These now include GMRES,
+FGMRES, GCRO-DR and FGCRO-DR in the default precision, so a good initial guess
+saves iterations with them too. MINRES, TFQMR, Jacobi, Gauss-Seidel and SOR
+implement only LIS_CONV_COND_NRM2_R. They use it with a zero initial guess (the default),
 where both tests are the same. With `-initx_zeros false` the setter returns
 LIS_ERR_NOT_IMPLEMENTED for them.
 
 lis_solve_sequence keeps the supplied x whenever its residual is smaller than
-||rhs||, whatever `-initx_zeros` says. NRM2_R is then relative to that smaller
-residual, so the solve is stricter than requested, never looser. From a nearly
-exact x the target can be below rounding error and the solver runs to its
-iteration limit. Zero the correction before each call, as above.
+||rhs||, whatever `-initx_zeros` says. NRM2_B is not affected. NRM2_R is then
+relative to that smaller residual, so the solve is stricter than requested,
+never looser. From a nearly exact x the target can be below rounding error and
+the solver runs to its iteration limit. For the solvers limited to NRM2_R zero
+the correction before each call, as above.
 
 Select the solver and the initial guess before calling the setter, and call it
 again after changing either. Custom convergence callbacks and solver scaling

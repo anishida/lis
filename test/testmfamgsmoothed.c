@@ -700,6 +700,78 @@ done:
     return ok;
 }
 
+/* Feedback policy with smoothed aggregation. A small change keeps the
+ * hierarchy. A large one gives the solve up early, refreshes the hierarchy in
+ * the same call and continues from x, from zero or from a warm start. */
+static int feedback(const char *cond)
+{
+#ifndef USE_MPI
+    LIS_MATRIX A=grid(12,0,0);
+    LIS_VECTOR b=NULL,x=NULL,r=NULL,t=NULL,z[3]={NULL};
+    LIS_SOLVER s=NULL;
+    LIS_INT maxiter,status;
+    int i,j,q,step,ok=0;
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&r));
+    CHECK(!lis_vector_duplicate(A,&t));
+    for(i=0;i<A->n;++i) t->value[i]=1.+(i*7)%5;
+    for(q=0;q<3;++q) {
+        CHECK(!lis_vector_duplicate(A,&z[q]));
+        for(i=0;i<A->n;++i) z[q]->value[i]=i%3==q;
+    }
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i fgmres -restart 40 -p mfamg -mfamg_block_size 3 "
+        "-mfamg_smoothed_aggregation 2 -tol 1e-8 -maxiter 400 -scale none",s));
+    CHECK(!lis_solver_set_option(cond,s));
+    CHECK(!lis_solver_set_near_nullspace(s,3,z));
+    CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+    CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,8,400));
+    CHECK(!lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK));
+    maxiter=s->options[LIS_OPTIONS_MAXITER];
+    for(step=0;step<5;++step) {
+        const int large=step==2 || step==4;
+        LIS_REAL rn,bn;
+        if(step) { /* stiffness of the couplings of half the grid */
+            static const double k[5]={1.,1.01,.01,.0101,1.};
+            for(i=0;i<A->n;++i) {
+                double sum=.01;
+                int diag=-1;
+                for(j=A->ptr[i];j<A->ptr[i+1];++j) {
+                    int c=A->index[j];
+                    if(c==i) diag=j;
+                    if(c/3==i/3) continue;
+                    A->value[j]=i<A->n/2 || c<A->n/2?-k[step]:-1.;
+                    sum-=A->value[j];
+                }
+                A->value[diag]=sum;
+            }
+            CHECK(!lis_matrix_mark_values_changed(A));
+        }
+        CHECK(!lis_matvec(A,t,b));
+        for(i=0;i<A->n;++i) x->value[i]=step<4?0.:.9*t->value[i]; /* 4: warm start */
+        CHECK(!lis_solve_sequence(A,b,x,s) && !lis_solver_get_status(s,&status) && status==0);
+        CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.,r));
+        CHECK(!lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn<=1e-8*bn);
+        CHECK(s->sequence_diag_attempts==(large?2:1) && s->sequence_diag_precon_rebuilds==0);
+        CHECK(s->sequence_diag_first_retcode==(large?LIS_MAXITER:LIS_SUCCESS));
+        CHECK(s->sequence_precon_age==(step==1 || step==3));
+        CHECK(s->iter<40);
+        CHECK(s->options[LIS_OPTIONS_MAXITER]==maxiter && s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]==1e-8);
+    }
+    ok=1;
+done:
+    if(s) lis_solver_destroy(s);
+    for(q=0;q<3;++q) if(z[q]) lis_vector_destroy(z[q]);
+    if(r) lis_vector_destroy(r);
+    if(t) lis_vector_destroy(t);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    lis_matrix_destroy(A);
+    return ok;
+#else
+    return 1;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     int ok=1,d;
@@ -721,6 +793,7 @@ int main(int argc,char **argv)
     ok&=thin(1.,16);
     ok&=thin(.2,35);
     ok&=slow();
+    ok&=feedback("-conv_cond nrm2_r") & feedback("-conv_cond nrm2_b");
     ok&=single();
     ok&=device_cache(0) & device_cache(1);
     ok&=refusals();
