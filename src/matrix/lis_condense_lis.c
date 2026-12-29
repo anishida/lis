@@ -110,6 +110,7 @@ static lis_sc_status read_lis_csr(LIS_MATRIX A, lis_sc_csr *view){
     if(!rp||!ci||!v||!scratch){st=LIS_SC_OUT_OF_MEMORY;goto fail;}
     for(i=0;i<n;i++){
         size_t length=(size_t)(A->ptr[i+1]-A->ptr[i]);
+        int sorted=1;
         for(k=0;k<length;k++){
             size_t pos=(size_t)A->ptr[i]+k;
             if(A->index[pos]<0 || (size_t)A->index[pos]>=n){
@@ -120,8 +121,9 @@ static lis_sc_status read_lis_csr(LIS_MATRIX A, lis_sc_csr *view){
             }
             scratch[k].col=(size_t)A->index[pos];
             scratch[k].value=(double)A->value[pos];
+            if(k && scratch[k].col<=scratch[k-1].col)sorted=0;
         }
-        qsort(scratch,length,sizeof(*scratch),sc_lis_entry_compare);
+        if(!sorted)qsort(scratch,length,sizeof(*scratch),sc_lis_entry_compare);
         for(k=0;k<length;k++){
             if(count>rp[i] && ci[count-1]==scratch[k].col){
                 v[count-1]+=scratch[k].value;
