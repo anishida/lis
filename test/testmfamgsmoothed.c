@@ -603,6 +603,13 @@ static int thin(double hz,int limit,int shell)
         CHECK(!lis_solver_set_option("-i fgmres -restart 60",s));
         CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
         CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,4,500));
+#ifdef USE_MPI
+        /* Adaptive AUTO is serial-only, even for a single MPI rank. */
+        lis_vector_set_all(0.,x);
+        CHECK(lis_solve_sequence(A,b1,x,s)==LIS_ERR_NOT_IMPLEMENTED);
+        ok=1;
+        goto done;
+#endif
     }
     for(step=0;step<(shell==2 || shell==4?4:2);++step) {
         double r=0,bn=0;
