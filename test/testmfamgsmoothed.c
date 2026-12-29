@@ -492,12 +492,12 @@ done:
     return ok;
 }
 
-/* Thin plate of bricks, two through the thickness, clamped at one end, six
- * rigid body modes. The nodes through the thickness are smoothed together, so
- * thin elements cost few more steps than thick ones, also after a refresh. */
-static int thin(double hz,int limit)
+/* Thin plate clamped at one end. Keep the two-layer rigid mode tests and
+ * exercise the shell basis with one HEX8 through the thickness. */
+static int thin(double hz,int limit,int shell,const char *method)
 {
-    enum { NX=24,NY=12,NZ=2 };
+    enum { NX=24,NY=12 };
+    const int NZ=shell?1:2;
     const double h[3]={1,1,hz},gp=0.577350269189626;
     int nn=(NX+1)*(NY+1)*(NZ+1),n=3*nn,g,a,b,i,j,k,q,ok=0,step;
     double ke[24][24]={{0}},*full=calloc((size_t)n*81,sizeof(double));
@@ -506,6 +506,10 @@ static int thin(double hz,int limit)
     LIS_MATRIX A=NULL;
     LIS_VECTOR b1=NULL,x=NULL,z[6]={NULL};
     LIS_SOLVER s=NULL;
+    double *xyz=NULL;
+    int64_t *eq=NULL;
+    int32_t *cls=NULL;
+    LIS_INT *pair=NULL;
     CHECK(full!=NULL);
     for(g=0;g<8;++g) {              /* E=1, nu=0.3 */
         const double lame=0.3/(1.3*0.4),mu=1/2.6;
@@ -547,24 +551,102 @@ static int thin(double hz,int limit)
     }
     CHECK(!lis_matrix_set_csr(nnz,ptr,idx,val,A) && !lis_matrix_assemble(A));
     CHECK(!lis_vector_duplicate(A,&b1) && !lis_vector_duplicate(A,&x));
+    lis_vector_set_all(0.,b1);
     CHECK(!lis_solver_create(&s));
     CHECK(!lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 3 -mfamg_smoothed_aggregation 2 "
                                  "-tol 1e-6 -maxiter 500 -projected_maxiter 0",s));
-    for(q=0;q<6;++q) { CHECK(!lis_vector_duplicate(A,&z[q]));lis_vector_set_all(0.,z[q]); }
+    if(!shell)for(q=0;q<6;++q) { CHECK(!lis_vector_duplicate(A,&z[q]));lis_vector_set_all(0.,z[q]); }
     for(i=0;i<=NX;++i) for(j=0;j<=NY;++j) for(k=0;k<=NZ;++k) {
         int row=3*NODE(i,j,k);
         double c[3]={i-NX/2.,j-NY/2.,(k-NZ/2.)*hz};
-        for(q=0;q<3 && i;++q) {
+        for(q=0;q<3 && i && !shell;++q) {
             z[q]->value[row+q]=1;
             z[3+q]->value[row+(q+1)%3]=-c[(q+2)%3];z[3+q]->value[row+(q+2)%3]=c[(q+1)%3];
         }
         if(i) for(q=0;q<3;++q) b1->value[row+q]=q==2;
     }
-    CHECK(!lis_solver_set_near_nullspace(s,6,z));
-    for(step=0;step<2;++step) {
-        double r=0,bn=0;
+    if(!shell)CHECK(!lis_solver_set_near_nullspace(s,6,z));
+    else{
+        /* Cyclic permutation of axes, translated origin, scaled normal. */
+        const double normal[3]={5,0,0},zero[3]={0},origin[3]={2,-1,4};
+        LIS_AMG_BASIS_DIAGNOSTICS diag;
+        LIS_INT dim;
+        xyz=malloc(3*nn*sizeof(*xyz));eq=malloc(n*sizeof(*eq));
+        cls=malloc(n*sizeof(*cls));pair=malloc(n*sizeof(*pair));
+        CHECK(xyz && eq && cls && pair);
+        for(i=0;i<=NX;i++)for(j=0;j<=NY;j++)for(k=0;k<=NZ;k++){
+            int node=NODE(i,j,k);
+            xyz[3*node]=origin[0]+(k-.5)*hz;
+            xyz[3*node+1]=origin[1]+i-NX*.5;
+            xyz[3*node+2]=origin[2]+j-NY*.5;
+            for(q=0;q<3;q++){
+                int row=3*node+q;
+                eq[row]=node;cls[row]=i?(q+1)%3:LIS_AMG_DOF_EXCLUDED;
+                pair[row]=node/2;
+            }
+        }
+        CHECK(!lis_solver_set_option("-mfamg_block_size 6",s));
+        CHECK(!lis_solver_set_mfamg_node_map(s,n,pair));
+        if(shell>=2){
+            CHECK(!lis_solver_prepare_amg_rigid_body_basis(A,s,nn,xyz,eq,cls,origin,1e-10,&diag));
+            CHECK(!lis_solver_set_mfamg_node_map(s,n,pair));
+        }else{
+            CHECK(!lis_solver_prepare_amg_shell_basis(A,s,nn,xyz,eq,cls,origin,normal,1e-10,&diag));
+            CHECK(diag.input_count==9 && diag.accepted_count==9);
+            CHECK(lis_solver_prepare_amg_shell_basis(A,s,nn,xyz,eq,cls,origin,zero,1e-10,NULL)==LIS_ERR_ILL_ARG);
+            CHECK(lis_solver_prepare_amg_shell_basis(A,s,nn,xyz,eq,cls,origin,NULL,1e-10,NULL)==LIS_ERR_ILL_ARG);
+            cls[n-1]=LIS_AMG_DOF_RX;
+            CHECK(lis_solver_prepare_amg_shell_basis(A,s,nn,xyz,eq,cls,origin,normal,1e-10,NULL)==LIS_ERR_ILL_ARG);
+            CHECK(!lis_solver_get_amg_coarse_basis_dim(s,&dim) && dim==9);
+        }
+        CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
+    }
+    if(method) CHECK(!lis_solver_set_option(method,s));
+    if(shell==4) {
+        CHECK(!lis_solver_set_option("-i fgmres -restart 60",s));
+        CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+        CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,4,500));
+#ifdef USE_MPI
+        /* Adaptive AUTO is serial-only, even for a single MPI rank. */
         lis_vector_set_all(0.,x);
-        CHECK(!lis_solve_sequence(A,b1,x,s));
+        CHECK(lis_solve_sequence(A,b1,x,s)==LIS_ERR_NOT_IMPLEMENTED);
+        ok=1;
+        goto done;
+#endif
+    }
+    for(step=0;step<(shell==2 || shell==4?4:2);++step) {
+        double r=0,bn=0;
+        if(step==2)
+            for(i=1;i<=NX;i++)for(j=0;j<=NY;j++)for(k=0;k<=NZ;k++)
+                b1->value[3*NODE(i,j,k)+2]+=0.2*j/NY;
+        lis_vector_set_all(0.,x);
+        if(shell==3 && step){
+            LIS_INT result;
+            LIS_VECTOR *old=s->amg_coarse_basis;
+            CHECK(lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,-1,0,&result)==LIS_ERR_ILL_ARG);
+            /* A numerical failure retries once, even if both solves fail. */
+            CHECK(!lis_solver_set_option("-maxiter 1",s));
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,0,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_RETRIED && s->retcode==LIS_MAXITER);
+            CHECK(s->amg_coarse_basis==old && s->amg_coarse_basis_dim==6);
+            CHECK(s->sequence_diag_initial_residual==s->sequence_diag_rhs_norm);
+            CHECK(!lis_solver_set_option("-maxiter 500",s));
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,1,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_RESTORED && s->retcode==LIS_SUCCESS);
+            CHECK(s->amg_coarse_basis==old && !s->sequence_precon);
+            CHECK(s->sequence_true_residual_valid && s->sequence_true_relative_residual<=1e-6);
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,limit,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_ACCEPTED && s->amg_coarse_basis_dim==7);
+            lis_vector_set_all(0.,x);
+            CHECK(!lis_solve_sequence_mfamg_trial(A,b1,x,s,z[0],1e-6,limit,0,&result));
+            CHECK(result==LIS_MFAMG_TRIAL_SKIPPED && s->amg_coarse_basis_dim==7);
+        }else CHECK(!lis_solve_sequence(A,b1,x,s));
+        if(shell==3 && !step){
+            CHECK(!lis_vector_duplicate(A,&z[0]));
+            CHECK(!lis_vector_copy(x,z[0]));
+        }
         lis_solver_get_iter(s,&iter);lis_solver_get_status(s,&status);
         printf("thin hz=%g step=%d: %d iterations\n",hz,step,(int)iter);
         CHECK(status==0 && iter<=limit);
@@ -574,8 +656,38 @@ static int thin(double hz,int limit)
             r=hypot(r,t);bn=hypot(bn,b1->value[i]);
         }
         CHECK(r<=2e-6*bn);
+        if(shell==2){
+            LIS_PRECON cached=s->sequence_precon;
+            LIS_INT dim;
+            CHECK(cached && iter>1);
+            CHECK(lis_solver_enrich_mfamg_basis(A,s,b1,1,9,1e-5)==LIS_ERR_ILL_ARG);
+            s->sequence_true_residual_valid=LIS_FALSE;
+            CHECK(!lis_solver_enrich_mfamg_basis(A,s,x,1,9,1e-5));
+            s->sequence_true_residual_valid=LIS_TRUE;
+            CHECK(lis_solver_enrich_mfamg_basis(A,s,x,1,17,1e-5)==LIS_ERR_ILL_ARG);
+            CHECK(!lis_solver_enrich_mfamg_basis(A,s,x,iter,8,1e-5));
+            CHECK(!lis_solver_enrich_mfamg_basis(A,s,x,1,6,1e-5));
+            CHECK(s->sequence_precon==cached);
+            CHECK(!lis_solver_enrich_mfamg_basis(A,s,x,1,8,1e-5));
+            CHECK(!lis_solver_get_amg_coarse_basis_dim(s,&dim) && dim==(step<2?7:8));
+            /* Scaling A alone gives the same direction on the second solve. */
+            CHECK(s->sequence_precon==(step%2?cached:NULL));
+            CHECK(s->mfamg_node_map_n==n && !memcmp(s->mfamg_node_map,pair,n*sizeof(*pair)));
+        }
+        if(shell==4) { /* steps 1 and 3 reuse the hierarchy of an older matrix */
+            LIS_INT dim;
+            CHECK(s->sequence_precon_age==step%2);
+            if(step==1) {
+                CHECK(!lis_solver_enrich_mfamg_basis(A,s,x,1,8,1e-5));
+                CHECK(!lis_solver_get_amg_coarse_basis_dim(s,&dim) && dim==7 && !s->sequence_precon);
+            }
+        }
         for(q=0;q<A->nnz;++q) A->value[q]*=1.5;
         CHECK(!lis_matrix_mark_values_changed(A));
+        if(shell==4 && step!=1)
+            CHECK(lis_solver_enrich_mfamg_basis(A,s,x,1,9,1e-5)==LIS_ERR_ILL_ARG);
+        if(shell==2 && step%2)
+            CHECK(lis_solver_enrich_mfamg_basis(A,s,x,1,9,1e-5)==LIS_ERR_ILL_ARG);
     }
 #undef NODE
     ok=1;
@@ -585,7 +697,7 @@ done:
     if(b1) lis_vector_destroy(b1);
     if(x) lis_vector_destroy(x);
     if(A) lis_matrix_destroy(A);
-    free(full);
+    free(xyz);free(eq);free(cls);free(pair);free(full);
     return ok;
 }
 
@@ -829,6 +941,78 @@ done:
     return ok;
 }
 
+/* Feedback policy with smoothed aggregation. A small change keeps the
+ * hierarchy. A large one gives the solve up early, refreshes the hierarchy in
+ * the same call and continues from x, from zero or from a warm start. */
+static int feedback(const char *cond)
+{
+#ifndef USE_MPI
+    LIS_MATRIX A=grid(12,0,0);
+    LIS_VECTOR b=NULL,x=NULL,r=NULL,t=NULL,z[3]={NULL};
+    LIS_SOLVER s=NULL;
+    LIS_INT maxiter,status;
+    int i,j,q,step,ok=0;
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&r));
+    CHECK(!lis_vector_duplicate(A,&t));
+    for(i=0;i<A->n;++i) t->value[i]=1.+(i*7)%5;
+    for(q=0;q<3;++q) {
+        CHECK(!lis_vector_duplicate(A,&z[q]));
+        for(i=0;i<A->n;++i) z[q]->value[i]=i%3==q;
+    }
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i fgmres -restart 40 -p mfamg -mfamg_block_size 3 "
+        "-mfamg_smoothed_aggregation 2 -tol 1e-8 -maxiter 400 -scale none",s));
+    CHECK(!lis_solver_set_option(cond,s));
+    CHECK(!lis_solver_set_near_nullspace(s,3,z));
+    CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+    CHECK(!lis_solver_set_sequence_mfamg_adaptive(s,8,400));
+    CHECK(!lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK));
+    maxiter=s->options[LIS_OPTIONS_MAXITER];
+    for(step=0;step<5;++step) {
+        const int large=step==2 || step==4;
+        LIS_REAL rn,bn;
+        if(step) { /* stiffness of the couplings of half the grid */
+            static const double k[5]={1.,1.01,.01,.0101,1.};
+            for(i=0;i<A->n;++i) {
+                double sum=.01;
+                int diag=-1;
+                for(j=A->ptr[i];j<A->ptr[i+1];++j) {
+                    int c=A->index[j];
+                    if(c==i) diag=j;
+                    if(c/3==i/3) continue;
+                    A->value[j]=i<A->n/2 || c<A->n/2?-k[step]:-1.;
+                    sum-=A->value[j];
+                }
+                A->value[diag]=sum;
+            }
+            CHECK(!lis_matrix_mark_values_changed(A));
+        }
+        CHECK(!lis_matvec(A,t,b));
+        for(i=0;i<A->n;++i) x->value[i]=step<4?0.:.9*t->value[i]; /* 4: warm start */
+        CHECK(!lis_solve_sequence(A,b,x,s) && !lis_solver_get_status(s,&status) && status==0);
+        CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.,r));
+        CHECK(!lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn<=1e-8*bn);
+        CHECK(s->sequence_diag_attempts==(large?2:1) && s->sequence_diag_precon_rebuilds==0);
+        CHECK(s->sequence_diag_first_retcode==(large?LIS_MAXITER:LIS_SUCCESS));
+        CHECK(s->sequence_precon_age==(step==1 || step==3));
+        CHECK(s->iter<40);
+        CHECK(s->options[LIS_OPTIONS_MAXITER]==maxiter && s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]==1e-8);
+    }
+    ok=1;
+done:
+    if(s) lis_solver_destroy(s);
+    for(q=0;q<3;++q) if(z[q]) lis_vector_destroy(z[q]);
+    if(r) lis_vector_destroy(r);
+    if(t) lis_vector_destroy(t);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    lis_matrix_destroy(A);
+    return ok;
+#else
+    return 1;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     int ok=1,d;
@@ -849,9 +1033,18 @@ int main(int argc,char **argv)
     ok&=adaptive_sequence();
     ok&=contact(0,1) & contact(1,1);
     ok&=contact(0,2) & contact(1,2);
-    ok&=thin(1.,16);
-    ok&=thin(.2,35);
+    ok&=thin(1.,16,0,NULL);
+    ok&=thin(.2,35,0,NULL);
+    ok&=thin(.125,32,1,NULL);
+    ok&=thin(.125,32,2,NULL);
+    ok&=thin(.125,32,3,NULL);
+    ok&=thin(.125,32,3,"-i gmres -restart 50");
+    ok&=thin(.125,32,3,"-i fgmres -restart 50");
+    ok&=thin(.125,32,3,"-i gcrodr -restart 50 -gcrodr_keep 4");
+    ok&=thin(.125,32,3,"-i fgcrodr -restart 50 -fgcrodr_k 4 -fgcrodr_intra 1 -fgcrodr_projected_relative 1");
+    ok&=thin(.125,32,4,NULL);   /* learning with a reused hierarchy */
     ok&=slow();
+    ok&=feedback("-conv_cond nrm2_r") & feedback("-conv_cond nrm2_b");
     ok&=single();
     ok&=device_cache(0) & device_cache(1);
     ok&=refusals();

@@ -147,6 +147,136 @@ groups took 0.01 s.
 | the same, hardest of five steps with plasticity | 732 it, 5.9 s | 357 it, 4.1 s |
 | the same, the other four | 106-266 it, 1.0-2.4 s | 75-156 it, 0.9-1.5 s |
 
+## Bending modes for a flat plate
+
+For a flat plate made of displacement-only solid elements, supply one finite,
+nonzero normal and a point near the centre of the midsurface. In the local
+tangent frame the three additional displacement fields are
+`w n - z grad(w)` for `w = x²/2, y²/2, xy`. Here n is the unit normal and z
+is signed distance from the midsurface. These fields describe two bending
+directions and twist. They are interpolation candidates, not exact null vectors.
+Use the rigid body helper for curved surfaces or independent rotational DOFs.
+
+```c
+const double normal[3] = {0, 0, 1};
+LIS_AMG_BASIS_DIAGNOSTICS diag;
+err = lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 6 "
+                            "-mfamg_smoothed_aggregation 2", solver);
+if (!err) err = lis_solver_set_mfamg_node_map(solver, A->n, pair);
+if (!err) err = lis_solver_prepare_amg_shell_basis(A, solver, node_count,
+    xyz, equation_node, dof_class, centre, normal, 1e-10, &diag);
+```
+
+Use a separate physical node index for each face in `equation_node` and
+the same group label for both faces in `pair`. Set clamped rows to
+`LIS_AMG_DOF_EXCLUDED` and use TX, TY or TZ for active rows. The single-process
+helper preserves the node map and filters dependent columns from the nine
+candidates. The tolerance passed here controls rank filtering.
+
+A clamped 48 by 24 by 1 HEX8 plate (7350 unknowns, unit in-plane spacing),
+CG at 1e-6, paired nodes and degree 2 in both cases. Median CPU time of five
+serial runs including hierarchy setup or refresh, excluding assembly and
+candidate preparation. The second solve scales the stiffness by 1.5 and
+starts again from zero.
+
+| thickness | modes | iterations (both solves) | first solve | refreshed solve |
+|---|---|---|---|---|
+| 0.125 | rigid | 48 | 107 ms | 90 ms |
+| 0.125 | rigid + bending | 15 | 96 ms | 83 ms |
+| 0.25 | rigid | 40 | 77 ms | 71 ms |
+| 0.25 | rigid + bending | 13 | 84 ms | 75 ms |
+
+Extra columns increase coarse work. Compare total time and check solver status.
+At thickness 0.0625 on this grid and 0.125 on a 72 by 36 by 1 grid, both
+bases returned LIS_BREAKDOWN at 1e-6. Both passed a separate run at 1e-5.
+
+## Learning from slow solves
+
+For a sequence of related unscaled systems, start with an explicit basis
+(e.g. six rigid modes) and smoothed-aggregation MFAMG. After each successful
+`lis_solve_sequence(A,b,x,solver)`, check the iterative status and read
+diagnostics before calling the optional helper. Use the same matrix and
+unmodified solution vector, before changing values, loads or tolerances.
+
+```c
+err = lis_solver_enrich_mfamg_basis(A, solver, x, 20, 8, 1e-6);
+if (err) return err;
+```
+
+If the solve took more than 20 iterations and the recorded true relative
+residual met tolerance, the helper tries the solution (the Newton correction
+for a tangent system) as one extra interpolation candidate. It needs no
+surface normals. This is snapshot enrichment, not an eigenmode estimate.
+The last argument filters relative linear dependence after two orthogonalization
+passes. The cap of eight includes the initial modes (maximum 16). Increase
+the cap when starting with nine shell modes. No columns are removed.
+
+A new independent column resets the sequence cache and per-call diagnostics.
+The next solve rebuilds the hierarchy. Redundant columns leave the cache
+intact. Read `lis_solver_get_amg_coarse_basis_dim` to check the resulting
+explicit dimension. Restore the original basis when the problem changes.
+The helper also accepts solves that reused an older hierarchy, see
+`lis_solver_set_sequence_mfamg_adaptive`.
+Check status after every solve, including those using learned columns.
+
+On the plate above, six solves from zero with stiffness multiplied by 1.05
+after each step and transverse load 1 + 0.05 step j/24 at row j (step 0 to 5),
+CG tolerance 1e-6. Median total CPU time over five serial runs including
+enrichment and hierarchy builds, excluding assembly.
+
+| thickness | rigid only | up to eight modes | rigid time | enriched time |
+|---|---|---|---|---|
+| 0.125 | 6 × 48 | 48, 32, 14, 14, 14, 14 | 508 ms | 459 ms |
+| 0.25 | 6 × 40 | 40, 30, 14, 15, 14, 14 | 411 ms | 420 ms |
+
+The extra work can outweigh the iteration savings. In a separate run with
+a cap of seven the thinner plate returned LIS_BREAKDOWN on the third solve.
+The measurements cover linear plates only.
+
+## Trying a correction with rollback
+
+For serial, unscaled CG, GMRES, FGMRES, GCRO-DR or FGCRO-DR with
+smoothed-aggregation MFAMG and 1 to 15 explicit basis vectors, save a copy of a previous slow, certified correction in
+`snapshot`. Keep it separate from the next initial guess. For the next
+related system, use this call in place of a normal sequence solve. Do not
+also append the snapshot with `lis_solver_enrich_mfamg_basis`.
+
+```c
+LIS_INT outcome, status;
+err = lis_solve_sequence_mfamg_trial(A, b, x, solver, snapshot,
+                                    1e-6, 50, 0.0, &outcome);
+if (err) return err;
+err = lis_solver_get_status(solver, &status);
+if (err) return err;
+if (status != LIS_SUCCESS) return status;
+```
+
+The example filters dependent directions at relative tolerance 1e-6 and
+allows 50 iterations. Set either cost limit to zero to disable it. The time
+limit in seconds includes candidate preparation and hierarchy setup. Both
+limits are checked after the solve. They do not interrupt it. Choose limits
+from comparable previous solves and allow for rebuilds and timing noise.
+
+| outcome | effect |
+|---|---|
+| LIS_MFAMG_TRIAL_SKIPPED | Dependent snapshot. Solve with the existing basis. |
+| LIS_MFAMG_TRIAL_ACCEPTED | Keep the trial basis and hierarchy after a certified solve within budget. |
+| LIS_MFAMG_TRIAL_RESTORED | Keep a certified over-budget result and restore the old basis. |
+| LIS_MFAMG_TRIAL_RETRIED | On numerical failure or a failed true residual check, restore the original guess and basis and solve once more. |
+
+A restored basis needs a new hierarchy, and recycled directions are dropped.
+With the adaptive MFAMG policy (FGMRES) the new hierarchy is then reused. Hard errors are propagated.
+Diagnostics describe the final solve. Always check both return code and
+status. Only this call is guarded. A later ordinary solve has no retained
+backup. Use default precision without custom setup, monitors, convergence
+callbacks or projected nullspaces.
+
+In five serial runs on the 0.125 plate above, trying the first correction
+at step 2 after two ordinary solves triggered recovery each time. The
+six-mode retry took 48 iterations with a true relative residual of 5.70e-7.
+Median CPU time for that step was 192 ms including the failed trial versus
+98 ms using the original basis directly.
+
 ## New matrix values
 
 `lis_solve_sequence` keeps the hierarchy between solves. After a change of
@@ -302,6 +432,56 @@ setup and three value changes, excluding mesh assembly and basis preparation.
 All 80 solves met the true residual target. This linear example isolates
 the shell basis and local refresh. It does not time calibration, prediction,
 GCRO-DR recycling or a nonlinear plasticity solve.
+
+## Feedback from Newton corrections
+
+For native serial real-double FGMRES with standalone MFAMG and unscaled CSR,
+use the following settings on a dedicated solver. Keep the matrix object
+and call `lis_matrix_mark_values_changed(A)` after updating its entries.
+
+```c
+err = lis_solver_set_sequence_policy(solver, LIS_SEQUENCE_POLICY_AUTO);
+if (err) return err;
+err = lis_solver_set_sequence_mfamg_adaptive(solver, 4, 50);
+if (err) return err;
+err = lis_solver_set_sequence_precon_refresh_policy(
+    solver, LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK);
+if (err) return err;
+/* For each correction, set any new tolerance before lis_solve_sequence.
+   Check its return code and lis_solver_get_status after every call. */
+```
+
+The example permits four stale solves and uses a budget of 50 iterations.
+Both controls must be positive, with a finite linear tolerance in (0,1).
+The budget controls future setup work. It does not relax the independently
+checked physical residual or replace `-maxiter`.
+
+Use this policy when the matrix changes slowly, as in elastic steps or late
+Newton corrections. When the stiffness changes a lot between solves, as at the
+onset of plasticity, a refresh for every matrix is faster: that is the default,
+without `lis_solver_set_sequence_mfamg_adaptive`.
+
+- After a fresh build, the first nontrivial certified solve establishes a
+  reference cost in iterations per requested decimal digit. The number of
+  digits is max(1, -log10(tolerance)). This allows the tolerance to change
+  between Newton corrections.
+- Keep a certified result even if the reused hierarchy is slow. Request a
+  numeric refresh at the next value change when iterations exceed the budget
+  or exceed 1.5 times the reference cost times the current digits plus three.
+  The existing MFAMG updater can choose a full rebuild if necessary.
+- Give up a stale hierarchy at twice that iteration count (not counting the
+  budget). The same call then refreshes the hierarchy and continues from the
+  iterate reached, with the original target for the residual.
+- Rebuild on the next value change if the refreshed hierarchy is still
+  slow. The stale-age limit takes priority. A failed residual check with a
+  reused or refreshed hierarchy still allows one immediate rebuild and retry.
+- Changing the refresh policy drops the old cache. To disable feedback
+  and bounded reuse together, call `lis_solver_set_sequence_mfamg_adaptive`
+  with both limits set to zero. The original adaptive budget-retry behavior
+  remains available without the feedback policy.
+
+The restrictions of adaptive AUTO apply, including no custom convergence
+test, monitor, projected nullspace, or separate preconditioner matrix.
 
 ## Single precision cycle
 

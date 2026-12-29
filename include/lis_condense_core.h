@@ -1,4 +1,7 @@
-/* Optional serial double-precision static condensation core for LIS.
+/* Optional double-precision static condensation core for LIS.
+ * With OpenMP, large numeric builds use the current OpenMP team limit.
+ * Conflicting blocks retain their serial order. Small and highly coupled
+ * block sets, nested calls and unavailable parallel scratch use serial blocks.
  * No dependency on LIS, SuperLU, BLAS, LAPACK or other numerical libraries.
  * All sparse rows must contain strictly ascending, unique column indices.
  */
@@ -74,6 +77,10 @@ void lis_sc_test_fail_after(long allocation_index);
  * FULL and NUMERIC return non-NULL *candidate on success.
  * REUSE_ALL returns NULL on success if the full operator and metadata match;
  * this means the base is reusable and must remain alive.
+ * The first NUMERIC update may cache Kuq and Schur CSR positions for
+ * subsequent updates. A map may use 64 MiB or as much as the entries of the
+ * condensed matrix, whichever is larger. Compile the core with
+ * LIS_SC_SCATTER_MAX_BYTES=0 to disable this optional cache.
  * On error *candidate is always NULL and base remains valid.
  */
 lis_sc_status lis_sc_stage(lis_sc_plan **candidate, const lis_sc_plan *base,

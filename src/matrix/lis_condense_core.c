@@ -7,6 +7,40 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+/* The first numerical refresh records CSR positions in traversal order:
+ * per block, nu*m Kuq sources (UINT32_MAX means absent), then nu*nu Schur
+ * destinations. The map contains no pointers into either matrix. */
+#ifndef LIS_SC_PARALLEL_GRAIN
+/* Least work of one thread between two barriers, in units of block_work. */
+#define LIS_SC_PARALLEL_GRAIN 20000.0
+#endif
+#ifndef LIS_SC_SCATTER_MAX_BYTES
+#define LIS_SC_SCATTER_MAX_BYTES (64u * 1024u * 1024u)
+#endif
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+#define LIS_SC_SHARED_MAP 1
+#endif
+typedef struct {
+#ifdef LIS_SC_SHARED_MAP
+    atomic_size_t refs;
+#else
+    size_t bytes;
+#endif
+    uint32_t pos[];
+} scatter_map;
+
+static void release_map(scatter_map *map){
+    if(!map)return;
+#ifdef LIS_SC_SHARED_MAP
+    if(atomic_fetch_sub_explicit(&map->refs,1,memory_order_acq_rel)!=1)return;
+#endif
+    free(map);
+}
 
 /* Memory belonging to a plan is kept fully independent of caller-owned CSR. */
 struct lis_sc_plan {
@@ -18,6 +52,7 @@ struct lis_sc_plan {
     size_t *lu_ptr, *piv_r, *piv_c;
     double *lu;
     double pivot_tol;
+    scatter_map *scatter;
 };
 
 static int size_mul(size_t a, size_t b, size_t *out) {
@@ -40,7 +75,7 @@ void lis_sc_test_fail_after(long index){
 #endif
 static void *calloc_n(size_t n, size_t item) {
     size_t bytes;
-    if (!size_mul(n,item,&bytes)) return NULL;
+    if (!size_mul(n,item,&bytes) || bytes>PTRDIFF_MAX) return NULL;
 #ifdef LIS_TEST_OOM
     if(lis_sc_alloc_fail_index>=0 &&
        lis_sc_alloc_counter++==lis_sc_alloc_fail_index)return NULL;
@@ -167,6 +202,7 @@ static void free_csr(lis_sc_csr *x) {
 }
 void lis_sc_free(lis_sc_plan *p) {
     if(!p)return;
+    release_map(p->scatter);
     free_csr(&p->a);free_csr(&p->s);
     free(p->u2full);free(p->full2u);free(p->block_of);free(p->local_of);
     free(p->block_ptr);free(p->block_dof);free(p->neighbors_ptr);free(p->neighbors);
@@ -405,21 +441,238 @@ static lis_sc_status solve_gecp(size_t n,const double *lu,const size_t *pr,
     return LIS_SC_OK;
 }
 
-static lis_sc_status build_numeric(lis_sc_plan *p){
-    size_t b,i,j,k,nlu=0,mmax=0,numax=0,entries=0;
-    double *kuq,*kqu,*w,*rhs,*sol,*work,*row;
+/* Called after the mandatory allocations. A missing cache never prevents
+ * a solve. C99 builds keep independent copies for staged candidates. */
+static scatter_map *prepare_map(const lis_sc_plan *base){
+    size_t b,count=0,bytes;
+    const size_t limit=LIS_SC_SCATTER_MAX_BYTES;
+    scatter_map *map;
+    if(base->scatter){
+#ifdef LIS_SC_SHARED_MAP
+        atomic_fetch_add_explicit(&base->scatter->refs,1,memory_order_relaxed);
+        return base->scatter;
+#else
+        bytes=base->scatter->bytes;
+        map=calloc_n(1,bytes);
+        if(map)memcpy(map,base->scatter,bytes);
+        return map;
+#endif
+    }
+    if(base->a.nnz>UINT32_MAX || base->s.nnz>UINT32_MAX)return NULL;
+    for(b=0;b<base->nb;b++){
+        size_t m=base->block_ptr[b+1]-base->block_ptr[b];
+        size_t nu=base->neighbors_ptr[b+1]-base->neighbors_ptr[b],n;
+        if(!size_add(m,nu,&n) || !size_mul(nu,n,&n) || !size_add(count,n,&count))
+            return NULL;
+    }
+    if(!count || !size_mul(count,sizeof(uint32_t),&bytes) ||
+       !size_add(bytes,sizeof(*map),&bytes))return NULL;
+    /* Large meshes may use as much as the condensed matrix itself. */
+    if(!limit || (bytes>limit &&
+       bytes/(sizeof(double)+sizeof(size_t))>=base->s.nnz))return NULL;
+    map=calloc_n(1,bytes);
+    if(!map)return NULL;
+#ifdef LIS_SC_SHARED_MAP
+    atomic_init(&map->refs,1);
+#else
+    map->bytes=bytes;
+#endif
+    return map;
+}
+
+/* One block owns a disjoint LU and pivot slice. Parallel callers also
+ * provide disjoint scratch, position slices and physical Schur rows. */
+static lis_sc_status numeric_block(lis_sc_plan *p,size_t b,double *kuq,
+                                   size_t entries,size_t mmax,
+                                   const uint32_t *read_pos,uint32_t *write_pos){
+    double *kqu=kuq+entries,*w=kqu+entries,*rhs=w+entries;
+    double *sol=rhs+mmax,*work=sol+mmax,*row=work+mmax;
+    size_t i,j,k;
     lis_sc_status st;
+    size_t start=p->block_ptr[b],m=p->block_ptr[b+1]-start;
+    size_t from=p->neighbors_ptr[b],nu=p->neighbors_ptr[b+1]-from;
+    const size_t *nb=p->neighbors+from;
+    double *lu=p->lu+p->lu_ptr[b];
+    size_t *pr=p->piv_r+start,*pc=p->piv_c+start;
+    memset(kuq,0,m*nu*sizeof(double));memset(kqu,0,m*nu*sizeof(double));
+    /* Columns of a row and neighbors both ascend: walk them together. */
+    for(i=0;i<m;i++){
+        size_t full=p->block_dof[start+i],off=0;
+        for(k=p->a.rowptr[full];k<p->a.rowptr[full+1];k++){
+            size_t col=p->a.colind[k];
+            if(p->block_of[col]==b)lu[i*m+p->local_of[col]]=p->a.values[k];
+            else if(p->full2u[col]!=SIZE_MAX){
+                size_t phys=p->full2u[col];
+                while(off<nu&&nb[off]<phys)off++;
+                if(off>=nu||nb[off]!=phys)return LIS_SC_BAD_CSR;
+                kqu[i*nu+off]=p->a.values[k];
+            }
+        }
+    }
+    st=factor_gecp(m,lu,pr,pc,p->pivot_tol);
+    if(st!=LIS_SC_OK)return st;
+    /* Build Kuq independently, handling structurally nonsymmetric matrices. */
+    if(read_pos){
+        for(i=0;i<nu*m;i++){
+            uint32_t src=*read_pos++;
+            if(src!=UINT32_MAX)kuq[i]=p->a.values[src];
+        }
+    }else for(i=0;i<nu;i++){
+        size_t full=p->u2full[nb[i]];
+        for(j=0;j<m;j++){
+            size_t pos=csr_find(&p->a,full,p->block_dof[start+j]);
+            if(write_pos)*write_pos++=pos==SIZE_MAX?UINT32_MAX:(uint32_t)pos;
+            if(pos!=SIZE_MAX)kuq[i*m+j]=p->a.values[pos];
+        }
+    }
+    /* w = inverse(Kqq)*Kqu, by columns, then S -= Kuq*w by rows. */
+    for(j=0;j<nu;j++){
+        for(i=0;i<m;i++)rhs[i]=kqu[i*nu+j];
+        st=solve_gecp(m,lu,pr,pc,rhs,sol,work);
+        if(st!=LIS_SC_OK)return st;
+        for(i=0;i<m;i++)w[i*nu+j]=sol[i];
+    }
+    for(i=0;i<nu;i++){
+        size_t pos=p->s.rowptr[nb[i]],end=p->s.rowptr[nb[i]+1];
+        for(j=0;j<nu;j++)row[j]=0;
+        for(k=0;k<m;k++){
+            const double f=kuq[i*m+k],*wk=w+k*nu;
+            for(j=0;j<nu;j++)row[j]+=f*wk[j];
+        }
+        if(read_pos){
+            for(j=0;j<nu;j++){
+                double *dst=(double*)p->s.values+*read_pos++;
+                if(!isfinite(row[j]))return LIS_SC_NONFINITE;
+                *dst-=row[j];
+                if(!isfinite(*dst))return LIS_SC_NONFINITE;
+            }
+            continue;
+        }
+        /* A row shared by many blocks is much longer than nu: search, do not scan. */
+        const int search=(end-pos)/16>nu;
+        for(j=0;j<nu;j++){
+            if(search)pos=csr_lower(&p->s,pos,end,nb[j]);
+            else while(pos<end&&p->s.colind[pos]<nb[j])pos++;
+            if(pos>=end||p->s.colind[pos]!=nb[j])return LIS_SC_BAD_CSR;
+            if(write_pos)*write_pos++=(uint32_t)pos;
+            if(!isfinite(row[j]))return LIS_SC_NONFINITE;
+            ((double*)p->s.values)[pos]-=row[j];
+            if(!isfinite(p->s.values[pos]))return LIS_SC_NONFINITE;
+        }
+    }
+    return LIS_SC_OK;
+}
+
+#ifdef _OPENMP
+/* Approximate operations of numeric_block: factorization, solution, product,
+ * and a constant for the searches of a small block. */
+static double block_work(size_t m,size_t nu){
+    const double a=(double)m,b=(double)nu;
+    return a*a*a+a*a*b+a*b*b+64.0;
+}
+
+/* Ordered coloring of the block conflict graph without forming its edges.
+ * last[u] is one past the last color reaching physical row u. Each later
+ * writer gets a strictly higher color, preserving serial summation order. */
+static int parallel_blocks(lis_sc_plan *p,double *first,size_t stride,size_t entries,size_t mmax,
+                           const uint32_t *read_pos,uint32_t *write_pos,
+                           lis_sc_status *result){
+    size_t n=p->nb,b,k,colors=0,count,at=0,first_error=n;
+    size_t *last,*color,*ptr,*order,*offset;
+    double *scratch,work=0;
+    int threads=omp_get_max_threads();
+    if(threads<2 || n<128 || omp_in_parallel() || !stride)return 0;
+    /* Bound per-team workspace even with one unusually large block. */
+    count=(64u*1024u*1024u/sizeof(double))/stride;
+    if(count<2)return 0;
+    if((size_t)threads>count)threads=(int)count;
+    if((size_t)threads>n/32)threads=(int)(n/32);
+    if(!size_mul(n,4,&count) || !size_add(count,p->nphys,&count) ||
+       !size_add(count,1,&count))return 0;
+    last=calloc_n(count,sizeof(*last));
+    if(!last)return 0;
+    color=last+p->nphys;ptr=color+n;order=ptr+n+1;offset=order+n;
+    for(b=0;b<n;b++){
+        size_t from=p->neighbors_ptr[b],end=p->neighbors_ptr[b+1],level=0;
+        for(k=from;k<end;k++){
+            size_t next=last[p->neighbors[k]];
+            if(next>level)level=next;
+        }
+        if(level>=n/4){free(last);return 0;} /* long dependency chain */
+        for(k=from;k<end;k++)last[p->neighbors[k]]=level+1;
+        if(level>=colors)colors=level+1;
+        color[b]=level;
+        ptr[level+1]++;
+        work+=block_work(p->block_ptr[b+1]-p->block_ptr[b],end-from);
+        offset[b]=at;
+        /* prepare_map validated the total size when a map is present. */
+        if(read_pos || write_pos)
+            at+=(end-from)*((end-from)+(p->block_ptr[b+1]-p->block_ptr[b]));
+    }
+    if((size_t)threads>n/colors)threads=(int)(n/colors);
+    /* A barrier follows each color. Few or cheap blocks do not pay for it. */
+    work/=(double)colors*LIS_SC_PARALLEL_GRAIN;
+    if(work<2.0){free(last);return 0;}
+    if((double)threads>work)threads=(int)work;
+    for(k=1;k<=colors;k++)ptr[k]+=ptr[k-1];
+    for(b=n;b>0;b--)order[--ptr[color[b-1]+1]]=b-1;
+    /* The insertion cursors now point to the starts of the buckets. */
+    for(k=0;k<colors;k++)ptr[k]=ptr[k+1];
+    ptr[colors]=n;
+    scratch=calloc_n(stride*(size_t)(threads-1),sizeof(*scratch));
+    if(!scratch){free(last);return 0;}
+    *result=LIS_SC_OK;
+#pragma omp parallel num_threads(threads)
+    {
+        size_t level;
+        int tid=omp_get_thread_num();
+        double *local=tid?scratch+stride*(size_t)(tid-1):first;
+        for(level=0;level<colors;level++){
+            size_t idx;
+#pragma omp for schedule(static)
+            for(idx=ptr[level];idx<ptr[level+1];idx++){
+                size_t block=order[idx],off=offset[block];
+                lis_sc_status status=numeric_block(p,block,local,entries,mmax,
+                    read_pos?read_pos+off:NULL,write_pos?write_pos+off:NULL);
+                if(status!=LIS_SC_OK){
+                    /* Report the earliest failing block in serial order. */
+#pragma omp critical(lis_sc_numeric_error)
+                    {
+                        if(block<first_error){first_error=block;*result=status;}
+                    }
+                }
+            } /* implicit barrier before any dependent row is updated */
+        }
+    }
+    free(scratch);
+    free(last);
+    return 1;
+}
+#endif
+
+static lis_sc_status build_numeric(lis_sc_plan *p,const lis_sc_plan *base){
+    const uint32_t *read_pos=NULL;
+    uint32_t *write_pos=NULL;
+    size_t b,i,k,nlu=0,mmax=0,numax=0,entries=0;
+    double *kuq;
+    lis_sc_status st;
+    int bad_row=0;
     /* Copy Kuu into structural Schur. Both rows ascend. */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) private(k) reduction(|:bad_row) \
+    if(p->nphys>=4096 && p->a.nnz>=262144 && !omp_in_parallel())
+#endif
     for(i=0;i<p->nphys;i++){
         size_t full=p->u2full[i],pos=p->s.rowptr[i],end=p->s.rowptr[i+1];
         for(k=p->a.rowptr[full];k<p->a.rowptr[full+1];k++){
             size_t fcol=p->full2u[p->a.colind[k]];
             if(fcol!=SIZE_MAX){
                 while(pos<end&&p->s.colind[pos]<fcol)pos++;
-                if(pos>=end||p->s.colind[pos]!=fcol)return LIS_SC_BAD_CSR;
+                if(pos>=end||p->s.colind[pos]!=fcol){bad_row=1;break;}
                 ((double*)p->s.values)[pos]+=p->a.values[k];}
         }
     }
+    if(bad_row)return LIS_SC_BAD_CSR;
     p->lu_ptr=(size_t*)calloc_n(p->nb+1,sizeof(size_t));
     p->piv_r=(size_t*)calloc_n(p->nq,sizeof(size_t));
     p->piv_c=(size_t*)calloc_n(p->nq,sizeof(size_t));
@@ -443,66 +696,28 @@ static lis_sc_status build_numeric(lis_sc_plan *p){
        !size_add(k,i,&k)||!size_add(k,numax,&k))return LIS_SC_SIZE;
     kuq=(double*)calloc_n(k,sizeof(double));
     if(!kuq)return LIS_SC_OUT_OF_MEMORY;
-    kqu=kuq+entries;w=kqu+entries;rhs=w+entries;sol=rhs+mmax;work=sol+mmax;row=work+mmax;
+    if(base){
+        p->scatter=prepare_map(base);
+        if(base->scatter)read_pos=base->scatter->pos;
+        else if(p->scatter)write_pos=p->scatter->pos;
+    }
+#ifdef _OPENMP
+    if(parallel_blocks(p,kuq,k,entries,mmax,read_pos,write_pos,&st)){
+        free(kuq);
+        return st;
+    }
+#endif
     st=LIS_SC_OK;
     for(b=0;b<p->nb;b++){
-        size_t start=p->block_ptr[b],m=p->block_ptr[b+1]-start;
-        size_t from=p->neighbors_ptr[b],nu=p->neighbors_ptr[b+1]-from;
-        const size_t *nb=p->neighbors+from;
-        double *lu=p->lu+p->lu_ptr[b];
-        size_t *pr=p->piv_r+start,*pc=p->piv_c+start;
-        memset(kuq,0,m*nu*sizeof(double));memset(kqu,0,m*nu*sizeof(double));
-        /* Columns of a row and neighbors both ascend: walk them together. */
-        for(i=0;i<m;i++){
-            size_t full=p->block_dof[start+i],off=0;
-            for(k=p->a.rowptr[full];k<p->a.rowptr[full+1];k++){
-                size_t col=p->a.colind[k];
-                if(p->block_of[col]==b)lu[i*m+p->local_of[col]]=p->a.values[k];
-                else if(p->full2u[col]!=SIZE_MAX){
-                    size_t phys=p->full2u[col];
-                    while(off<nu&&nb[off]<phys)off++;
-                    if(off>=nu||nb[off]!=phys){st=LIS_SC_BAD_CSR;goto done;}
-                    kqu[i*nu+off]=p->a.values[k];
-                }
-            }
-        }
-        st=factor_gecp(m,lu,pr,pc,p->pivot_tol);
-        if(st!=LIS_SC_OK)goto done;
-        /* Build Kuq independently, handling structurally nonsymmetric matrices. */
-        for(i=0;i<nu;i++){
-            size_t full=p->u2full[nb[i]];
-            for(j=0;j<m;j++){
-                size_t pos=csr_find(&p->a,full,p->block_dof[start+j]);
-                if(pos!=SIZE_MAX)kuq[i*m+j]=p->a.values[pos];
-            }
-        }
-        /* w = inverse(Kqq)*Kqu, by columns, then S -= Kuq*w by rows. */
-        for(j=0;j<nu;j++){
-            for(i=0;i<m;i++)rhs[i]=kqu[i*nu+j];
-            st=solve_gecp(m,lu,pr,pc,rhs,sol,work);
-            if(st!=LIS_SC_OK)goto done;
-            for(i=0;i<m;i++)w[i*nu+j]=sol[i];
-        }
-        for(i=0;i<nu;i++){
-            size_t pos=p->s.rowptr[nb[i]],end=p->s.rowptr[nb[i]+1];
-            for(j=0;j<nu;j++)row[j]=0;
-            for(k=0;k<m;k++){
-                const double f=kuq[i*m+k],*wk=w+k*nu;
-                for(j=0;j<nu;j++)row[j]+=f*wk[j];
-            }
-            /* A row shared by many blocks is much longer than nu: search, do not scan. */
-            const int search=(end-pos)/16>nu;
-            for(j=0;j<nu;j++){
-                if(search)pos=csr_lower(&p->s,pos,end,nb[j]);
-                else while(pos<end&&p->s.colind[pos]<nb[j])pos++;
-                if(pos>=end||p->s.colind[pos]!=nb[j]){st=LIS_SC_BAD_CSR;goto done;}
-                if(!isfinite(row[j])){st=LIS_SC_NONFINITE;goto done;}
-                ((double*)p->s.values)[pos]-=row[j];
-                if(!isfinite(p->s.values[pos])){st=LIS_SC_NONFINITE;goto done;}
-            }
+        st=numeric_block(p,b,kuq,entries,mmax,read_pos,write_pos);
+        if(st!=LIS_SC_OK)break;
+        if(read_pos || write_pos){
+            size_t nu=p->neighbors_ptr[b+1]-p->neighbors_ptr[b];
+            size_t length=nu*(nu+(p->block_ptr[b+1]-p->block_ptr[b]));
+            if(read_pos)read_pos+=length;
+            if(write_pos)write_pos+=length;
         }
     }
-done:
     free(kuq);
     return st;
 }
@@ -589,7 +804,7 @@ lis_sc_status lis_sc_stage(lis_sc_plan **candidate, const lis_sc_plan *base,
         st=build_neighbors(p);if(st!=LIS_SC_OK)goto fail;
         st=build_symbolic(p);if(st!=LIS_SC_OK)goto fail;
     }
-    st=build_numeric(p);if(st!=LIS_SC_OK)goto fail;
+    st=build_numeric(p,mode==LIS_SC_NUMERIC?base:NULL);if(st!=LIS_SC_OK)goto fail;
     *candidate=p;
     return LIS_SC_OK;
 fail:
