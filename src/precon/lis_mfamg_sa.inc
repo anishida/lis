@@ -1435,3 +1435,119 @@ static void lis_mfamg_sa_apply(lis_mfamg_sa *h,const double *b,double *x)
     }
     lis_sa_cycle_d(h,v,h->inv,b,x);
 }
+
+/* Cycles for several vectors, see lis_mfamg_sa_block.inc. */
+#define SA_REAL double
+#define SA(name) lis_sa_##name##_d
+#define SA_W 2
+#define SAB(name) lis_sa_##name##_d2
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 4
+#define SAB(name) lis_sa_##name##_d4
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 8
+#define SAB(name) lis_sa_##name##_d8
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 12
+#define SAB(name) lis_sa_##name##_d12
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 16
+#define SAB(name) lis_sa_##name##_d16
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#undef SA
+#undef SA_REAL
+#define SA_REAL float
+#define SA(name) lis_sa_##name##_s
+#define SA_W 2
+#define SAB(name) lis_sa_##name##_s2
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 4
+#define SAB(name) lis_sa_##name##_s4
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 8
+#define SAB(name) lis_sa_##name##_s8
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 12
+#define SAB(name) lis_sa_##name##_s12
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 16
+#define SAB(name) lis_sa_##name##_s16
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#undef SA
+#undef SA_REAL
+
+/* Work vectors for cycles of width w: 2, 4, 8, 12 or 16. The values stay those of h,
+ * which must not be refreshed or freed before the last cycle. */
+typedef struct {
+    lis_mfamg_sa *h;
+    int w,single;
+    lis_sa_values_d d[LIS_MFAMG_SA_MAX_LEVELS];
+    lis_sa_values_s s[LIS_MFAMG_SA_MAX_LEVELS];
+    void *store;
+    double *zone;
+} lis_sa_block;
+static void lis_mfamg_sa_block_free(lis_sa_block *t)
+{
+    if(!t) return;
+    lis_sa_free(t->store);lis_sa_free(t->zone);lis_free(t);
+}
+static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w)
+{
+    lis_sa_block *t=lis_sa_malloc(sizeof(*t));
+    const lis_sa_zone *z=h->level[0].zone;
+    size_t n=0,size,at=0;
+    int k;
+    if(!t) return NULL;
+    memset(t,0,sizeof(*t));
+    if(h->want_single) { h->want_single=0;lis_mfamg_sa_single_setup(h); }
+    t->h=h;t->w=w;t->single=h->single!=NULL;
+    size=t->single?sizeof(float):sizeof(double);
+    for(k=0;k<h->nlevels;++k) n+=(size_t)h->level[k].A.nr*h->level[k].A.br*w;
+    if(n<=(size_t)-1/(4*size)) t->store=lis_sa_malloc(4*n*size);
+    if(z) t->zone=lis_sa_malloc((size_t)z->n*z->bs*w*sizeof(double));
+    if(!t->store || (z && !t->zone)) { lis_mfamg_sa_block_free(t);return NULL; }
+    for(k=0;k<h->nlevels;++k) {
+        const lis_sa_level *l=&h->level[k];
+        n=(size_t)l->A.nr*l->A.br*w;
+        if(t->single) {
+            float *a=(float *)t->store+at;
+            t->s[k]=h->single[k];
+            t->s[k].b=a;t->s[k].x=a+n;t->s[k].r=a+2*n;t->s[k].z=a+3*n;
+        } else {
+            double *a=(double *)t->store+at;
+            t->d[k].A=l->A.val;t->d[k].P=l->P.val;t->d[k].R=l->R.val;t->d[k].dinv=l->dinv;
+            t->d[k].group=l->patch?l->patch->inv:NULL;
+            t->d[k].b=a;t->d[k].x=a+n;t->d[k].r=a+2*n;t->d[k].z=a+3*n;
+        }
+        at+=4*n;
+    }
+    return t;
+}
+static void lis_mfamg_sa_block_apply(lis_sa_block *t,const double *b,double *x)
+{
+#define CYCLE(k) if(t->w==k) { \
+    if(t->single) lis_sa_cycle_s##k(t->h,t->s,t->h->inv_s,t->zone,b,x); \
+    else lis_sa_cycle_d##k(t->h,t->d,t->h->inv,t->zone,b,x); }
+    CYCLE(2) CYCLE(4) CYCLE(8) CYCLE(12) CYCLE(16)
+#undef CYCLE
+}

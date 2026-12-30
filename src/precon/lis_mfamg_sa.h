@@ -3,6 +3,13 @@
 #ifndef LIS_MFAMG_SA_H
 #define LIS_MFAMG_SA_H
 #define LIS_MFAMG_SA_MAX_LEVELS 16
+/* Loop over the vectors of a block. Without the request compilers unroll the short
+ * loop first and then vectorize it badly. */
+#if defined(_OPENMP) && _OPENMP>=201307
+#define LIS_EACH(e,n) _Pragma("omp simd") for(e=0;e<(n);++e)
+#else
+#define LIS_EACH(e,n) for(e=0;e<(n);++e)
+#endif
 /* nr x nc blocks of br x bc entries, block CSR, row-major blocks. */
 typedef struct {
     int nr,nc,br,bc;

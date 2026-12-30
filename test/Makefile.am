@@ -441,6 +441,12 @@ testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
 TESTS += testkkt$(EXEEXT)
 
+# Several right-hand sides for one matrix.
+test_PROGRAMS += testsequenceblock
+testsequenceblock_SOURCES = testsequenceblock.c
+testsequenceblock_LDADD = $(LDADD) -lm
+TESTS += testsequenceblock$(EXEEXT)
+
 # Opt-in first-level multivector MFAMG aggregation regression.
 test_PROGRAMS += testmfamgfineagg
 testmfamgfineagg_SOURCES = testmfamgfineagg.c
