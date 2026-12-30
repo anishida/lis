@@ -76,6 +76,52 @@ Hex8 elasticity, 2 threads, relative residual 1e-8, setup included, one machine:
 | stiffness jumps, distorted, n=90000 | setup fails | 19 it, 1.4 s |
 | thin plate, n=121200 | not solved in 120 s | 125 it, 7.3 s, ends with `LIS_BREAKDOWN` at 1.1e-7 |
 
+### AUTO_V4 and AUTO_V5
+
+AUTO_V4 adds RHS-relative convergence (`-conv_cond nrm2_b`) for every
+candidate, accepts 6–16 validated interpolation modes for primal SA,
+and selects sparse SA refresh (`-mfamg_sa_refresh 2`) for no-contact
+problems. The existing `lis_fea_select_profile()` treats AUTO_V5 like
+AUTO_V4; its input layout and return contract are unchanged.
+
+Use the versioned `lis_fea_select_profile_v5()` to explicitly describe
+a symmetric KKT system with a contiguous primal/multiplier split.
+This is a candidate for tied/MPC, normal or sticking constraints
+(where the model is symmetric and compatible), or mixed displacement–
+pressure systems. Potential sliding friction, unknown contact classes,
+indefinite primal tangents, and unsupported builds are not automatically
+eligible. The caller must actually verify the mode-3 assumptions in
+[the KKT notes](../../doc/kkt-schur.md), supply whole-system interpolation
+vectors with zero multiplier entries, and certify both residual blocks.
+
+```c
+LIS_FEA_PROFILE_INPUT_V5 v5 = {0};
+LIS_FEA_PROFILE_DECISION_V5 selected;
+v5.struct_size = sizeof(v5);
+v5.common.struct_size = sizeof(v5.common);
+v5.common.requested = LIS_FEA_PROFILE_AUTO_V5;
+v5.common.analysis = LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+v5.common.contact = LIS_FEA_CONTACT_FRICTIONLESS;
+v5.common.n = 45000;             /* verified total equation count */
+v5.common.basis_count = 6;        /* actual validated AMG basis */
+v5.common.cpu_serial_fp64_csr = 1;
+v5.kkt_primal = 42000;            /* explicit split */
+v5.kkt_compatible = 1;            /* caller has verified mode-3 assumptions */
+v5.kkt_block_size = 3;            /* explicitly known layout */
+v5.kkt_max_nnz = 10000000;        /* optional augmented CSR entry cap */
+LIS_INT err = lis_fea_select_profile_v5(&v5, &selected);
+/* On success, selected.options is empty for KEEP. Otherwise use the
+ * supplied options at a configuration transition, bind actual modes,
+ * then restore application controls and choose AUTO sequence policy. */
+```
+
+Unlike the legacy decision's immutable string pointer, V5 owns option
+text in a caller-provided result struct. Set `kkt_primal=0` to delegate
+to the existing primal candidates. V5 KKT uses FGMRES, mode 3,
+RHS-relative convergence, degree 2 SA, and numeric refresh (full for
+potential contact and sparse-local for no-contact). It does not choose
+CPU/GPU or mutate a solver.
+
 Example of selection in a host which has independently established all
 of the following facts (not a recipe for inferring them from a matrix):
 
@@ -126,8 +172,8 @@ neither changes the RHS policy nor computes or applies a lift. A
 projected linear residual is not a certificate of physical equilibrium.
 The host owns the geometry-dependent predictor, acceptance of each
 Newton step, active-set and structural invalidation, resource limits,
-and any fallback policy. No new GPU eligibility or hierarchy refresh
-is implied.
+and any fallback policy. No automatic GPU eligibility or host nonlinear refresh policy is
+implied. AUTO_V5 KKT numeric refresh requires AUTO sequence solves.
 
 The regression in `testsolveroptionreplace` checks the opt-in policy,
 rejection reasons, invalid input handling, real option parsing and
@@ -135,10 +181,10 @@ preservation of configured exact/left/near/AMG basis and CA partition
 metadata through a profile transition. These tests are not a production
 contact benchmark or qualification of FEA defaults.
 
-### Two opt-in profiles in the existing quickstart catalogue
+### Native opt-in profiles in the existing quickstart catalogue
 
-The same native selector now supplies the options for just two additional
-`fea_bench` names. No solver strings are duplicated in the driver.
+The native V2 selector supplies these two existing `fea_bench` names.
+No solver strings are duplicated in the driver.
 
 ```sh
 LIS_OPENCL=0 examples/fea_quickstart/fea_bench A.mtx sequence-mfamg-recycle geometry.txt
@@ -211,6 +257,20 @@ limitations are documented there.
 | sequence-symbolic-adaptive | FGMRES / adaptive symbolic ILUTP | Same, stale age max 3 with physical acceptance gate |
 | saddle-point | FGMRES / lower KKT | Explicit contiguous split, positive primal/Schur diagonals |
 | saddle-point-small | FGMRES / SGS + dense Schur | Same split; <=64 multiplier equations, numerically SPD Schur |
+| saddle-point-amg | FGMRES / KKT SA-AMG | Explicit split, compatible symmetric KKT and primal geometry, serial FP64 int32 |
+| saddle-point-amg-sequence | FGMRES / KKT SA-AMG with AUTO numeric refresh | Same; three fixed-pattern manufactured solves |
+
+The two KKT AMG variants use AUTO_V5 and require an explicit CPU setting
+and geometry file whose equation indices cover only the primal prefix.
+The driver zero-pads the multiplier entries of its basis and uses scalar
+aggregation to avoid assuming consecutive node blocks in a user map.
+Choosing the profile asserts the compatible symmetric KKT class; the
+driver does not certify the physical assumptions.
+
+```sh
+LIS_OPENCL=0 examples/fea_quickstart/fea_bench A.mtx saddle-point-amg 42000 primal_geometry.txt
+LIS_OPENCL=0 examples/fea_quickstart/fea_bench A.mtx saddle-point-amg-sequence 42000 primal_geometry.txt
+```
 
 The three dynamic-* application-oriented aliases do not add solvers or change defaults. The separate contrast-robust profile uses sequence-recycle options in cold mode; it is a candidate, not a robustness guarantee.
 For a mass-dominated effective tangent, compare simple Jacobi/SSOR with AMG
@@ -448,7 +508,8 @@ examples/fea_quickstart/fea_bench A.mtx saddle-point-small 240
 
 The optional fourth argument is a geometry map for the existing
 basis-based profiles or the positive count of contiguous primal
-equations for the two saddle-point profiles. No automatic split
+equations for the saddle-point profiles. The AMG variants also take a
+primal-only geometry map as their following argument. No automatic split
 inference is performed. Unknown extra arguments are rejected.
 Symbolic profiles request ND (may fall back to MD), cap strict
 factor entries at 10 million, and require a structurally symmetric
@@ -529,7 +590,7 @@ After building both drivers, run:
 python3 examples/fea_quickstart/test_profiles.py
 ```
 
-This tests all 29 scalar and three typed profile names advertised by
+This tests all 31 scalar and three typed profile names advertised by
 the drivers, including nine three-step sequences, physical residual
 and output contracts, a nonidentity SPD mass pencil with known
 eigenvalues, sorted and unsorted symbolic input, unsupported sparse

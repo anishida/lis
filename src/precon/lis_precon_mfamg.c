@@ -14162,6 +14162,49 @@ static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
 }
 #endif
 
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+/* Validate the leading-block interpolation data and fingerprint the actual
+ * setup inputs (not the multiplier rows, which are not interpolated).
+ * Public basis/node setters also invalidate sequence state. */
+static LIS_INT lis_mfamg_sa_part_config(LIS_SOLVER solver,LIS_INT n,
+    const double *basis[16],const LIS_INT **node,LIS_INT *bs,LIS_INT *m,
+    LIS_INT *degree,unsigned long long *key)
+{
+    LIS_INT i,j;
+    LIS_VECTOR *vectors=lis_solver_amg_basis_vectors(solver);
+    unsigned long long h=14695981039346656037ULL,w;
+    *m=lis_solver_amg_basis_dim(solver);*bs=solver->mfamg_block_size;
+    *degree=solver->mfamg_smoothed_aggregation;
+    *node=NULL;
+    if(n<=0 || n>=solver->A->n || *m<1 || *m>16 || !vectors ||
+       *bs<1 || *bs>LIS_MFAMG_BLOCK_MAX_SIZE ||
+       *degree<0 || *degree>LIS_MFAMG_SA_MAX_DEGREE)return LIS_ERR_ILL_ARG;
+    if(!*degree)*degree=2;
+    if(solver->mfamg_node_map_n==solver->A->n)*node=solver->mfamg_node_map;
+    if(*node && *bs==1)*bs=solver->mfamg_node_map_block;
+    if(*bs<1 || *bs>LIS_MFAMG_BLOCK_MAX_SIZE)return LIS_ERR_ILL_ARG;
+    if(!*node && n%*bs)*bs=1;
+#define LIS_SA_PART_MIX(v) (h=(h^(unsigned long long)(v))*1099511628211ULL,h^=h>>32)
+    LIS_SA_PART_MIX(n);LIS_SA_PART_MIX(*bs);LIS_SA_PART_MIX(*m);
+    LIS_SA_PART_MIX(*degree);LIS_SA_PART_MIX(solver->mfamg_sa_fp32);
+    LIS_SA_PART_MIX(*node!=NULL);
+    for(i=0;i<*m;i++){
+        LIS_VECTOR v=vectors[i];
+        if(!v || v->n!=solver->A->n || !v->value ||
+           v->precision!=LIS_PRECISION_DEFAULT)return LIS_ERR_ILL_ARG;
+        basis[i]=v->value;
+        for(j=0;j<n;j++){
+            if(!isfinite(basis[i][j]))return LIS_ERR_ILL_ARG;
+            memcpy(&w,basis[i]+j,sizeof(w));LIS_SA_PART_MIX(w);
+        }
+    }
+    if(*node)for(i=0;i<n;i++)LIS_SA_PART_MIX((unsigned int)(*node)[i]);
+#undef LIS_SA_PART_MIX
+    *key=h;
+    return LIS_SUCCESS;
+}
+#endif
+
 /* Hierarchy for the leading n unknowns of solver->A with a CSR matrix of the
  * caller, for block preconditioners. Basis, block size and node map are those
  * of the whole system; their entries beyond n are not used. */
@@ -14175,23 +14218,14 @@ LIS_INT lis_mfamg_sa_part_create(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,
         const char *why=NULL;
         const LIS_INT *node=NULL;
         lis_mfamg_sa *h;
-        LIS_INT i,j,m=lis_solver_amg_basis_dim(solver),bs=solver->mfamg_block_size;
-        LIS_INT degree=solver->mfamg_smoothed_aggregation;
-        if(m<1 || m>16 || bs<1 || bs>LIS_MFAMG_BLOCK_MAX_SIZE ||
-           degree<0 || degree>LIS_MFAMG_SA_MAX_DEGREE) return LIS_ERR_ILL_ARG;
-        if(solver->mfamg_node_map_n==solver->A->n) node=solver->mfamg_node_map;
-        if(node!=NULL && bs==1) bs=solver->mfamg_node_map_block;
-        if(node==NULL && n%bs) bs=1;
-        for(i=0;i<m;i++)
-        {
-            LIS_VECTOR v=lis_solver_amg_basis_vectors(solver)[i];
-            if(v==NULL || v->n!=solver->A->n || !v->value ||
-               v->precision!=LIS_PRECISION_DEFAULT) return LIS_ERR_ILL_ARG;
-            for(j=0;j<n;j++)if(!isfinite(v->value[j]))return LIS_ERR_ILL_ARG;
-            basis[i]=v->value;
-        }
-        h=lis_mfamg_sa_create(n,ptr,index,value,bs,node,m,basis,degree?degree:2,&why);
+        LIS_INT bs,m,degree,err;
+        unsigned long long key;
+        err=lis_mfamg_sa_part_config(solver,n,basis,&node,&bs,&m,&degree,&key);
+        if(err)return err;
+        h=lis_mfamg_sa_create(n,ptr,index,value,bs,node,m,basis,degree,&why);
         if(h==NULL) return why?LIS_BREAKDOWN:LIS_OUT_OF_MEMORY;
+        h->key=key;
+        h->local_rows=-1;
         lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
         *part=h;
         return LIS_SUCCESS;
@@ -14200,6 +14234,57 @@ LIS_INT lis_mfamg_sa_part_create(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,
     (void)solver;(void)n;(void)ptr;(void)index;(void)value;
     return LIS_ERR_NOT_IMPLEMENTED;
 #endif
+}
+
+/* Refresh the current augmented operator, keeping the aggregates rather than
+ * stale numerical factors. Bound the number of refreshes and rebuild when
+ * the last solve was significantly slower. Refusal is never a usable factor. */
+LIS_INT lis_mfamg_sa_part_refresh(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,
+    const LIS_INT *index,const LIS_SCALAR *value,void *part)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    lis_mfamg_sa *h=part;
+    const double *basis[16];
+    const LIS_INT *node;
+    LIS_INT bs,m,degree,iter=solver->iter;
+    unsigned long long key;
+    if(!h || n!=h->n || !solver->mfamg_sa_refresh ||
+       h->refreshes>=8 || solver->retcode!=LIS_SUCCESS)return 0;
+    if(lis_mfamg_sa_part_config(solver,n,basis,&node,&bs,&m,&degree,&key) ||
+       key!=h->key)return 0;
+    if(iter>0){
+        if(!h->first_iter)h->first_iter=iter;
+        else if(iter>(double)h->first_iter*1.5+3)return 0;
+    }
+    if(!lis_mfamg_sa_refresh_mode(h,ptr,index,value,solver->mfamg_sa_refresh==2))
+        return 0;
+    lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
+    ++h->refreshes;
+    return 1;
+#else
+    (void)solver;(void)n;(void)ptr;(void)index;(void)value;(void)part;
+    return 0;
+#endif
+}
+
+LIS_INT lis_mfamg_sa_part_refreshes(void *part)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(part)return ((lis_mfamg_sa *)part)->refreshes;
+#else
+    (void)part;
+#endif
+    return -1;
+}
+
+LIS_INT lis_mfamg_sa_part_local_rows(void *part)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(part)return ((lis_mfamg_sa *)part)->local_rows;
+#else
+    (void)part;
+#endif
+    return -1;
 }
 
 void lis_mfamg_sa_part_apply(void *part,const LIS_SCALAR *b,LIS_SCALAR *x)

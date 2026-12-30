@@ -229,7 +229,7 @@ static int lis_kkt_entry_cmp(const void *p,const void *q)
     LIS_INT a=*(const LIS_INT *)p,b=*(const LIS_INT *)q;
     return (a>b)-(a<b);
 }
-static LIS_INT lis_kkt_amg_setup(struct LIS_KKT_STRUCT *ctx,LIS_SOLVER solver)
+static LIS_INT lis_kkt_amg_setup(struct LIS_KKT_STRUCT *ctx,LIS_SOLVER solver,struct LIS_KKT_STRUCT *old)
 {
     LIS_MATRIX a=solver->A;
     LIS_INT i,j,k,l,p,np=ctx->np,m=ctx->n-np,err=LIS_OUT_OF_MEMORY;
@@ -310,6 +310,17 @@ static LIS_INT lis_kkt_amg_setup(struct LIS_KKT_STRUCT *ctx,LIS_SOLVER solver)
         value=lis_malloc((nz+1)*sizeof(*value),"KKT primal values");
         if(!index || !value)goto done;
     }
+    if(old && old->amg && old->n==ctx->n && old->np==np &&
+       old->triangular==3 && solver->mfamg_sa_refresh)
+    {
+        if(lis_mfamg_sa_part_refresh(solver,np,ptr,index,value,old->amg)){
+            ctx->amg=old->amg;old->amg=NULL;
+            err=LIS_SUCCESS;goto done;
+        }
+        /* Refresh may have changed levels before refusing. Never use that
+         * hierarchy again, even if a subsequent fresh setup fails. */
+        lis_mfamg_sa_part_free(old->amg);old->amg=NULL;
+    }
     err=lis_mfamg_sa_part_create(solver,np,ptr,index,value,&ctx->amg);
     goto done;
 cap:
@@ -343,21 +354,27 @@ static void lis_kkt_amg_apply(const struct LIS_KKT_STRUCT *ctx,LIS_SCALAR *v)
 
 #undef __FUNC__
 #define __FUNC__ "lis_precon_create_kkt"
-static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
+static LIS_INT lis_kkt_build(LIS_SOLVER solver,LIS_PRECON pc,int update)
 {
 #if defined(USE_MPI) || defined(USE_COMPLEX) || defined(_COMPLEX)
-    (void)solver;(void)pc;
+    (void)solver;(void)pc;(void)update;
     LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"KKT Schur requires a non-MPI real build");
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
     LIS_MATRIX a=solver->A;
-    struct LIS_KKT_STRUCT *ctx=NULL;
+    struct LIS_KKT_STRUCT *ctx=NULL,*old=pc->kkt;
     LIS_INT i,j,k,n,np,ng=0,pos=0,mode,method,err=LIS_ERR_ILL_ARG;
     LIS_INT *seen=NULL;
     const char *reason="invalid CSR";
     double d,g,s,c,w;
 
-    if(!a || pc->kkt)return LIS_ERR_ILL_ARG;
+    if(!a || (!update && old) || (update && !old))return LIS_ERR_ILL_ARG;
+    /* Other modes retain the legacy destroy/rebuild path. Only AUTO mode 3
+     * transfers the hierarchy on a generation-preserving numeric update. */
+    if(update && (old->triangular!=3 || solver->kkt_triangular!=3 ||
+       !solver->mfamg_sa_refresh || solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+       pc!=solver->sequence_precon || a!=solver->sequence_precon_matrix))
+        return LIS_ERR_NOT_IMPLEMENTED;
     n=a->n; np=solver->kkt_primal; mode=solver->kkt_triangular;
     method=solver->options[LIS_OPTIONS_SOLVER];
     if(sizeof(LIS_SCALAR)!=8 || a->nprocs!=1 || a->gn!=n || a->is!=0 ||
@@ -516,7 +533,7 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
     }
     if(mode==3)
     {
-        err=lis_kkt_amg_setup(ctx,solver);
+        err=lis_kkt_amg_setup(ctx,solver,old);
         if(err)
         {
             if(err==LIS_ERR_NOT_IMPLEMENTED)
@@ -531,7 +548,7 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
             return err;
         }
     }
-    pc->kkt=ctx;ctx=NULL;err=LIS_SUCCESS;
+    pc->kkt=ctx;ctx=NULL;lis_kkt_destroy(old);err=LIS_SUCCESS;
 done:
     lis_free(seen);
     lis_kkt_destroy(ctx);
@@ -543,6 +560,26 @@ done:
         LIS_SETERR(err,"KKT dense Schur is nonfinite, nonsymmetric or not numerically SPD\n");
     return err;
 #endif
+}
+
+static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
+{
+    return lis_kkt_build(solver,pc,0);
+}
+
+static LIS_INT lis_precon_psd_update_kkt(LIS_SOLVER solver,LIS_PRECON pc)
+{
+    return lis_kkt_build(solver,pc,1);
+}
+
+LIS_INT lis_precon_kkt_sa_refreshes(LIS_PRECON pc)
+{
+    return pc && pc->kkt?lis_mfamg_sa_part_refreshes(pc->kkt->amg):-1;
+}
+
+LIS_INT lis_precon_kkt_sa_local_rows(LIS_PRECON pc)
+{
+    return pc && pc->kkt?lis_mfamg_sa_part_local_rows(pc->kkt->amg):-1;
 }
 
 #undef __FUNC__

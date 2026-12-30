@@ -245,6 +245,101 @@ done:
     return ok;
 }
 
+/* Verify reuse on sparse Newton-like changes, then bound it and rebuild.
+ * Each RHS includes a nonzero multiplier block and is regenerated from the
+ * current physical matrix, so stale G or W cannot pass by accident. */
+static int refresh_sequence(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR z[3]={NULL,NULL,NULL},b=NULL,x=NULL,t=NULL;
+    LIS_REAL r[2],rhs[2];
+    int np=0,i,j,k,step,d=-1,ok=0;
+    CHECK((A=tied(10,1,1,0,&np))!=NULL && modes(A,np,z));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&t));
+    CHECK((s=solver_new(np,z,"-mfamg_sa_refresh 2 -mfamg_sa_fp32 0 -conv_cond nrm2_b"))!=NULL);
+    CHECK(!lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+    for(k=A->ptr[0];k<A->ptr[1];k++)if(A->index[k]==0)d=k;
+    CHECK(d>=0);
+    for(i=0;i<A->n;i++)t->value[i]=sin(i*.1)+.3*cos(i*.7);
+    for(step=0;step<=9;step++){
+        if(step){
+            A->value[d]*=1.001;
+            /* Change one constraint coefficient in both blocks to test
+             * refreshed W and G, not just the primal AMG values. */
+            if(step==2){
+                for(k=A->ptr[np];k<A->ptr[np+1];k++)if(A->index[k]==np)A->value[k]=-.02;
+                for(k=A->ptr[np];k<A->ptr[np+1];k++)if(A->index[k]<np){
+                    j=A->index[k];A->value[k]*=1.002;
+                    for(i=A->ptr[j];i<A->ptr[j+1];i++)if(A->index[i]==np)
+                        A->value[i]=A->value[k];
+                    break;
+                }
+            }
+            CHECK(!lis_matrix_mark_values_changed(A));
+        }
+        CHECK(!lis_matvec(A,t,b) && !lis_vector_set_all(0,x));
+        CHECK(!lis_solve_sequence(A,b,x,s) && s->retcode==LIS_SUCCESS);
+        CHECK(!lis_solver_compute_kkt_residuals(A,b,x,np,r,rhs));
+        CHECK(hypot(r[0],r[1])<=1.01e-8*hypot(rhs[0],rhs[1]));
+        printf("KKT refresh step %d: refreshes %d local rows %d iterations %d\n",step,
+            (int)lis_precon_kkt_sa_refreshes(s->sequence_precon),
+            (int)lis_precon_kkt_sa_local_rows(s->sequence_precon),(int)s->iter);
+        CHECK(lis_precon_kkt_sa_refreshes(s->sequence_precon)==(step<=8?step:0));
+        if(step==1)CHECK(lis_precon_kkt_sa_local_rows(s->sequence_precon)==1);
+    }
+    /* Full numeric refresh, then disable it and require a fresh hierarchy. */
+    CHECK(!lis_solver_set_option("-mfamg_sa_refresh 1",s));
+    A->value[d]*=1.001;
+    CHECK(!lis_matrix_mark_values_changed(A) && !lis_matvec(A,t,b) && !lis_vector_set_all(0,x));
+    CHECK(!lis_solve_sequence(A,b,x,s) && s->retcode==LIS_SUCCESS);
+    CHECK(lis_precon_kkt_sa_refreshes(s->sequence_precon)==1 &&
+          lis_precon_kkt_sa_local_rows(s->sequence_precon)==-1);
+    CHECK(!lis_solver_set_option("-mfamg_sa_refresh 0",s));
+    A->value[d]*=1.001;
+    CHECK(!lis_matrix_mark_values_changed(A) && !lis_matvec(A,t,b) && !lis_vector_set_all(0,x));
+    CHECK(!lis_solve_sequence(A,b,x,s) && s->retcode==LIS_SUCCESS);
+    CHECK(lis_precon_kkt_sa_refreshes(s->sequence_precon)==0);
+
+    /* A sharp iteration increase triggers a rebuild, even for the same
+     * pattern. Set the recorded count to exercise the guard deterministically. */
+    CHECK(!lis_solver_set_option("-mfamg_sa_refresh 2",s));
+    A->value[d]*=1.001;
+    CHECK(!lis_matrix_mark_values_changed(A) && !lis_matvec(A,t,b) && !lis_vector_set_all(0,x));
+    CHECK(!lis_solve_sequence(A,b,x,s) && s->retcode==LIS_SUCCESS &&
+          lis_precon_kkt_sa_refreshes(s->sequence_precon)==1);
+    s->iter=100;
+    A->value[d]*=1.001;
+    CHECK(!lis_matrix_mark_values_changed(A) && !lis_matvec(A,t,b) && !lis_vector_set_all(0,x));
+    CHECK(!lis_solve_sequence(A,b,x,s) && s->retcode==LIS_SUCCESS &&
+          lis_precon_kkt_sa_refreshes(s->sequence_precon)==0);
+
+    /* A failed update must destroy the old context; restoring valid values
+     * is permitted and cannot accidentally use the failed hierarchy. */
+    CHECK(!lis_solver_set_option("-mfamg_sa_refresh 2",s));
+    { double saved=A->value[d];
+      A->value[d]=-saved;
+      CHECK(!lis_matrix_mark_values_changed(A) && !lis_matvec(A,t,b));
+      CHECK(lis_solve_sequence(A,b,x,s)==LIS_ERR_ILL_ARG && !s->sequence_precon);
+      A->value[d]=saved;
+    }
+    CHECK(!lis_matrix_mark_values_changed(A) && !lis_matvec(A,t,b) && !lis_vector_set_all(0,x));
+    CHECK(!lis_solve_sequence(A,b,x,s) && s->retcode==LIS_SUCCESS &&
+          lis_precon_kkt_sa_refreshes(s->sequence_precon)==0);
+    CHECK(!lis_matrix_mark_structure_changed(A));
+    CHECK(!lis_solve_sequence(A,b,x,s) && s->retcode==LIS_SUCCESS &&
+          lis_precon_kkt_sa_refreshes(s->sequence_precon)==0);
+    ok=1;
+done:
+    if(s)lis_solver_destroy(s);
+    for(i=0;i<3;i++)if(z[i])lis_vector_destroy(z[i]);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(t)lis_vector_destroy(t);
+    if(A)lis_matrix_destroy(A);
+    return ok;
+}
+
 int main(int argc,char **argv)
 {
     int coarse_grid=0,fine=0,unit=0,stiff=0,ok;
@@ -254,7 +349,7 @@ int main(int argc,char **argv)
     /* The residual of scaled constraints is measured in other units, so the
      * count may differ, but it must not grow with the size or the scale. */
     if(fine>coarse_grid+5 || unit>2*fine || fine>40) { fprintf(stderr,"FAIL: too many iterations\n");ok=0; }
-    ok&=operator_properties() & refusals() & cap_and_residuals();
+    ok&=operator_properties() & refusals() & cap_and_residuals() & refresh_sequence();
     lis_finalize();
     return !ok;
 }

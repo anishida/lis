@@ -9,11 +9,12 @@
 #endif
 
 #include <string.h>
+#include <stdio.h>
 #include <math.h>
 #include "lislib.h"
 #include "lis_solver_options.h"
 
-/* The options of AUTO_V4 extend those of the older candidates. */
+/* The primal options of AUTO_V4/V5 extend those of the older candidates. */
 #define LIS_FEA_SA_OPTIONS \
     "-i cg -p mfamg -mfamg_contact_aware 0 -mfamg_block_size 3 " \
     "-mfamg_smoothed_aggregation 2 -scale none"
@@ -29,7 +30,7 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     if(input==NULL || decision==NULL ||
        input->struct_size!=sizeof(*input) ||
        input->requested<LIS_FEA_PROFILE_OFF ||
-       input->requested>LIS_FEA_PROFILE_AUTO_V4 ||
+       input->requested>LIS_FEA_PROFILE_AUTO_V5 ||
        input->analysis<LIS_FEA_ANALYSIS_UNKNOWN ||
        input->analysis>LIS_FEA_ANALYSIS_OTHER ||
        input->contact<LIS_FEA_CONTACT_UNKNOWN ||
@@ -43,7 +44,7 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
 
     result.profile=LIS_FEA_PROFILE_KEEP;
     result.options=NULL;
-    v4=input->requested==LIS_FEA_PROFILE_AUTO_V4;
+    v4=input->requested>=LIS_FEA_PROFILE_AUTO_V4;
     (void)v4;
     if(input->requested==LIS_FEA_PROFILE_OFF)
         result.reason=LIS_FEA_REASON_OFF;
@@ -109,6 +110,66 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     return LIS_SUCCESS;
 }
 
+
+/* Separate versioned entry point so existing callers retain their ABI.
+ * Do not pass an indefinite whole KKT operator through the primal PSD gate. */
+LIS_INT lis_fea_select_profile_v5(const LIS_FEA_PROFILE_INPUT_V5 *input,
+                                LIS_FEA_PROFILE_DECISION_V5 *decision)
+{
+    LIS_FEA_PROFILE_DECISION legacy;
+    LIS_FEA_PROFILE_DECISION_V5 result;
+    const LIS_FEA_PROFILE_INPUT *c;
+    LIS_INT err;
+    int written;
+    if(!input || !decision || input->struct_size!=sizeof(*input))
+        return LIS_ERR_ILL_ARG;
+    c=&input->common;
+    err=lis_fea_select_profile(c,&legacy);
+    if(err)return err;
+    if(input->kkt_primal<0 || (input->kkt_primal>0 && input->kkt_primal>=c->n) ||
+       (input->kkt_compatible!=0 && input->kkt_compatible!=1) ||
+       input->kkt_block_size<0 || input->kkt_block_size>16 || input->kkt_max_nnz<0)
+        return LIS_ERR_ILL_ARG;
+    memset(&result,0,sizeof(result));
+    result.profile=LIS_FEA_PROFILE_KEEP;
+    if(!input->kkt_primal){
+        result.profile=legacy.profile;result.reason=legacy.reason;
+        if(legacy.options){
+            written=snprintf(result.options,sizeof(result.options),"%s",legacy.options);
+            if(written<0 || (size_t)written>=sizeof(result.options))return LIS_ERR_ILL_ARG;
+        }
+    }
+    else if(c->requested==LIS_FEA_PROFILE_OFF)result.reason=LIS_FEA_REASON_OFF;
+    else if(c->explicit_options)result.reason=LIS_FEA_REASON_EXPLICIT_OPTIONS;
+    else if(c->requested!=LIS_FEA_PROFILE_AUTO_V5)result.reason=LIS_FEA_REASON_KKT_PROFILE;
+    else if(c->analysis!=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE)result.reason=LIS_FEA_REASON_ANALYSIS;
+    else if(c->contact!=LIS_FEA_CONTACT_NONE && c->contact!=LIS_FEA_CONTACT_FRICTIONLESS)
+        result.reason=LIS_FEA_REASON_CONTACT_CLASS;
+    else if(!input->kkt_compatible)result.reason=LIS_FEA_REASON_KKT_OPERATOR;
+    else if(!c->cpu_serial_fp64_csr)result.reason=LIS_FEA_REASON_BACKEND_OR_LAYOUT;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || \
+    defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+    else result.reason=LIS_FEA_REASON_BUILD;
+#else
+    else if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)result.reason=LIS_FEA_REASON_BUILD;
+    else if(c->basis_count<1 || c->basis_count>16 || c->basis_count>input->kkt_primal)
+        result.reason=LIS_FEA_REASON_AMG_BASIS;
+    else{
+        result.profile=LIS_FEA_PROFILE_KKT_AMG;
+        result.reason=LIS_FEA_REASON_KKT_AMG;
+        written=snprintf(result.options,sizeof(result.options),
+            "-i fgmres -restart 80 -p kkt -kkt_triangular 3 -kkt_primal %lld "
+            "-mfamg_block_size %lld -mfamg_smoothed_aggregation 2 "
+            "-mfamg_sa_refresh %d -kkt_max_nnz %lld -scale none -conv_cond nrm2_b",
+            (long long)input->kkt_primal,
+            (long long)(input->kkt_block_size?input->kkt_block_size:1),
+            c->contact==LIS_FEA_CONTACT_NONE?2:1, (long long)input->kkt_max_nnz);
+        if(written<0 || (size_t)written>=sizeof(result.options))return LIS_ERR_ILL_ARG;
+    }
+#endif
+    *decision=result;
+    return LIS_SUCCESS;
+}
 
 #undef __FUNC__
 #define __FUNC__ "lis_solver_set_option_replace"
@@ -191,6 +252,7 @@ lis_solver_set_option_replace(
     /* This parsed option is stored outside the public options[] array. */
     solver->kkt_primal = fresh->kkt_primal;
     solver->kkt_triangular = fresh->kkt_triangular;
+    solver->kkt_max_nnz = fresh->kkt_max_nnz;
     solver->mfamg_block_size = fresh->mfamg_block_size;
     solver->mfamg_fine_agg_factor = fresh->mfamg_fine_agg_factor;
     solver->mfamg_vcycle_smooth_steps = fresh->mfamg_vcycle_smooth_steps;
@@ -320,7 +382,8 @@ lis_solver_set_option_replace_if_changed(
     }
 
     if(!different && (solver->kkt_primal!=fresh->kkt_primal ||
-                      solver->kkt_triangular!=fresh->kkt_triangular))
+                      solver->kkt_triangular!=fresh->kkt_triangular ||
+                      solver->kkt_max_nnz!=fresh->kkt_max_nnz))
         different = LIS_TRUE;
     if(!different && solver->mfamg_block_size!=fresh->mfamg_block_size)
         different = LIS_TRUE;

@@ -55,10 +55,11 @@ nested Hybrid are not supported. CG and MINRES are intentionally unsupported in 
 including the SPD diagonal variant that could be useful with MINRES. Modes 0 and 1 are diagonal approximations, not primal multigrid or full Schur solvers.
 
 Sequence configuration comparison includes the split and Schur mode.
-AUTO rebuilds the owned snapshot after a numerical matrix change.
+AUTO rebuilds the owned snapshot after a numerical matrix change (mode 3
+can refresh the AMG hierarchy as described below).
 The existing bounded manual stale-age policy may reuse the old
 snapshot coherently: the apply never reads current matrix values.
-No in-place numeric update of the snapshot is provided. A change to
+Modes 0–2 do not provide an in-place numeric update. A change to
 the iterative method, field split or mode invalidates cached state.
 
 The built-in type list is extended by one entry and the first USERDEF
@@ -178,8 +179,41 @@ most 512 entries per constraint, because a constraint couples all its
 unknowns. LIS_ERR_ILL_ARG is returned without modes or for an unsymmetric
 matrix, which includes Coulomb friction with sliding, LIS_ERR_NOT_IMPLEMENTED
 for longer constraints. Off-diagonal entries of C are ignored in the
-preconditioner only. AUTO rebuilds the hierarchy after a change of the
-matrix values.
+preconditioner only.
+
+### Newton sequences: refresh rather than rebuild
+
+Call `lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO)` and
+`lis_solve_sequence`. Use `lis_matrix_mark_values_changed(A)` after each
+numeric matrix update. With the same matrix identity, CSR structure,
+field split and profile, mode 3 recomputes G, W and the augmented primal
+operator H using the current coefficients. It can reuse the SA aggregates
+and numerical hierarchy storage:
+
+| Option | Effect on a new value generation |
+| --- | --- |
+| `-mfamg_sa_refresh 0` | Rebuild every time (reference behavior) |
+| `-mfamg_sa_refresh 1` (default) | Full numerical SA refresh; reuse the aggregates and level patterns |
+| `-mfamg_sa_refresh 2` | Local fine refresh and fixed transfer for sparse changes; otherwise full numeric refresh |
+
+A refresh keeps no stale G or W. The hierarchy is rebuilt when refresh
+refuses the new couplings/values, when a basis or node map changes, after
+eight successful numeric refreshes, or when the previous positive
+iteration count exceeds 1.5 times the initial count plus three.
+If the old hierarchy was partly refreshed before refusal, it is
+discarded before any new setup. A changed structure, split, or actual
+preconditioner setup configuration triggers a new setup; modes 0–2 and
+the bounded MANUAL stale-age contract remain unchanged. The local mode
+is optional for slowly varying tangents; prefer full refresh for
+changing contact. The explicit H pattern is still counted and assembled
+on every numeric update, including the fill cap. No GPU or MPI selection,
+nonlinear convergence criterion, or complete memory cap is introduced.
+
+The native, explicit FEA AUTO_V5 selector can supply these settings:
+`lis_fea_select_profile_v5` (see `lis_solver_options.h` and the
+[FEA quickstart](../examples/fea_quickstart/README.md)).
+It never infers a multiplier block or selects KKT for sliding Coulomb
+contact.
 
 A single constraint with k primal entries can contribute k*k entries to
 the augmented block H. To limit fill before allocating the assembled
@@ -204,7 +238,10 @@ Use the original unscaled assembled CSR matrix and vectors. This API
 does not change convergence criteria or certify the original nonlinear
 contact problem. No Fortran wrapper is added.
 
-Regression: `test/testkkt.c`.
+Regression: `test/testkkt.c` exercises local and full refresh, changes to G/C,
+periodic/degradation rebuild, refusal cleanup and structure/policy changes.
+`test/testsolveroptionreplace.c` checks the AUTO_V5 selector and fill-cap
+profile replacement.
 
 ### Results
 
