@@ -93,6 +93,79 @@ err = lis_adaptive_set_mfamg(session, 6, z, 3, NULL);
   Inspect mixed_accepted and mixed_skipped. Initial and mixed residuals refer
   to the working system and are infinite when not evaluated.
 
+## Optional adaptive tuning
+
+The following three switches are independent and disabled by default.
+They may be combined with the other flags. They select existing native
+algorithms; no additional library or accelerator selection is required.
+
+- `LIS_ADAPT_MFAMG_FEEDBACK` enables the existing explicit AUTO feedback
+  policy for standalone CG/SA-MFAMG (with SPD guaranteed by the caller)
+  and FGMRES/SA-MFAMG. It starts with a maximum stale age of 4 and iteration
+  budget of 50. Both use an RHS-relative tolerance and a fixed restart
+  option so that ordinary history-based restart prediction does not evict
+  the feedback hierarchy. CG refreshes only between independent kernel
+  calls. Local SA refresh can also be requested with LIS_ADAPT_MFAMG_LOCAL.
+  A history-triggered GCRO-DR promotion is suppressed for this profile.
+- `LIS_ADAPT_PREDICT` keeps up to two independently certified full-system
+  solutions. It tests the most recent and a constant-increment extrapolation
+  `x_last + (x_last - x_previous)` against the current full system.
+  Accept a candidate only if its residual is at least 10% smaller than the
+  better of the caller's guess and a zero start (and the current best
+  prediction). If it already meets the full physical tolerance, skip
+  all setup. The accepted guess is private until a solve succeeds.
+  Nonfinite extrapolation is rejected. Zero RHS skips prediction.
+  A changed full CSR pattern, a failed solve or resetting MFAMG metadata
+  clears solution history. The caller must keep the physical numbering
+  and use separate sessions for unrelated problems, as for other reuse.
+  The history owns two vectors and an exact copy of the full CSR pattern;
+  at most two more SpMVs for candidate tests plus one for the original
+  guess are needed on calls with solution history. Allocation failure of the
+  optional prediction buffers skips prediction rather than failing the solve.
+  A poor or discontinuous Newton correction need not benefit from this
+  policy; the independent residual check prevents a worse initial guess.
+- `LIS_ADAPT_ILUTP` adds a native limited-fill pivoted ILUTP option before
+  the existing ordinary ILUT fallback. It uses two-sided equilibration,
+  column-pivot threshold 0.1 and the existing serial factorization contract
+  (one active solver-local OpenMP thread, restored after the call).
+  It starts at the balanced profile, with these discrete candidates:
+
+  | Profile | Drop tolerance | Fill rate |
+  |---|---:|---:|
+  | 0 economy | 0.02 | 3 |
+  | 1 balanced | 0.005 | 6 |
+  | 2 strong | 0.001 | 12 |
+
+  A slow or unsuccessful attempt selects a stronger profile for subsequent
+  solves; one stronger candidate is available as a fallback in the current
+  call if iterations remain. Three consecutive easy certified solves
+  permit a cheaper profile. The proxy uses iterations per requested
+  residual decade, adjusted for a good warm start: easy is at most one
+  iteration per decade, slow exceeds twice the requested decades plus
+  three iterations. This is a bounded heuristic, not a measured total-time
+  optimizer or guarantee that denser factors always converge faster.
+  The native ordinary ILUT and unpreconditioned GCRO-DR fallbacks remain.
+  A changed working pattern resets the profile to balanced.
+
+With any of these flags, the private sequence entry point charges internal
+Krylov retries against the current attempt's remaining iteration allowance.
+The first attempt still receives maxiter, and all subsequent attempts share
+one additional maxiter. Existing public sequence calls retain their historical
+retry behavior. The Adaptive CSR iterations field counts charged kernel
+iterations (conservatively charged on a hard kernel error, saturating at
+the representable integer limit).
+
+Use `lis_adaptive_get_tuning(session, &tuning)` with a
+`lis_adaptive_tuning_report` to inspect the most recent validated call.
+prediction_used is 0 for no accepted prediction, 1 for the last solution,
+2 for extrapolation. prediction_initial and prediction_residual are full
+relative residuals (infinite if not evaluated). mfamg_age is -1 if unused;
+mfamg_attempts counts underlying sequence attempts. ilutp_profile is the
+last attempted ILUTP profile (-1 if unused), ilutp_next the selected
+next profile, and ilutp_attempts counts its attempted profiles. On failure
+the reported decisions describe the failed call; the reusable solver and
+solution history are retired. The existing report layout is unchanged.
+
 ## Matrix layout and parallel work
 
 - LIS_ADAPT_ORDER reverses a degree-ordered breadth-first traversal. For
@@ -124,7 +197,11 @@ err = lis_adaptive_set_mfamg(session, 6, z, 3, NULL);
 
 Run testadaptive for the permuted SPD and general sequence tests, bounded
 failure checks, a changing singular internal block, local MFAMG updates
-and full-system early exits (including zero RHS). To time a simple
+and full-system early exits (including zero RHS). The same test exercises
+feedback reuse with and without condensation, rejected extrapolation,
+full-pattern invalidation, and ILUTP profile transitions and bounded
+failure. testmfamgsmoothed additionally checks the private aggregate
+budget across feedback refresh/continuation. To time a simple
 permuted tridiagonal problem use
 
 ```sh
@@ -138,3 +215,23 @@ met 1e-9. Flags 1, 77 and 127 took 25.6, 26.3 and 33.0 ms respectively.
 The full configuration sometimes reduced CG iterations from 41 to 38,
 but overhead outweighed that saving. Only two rows were eligible for
 elimination, so condensation was skipped. No accelerator was present.
+
+
+For feedback and prediction on a manufactured three-field SPD grid
+(17,496 equations, eight systems, scaling coefficients by 1.01 per
+update, linearly changing solution), use
+
+```sh
+OMP_NUM_THREADS=2 LIS_BENCH_ADAPTIVE_TUNING=1 ./testmfamgsmoothed
+```
+
+All configurations include the existing SPD, history and early-exit flags.
+The timing includes driver setup and solve work, excludes construction of
+the matrix/RHS, and independently certifies every result at 1e-8. Compare
+the three configuration medians. On one CPU run, the default took
+276.03 ms (56 iterations), feedback alone 171.94 ms (56 iterations),
+and feedback plus prediction 65.29 ms (13 iterations, three solves
+skipped entirely). Maximum true relative residual was 8.8e-9.
+This deliberately smooth linear sequence illustrates the potential benefit,
+not a performance guarantee for real nonlinear FEA or changing contact
+constraints. The benchmark does not measure ILUTP tuning.

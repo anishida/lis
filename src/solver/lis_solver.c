@@ -4195,46 +4195,16 @@ static double lis_mfamg_feedback_slow(const LIS_MFAMG_FEEDBACK *f,double decades
     return 1.5*f->iterations_per_decade*decades+3;
 }
 
-/* Residual norm the caller asked for, from the start of the first attempt; 0
- * where a retry needs no other tolerance. NRM2_B refers to b in every attempt,
- * and a convergence callback interprets the tolerance itself. */
-static LIS_REAL lis_sequence_goal(LIS_SOLVER solver)
-{
-    if(solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
-       solver->convergence!=NULL || !solver->sequence_diag_initial_residual_valid)
-        return 0.0;
-    return fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN])*
-        (solver->sequence_diag_initial_warm_start_kept?
-         solver->sequence_diag_initial_residual:solver->sequence_diag_rhs_norm);
-}
-
-/* Tolerance of the current attempt. NRM2_R measures relative to the residual
- * the attempt starts with. A retry starts from the last iterate, so the option
- * would ask for far more than the caller did, often more than is attainable.
- * The factor 0.999 covers rounding in the certification. */
-static LIS_REAL lis_sequence_attempt_tol(LIS_SOLVER solver,LIS_REAL goal)
-{
-    LIS_REAL tol=solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
-    LIS_REAL begin=solver->sequence_warm_start_kept?
-        solver->sequence_initial_residual:solver->sequence_rhs_norm;
-    if(!(goal>0.0) || !(begin>0.0)) return tol;
-    begin=0.999*(goal/begin);
-    return begin<0.5?begin:0.5;
-}
-
 #undef __FUNC__
 #define __FUNC__ "lis_solver_sequence_attempt"
-/* goal: residual norm a retry has to reach, 0 to use the tolerance option */
 static LIS_INT lis_solver_sequence_attempt(
 	LIS_MATRIX A,
     LIS_MATRIX precon_A,
 	LIS_VECTOR b,
 	LIS_VECTOR x,
-	LIS_SOLVER solver,
-	LIS_REAL goal)
+	LIS_SOLVER solver, LIS_INT *remaining)
 {
-	LIS_SCALAR saved_tol;
-	LIS_INT err;
+	LIS_INT err, saved_maxiter, run_cap;
 	LIS_INT saved_initguess_zeros;
 	LIS_INT keep_warm_start;
 	LIS_PRECON precon;
@@ -4255,6 +4225,11 @@ static LIS_INT lis_solver_sequence_attempt(
 			"invalid sequence solve arguments\n");
 		return LIS_ERR_ILL_ARG;
 	}
+
+    if(remaining && *remaining<=0) {
+        solver->retcode=LIS_MAXITER;
+        return LIS_MAXITER;
+    }
 
 	/*
 	 * Evaluate the caller-provided x against the physical
@@ -4296,11 +4271,13 @@ static LIS_INT lis_solver_sequence_attempt(
 	solver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		keep_warm_start ? LIS_FALSE : LIS_TRUE;
 
-	/* Set after the preconditioner, whose configuration includes it. */
-	saved_tol = solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
-	solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] =
-		lis_sequence_attempt_tol(solver,goal);
-
+    saved_maxiter=solver->options[LIS_OPTIONS_MAXITER];
+    run_cap=saved_maxiter;
+    if(remaining) {
+        if(run_cap>*remaining)run_cap=*remaining;
+        solver->options[LIS_OPTIONS_MAXITER]=run_cap;
+        solver->iter=0;
+    }
     if(solver->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP &&
        solver->sequence_precon_age>0) {
         LIS_ILUTP_SEQUENCE_PILOT pilot={0.0};
@@ -4325,12 +4302,22 @@ static LIS_INT lis_solver_sequence_attempt(
                 }
             }
         }
+        run_cap=solver->options[LIS_OPTIONS_MAXITER];
         err=lis_solve_kernel(A,b,x,solver,precon);
         solver->options[LIS_OPTIONS_MAXITER]=maxiter;
     } else
         err = lis_solve_kernel(A,b,x,solver,precon);
 
-	solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] = saved_tol;
+    if(remaining) {
+        /* Iteration counters can report maxiter+1 at exhaustion. Charge
+         * at most the actual kernel cap; for a hard kernel error reserve
+         * the whole cap conservatively. Never charge setup-only failures. */
+        LIS_INT used=err || solver->iter<0 ? run_cap : solver->iter;
+        if(used>run_cap)used=run_cap;
+        *remaining-=used;
+        solver->options[LIS_OPTIONS_MAXITER]=saved_maxiter;
+    }
+
 	solver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		saved_initguess_zeros;
 
@@ -4364,20 +4351,6 @@ static LIS_INT lis_solver_sequence_attempt(
 
 	solver->sequence_solved_value_generation = A->value_generation;
 	solver->sequence_true_residual_valid = LIS_TRUE;
-
-	/* A retry is judged by the residual the caller asked for and reported on
-	 * the scale of the first attempt. The error codes of application callbacks
-	 * may overlap those of nonconvergence and stay as they are. */
-	if( goal>0.0 )
-	{
-		solver->resid = final_residual/goal*fabs(saved_tol);
-		if( final_residual<=goal &&
-		    (solver->retcode==LIS_BREAKDOWN || solver->retcode==LIS_MAXITER) &&
-		    solver->options[LIS_OPTIONS_PRECON]<LIS_PRECON_TYPE_USERDEF &&
-		    A->matrix_type!=LIS_MATRIX_USER &&
-		    A->matrix_type!=LIS_MATRIX_OPERATOR )
-			solver->retcode = LIS_SUCCESS;
-	}
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
@@ -4570,7 +4543,7 @@ static LIS_INT lis_sequence_mfamg_limited(LIS_SOLVER solver)
  * preconditioner. NRM2_R (FGMRES) needs a rescaled tolerance to preserve the
  * original goal; NRM2_B (including CG) already measures relative to b. */
 static LIS_INT lis_sequence_mfamg_continue(LIS_MATRIX A,LIS_MATRIX precon_A,
-    LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER solver,double *solve_tol)
+    LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER solver,double *solve_tol,LIS_INT *remaining)
 {
     LIS_SCALAR *option=&solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
     const LIS_SCALAR tol=*option;
@@ -4584,19 +4557,19 @@ static LIS_INT lis_sequence_mfamg_continue(LIS_MATRIX A,LIS_MATRIX precon_A,
         *solve_tol=fmin(0.5,0.999*(double)tol*(begin/now));
     lis_precon_mfamg_feedback(solver->sequence_precon)->next=LIS_MFAMG_REFRESH;
     *option=(LIS_SCALAR)*solve_tol;
-    err=lis_solver_sequence_attempt(A,precon_A,b,x,solver,0.0);
+    err=lis_solver_sequence_attempt(A,precon_A,b,x,solver,remaining);
     *option=tol;
     return err;
 }
 
 #undef __FUNC__
 #define __FUNC__ "lis_solve_sequence_with_precon_matrix"
-LIS_INT lis_solve_sequence_with_precon_matrix(
+static LIS_INT lis_solve_sequence_impl(
     LIS_MATRIX A,
     LIS_MATRIX precon_A,
     LIS_VECTOR b,
     LIS_VECTOR x,
-    LIS_SOLVER solver)
+    LIS_SOLVER solver, LIS_INT *remaining)
 {
     LIS_INT err;
     LIS_INT nsolver;
@@ -4605,7 +4578,6 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     LIS_INT adaptive, adaptive_ilutp, retry;
     LIS_INT limited=LIS_FALSE;
     double solve_tol;
-    LIS_REAL goal;
 
     LIS_INT saved_num_threads;
     LIS_INT thread_scope_changed;
@@ -4778,7 +4750,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     solver->sequence_diag_attempts++;
     solver->sequence_diag_total_attempts++;
 
-    err = lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver,0.0);
+    err = lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver,remaining);
 
     /*
      * Preserve diagnostics for the caller-provided initial x before
@@ -4810,7 +4782,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     {
         retry=lis_sequence_ilutp_certify(solver);
         solver->sequence_diag_first_retcode=solver->retcode;
-        if(retry && solver->sequence_precon_age>0) {
+        if(retry && solver->sequence_precon_age>0 && (!remaining || *remaining>0)) {
             /* Force exactly one eager refresh/rebuild, starting from zero.
              * The existing prepare path destroys invalid factors on failure. */
             solver->sequence_precon_age=solver->sequence_precon_max_age;
@@ -4819,7 +4791,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
             solver->sequence_diag_attempts++;
             solver->sequence_diag_total_attempts++;
             err=lis_vector_set_all(0,x);
-            if(!err)err=lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver,0.0);
+            if(!err)err=lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver,remaining);
             if(err)solver->retcode=err;
             else (void)lis_sequence_ilutp_certify(solver);
         }
@@ -4830,7 +4802,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     }
     retry=lis_solver_sequence_retryable(solver);
     solve_tol=(double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
-    if(retry && lis_sequence_mfamg_limited(solver))
+    if(retry && lis_sequence_mfamg_limited(solver) && (!remaining || *remaining>0))
     {
         solver->sequence_diag_first_retcode=solver->retcode;
         solver->sequence_diag_retries++;
@@ -4838,7 +4810,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
         solver->sequence_diag_attempts++;
         solver->sequence_diag_total_attempts++;
         limited=LIS_TRUE;
-        err=lis_sequence_mfamg_continue(A,precon_A,effective_b,x,solver,&solve_tol);
+        err=lis_sequence_mfamg_continue(A,precon_A,effective_b,x,solver,&solve_tol,remaining);
         if(err)
         {
             solver->retcode=err;
@@ -4858,7 +4830,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
         }
         if(lis_sequence_mfamg_adaptive_retry(solver,solve_tol))retry=LIS_TRUE;
     }
-    if(!retry)
+    if(!retry || (remaining && *remaining<=0))
     {
         if(!limited)solver->sequence_diag_first_retcode = solver->retcode;
         solver->sequence_diag_final_retcode = solver->retcode;
@@ -4878,7 +4850,6 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
      * LIS_BREAKDOWN.
      */
     if(!limited)solver->sequence_diag_first_retcode = solver->retcode;
-    goal=lis_sequence_goal(solver);
 
     /*
      * Recycle recovery applies only to solvers that actually own
@@ -4911,7 +4882,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
         solver->sequence_diag_attempts++;
         solver->sequence_diag_total_attempts++;
 
-        err = lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver,goal);
+        err = lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver,remaining);
         if( err )
         {
             solver->sequence_diag_final_retcode = solver->retcode;
@@ -4924,7 +4895,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
             return err;
         }
 
-        if( !lis_solver_sequence_retryable(solver) )
+        if( !lis_solver_sequence_retryable(solver) || (remaining && *remaining<=0) )
         {
             solver->sequence_diag_final_retcode = solver->retcode;
 
@@ -5000,7 +4971,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     solver->sequence_diag_attempts++;
     solver->sequence_diag_total_attempts++;
 
-    err = lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver,goal);
+    err = lis_solver_sequence_attempt(A,precon_A,effective_b,x,solver,remaining);
 
     /* Apply the same physical-residual acceptance rule on the last
      * recovery attempt as on the preceding attempts. Restrict this
@@ -5022,7 +4993,7 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     {
         (void)lis_solver_sequence_retryable(solver);
         (void)lis_sequence_mfamg_adaptive_retry(solver,
-            (double)lis_sequence_attempt_tol(solver,goal));
+            (double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]);
     }
     solver->sequence_diag_final_retcode = solver->retcode;
 
@@ -5049,6 +5020,22 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
     }
     lis_solver_thread_scope_end(saved_num_threads,thread_scope_changed);
     return LIS_SUCCESS;
+}
+
+
+/* Private aggregate iteration budget for the adaptive CSR driver. Keep
+ * the public sequence entry points and their historical retry limits intact. */
+LIS_INT lis_solve_sequence_bounded(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_SOLVER solver,LIS_INT *remaining)
+{
+    if(!remaining || *remaining<=0)return LIS_ERR_ILL_ARG;
+    return lis_solve_sequence_impl(A,A,b,x,solver,remaining);
+}
+
+LIS_INT lis_solve_sequence_with_precon_matrix(LIS_MATRIX A,LIS_MATRIX precon_A,
+    LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER solver)
+{
+    return lis_solve_sequence_impl(A,precon_A,b,x,solver,NULL);
 }
 
 LIS_INT lis_solve_sequence(

@@ -30,6 +30,10 @@
 
 #include "lis.h"
 
+/* Internal sequence budget shared by Adaptive CSR retries. */
+extern LIS_INT lis_solve_sequence_bounded(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_SOLVER solver,LIS_INT *remaining);
+
 /* Internal bounded dense QR helpers. */
 extern LIS_INT lis_array_qr_limit(LIS_INT n, LIS_SCALAR *a, LIS_SCALAR *q, LIS_SCALAR *r, LIS_INT maxiter, LIS_INT *qriter, LIS_REAL *qrerr);
 extern LIS_INT lis_array_hqr_limit(LIS_INT n, LIS_SCALAR *a, LIS_SCALAR *q, LIS_SCALAR *r, LIS_INT maxiter, LIS_INT *qriter, LIS_REAL *qrerr);

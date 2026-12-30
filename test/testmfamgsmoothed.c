@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lislib.h"
+#include "lis_adaptive.h"
 #include "lis_nullspace_candidates.h"
 #include "lis_solver_options.h"
 #include "../src/precon/lis_mfamg_sa.h"
@@ -944,7 +945,7 @@ done:
 /* Feedback policy with smoothed aggregation. A small change keeps the
  * hierarchy. A large one gives the solve up early, refreshes the hierarchy in
  * the same call and continues from x, from zero or from a warm start. */
-static int feedback(const char *method,const char *cond)
+static int feedback(const char *method,const char *cond,int bounded)
 {
 #ifndef USE_MPI
     LIS_MATRIX A=grid(12,0,0);
@@ -981,6 +982,7 @@ static int feedback(const char *method,const char *cond)
     for(step=0;step<5;++step) {
         const int large=step==2 || step==4;
         LIS_REAL rn,bn;
+        LIS_INT remaining=50;
         if(step) { /* stiffness of the couplings of half the grid */
             static const double k[5]={1.,1.01,.01,.0101,1.};
             for(i=0;i<A->n;++i) {
@@ -999,7 +1001,12 @@ static int feedback(const char *method,const char *cond)
         }
         CHECK(!lis_matvec(A,t,b));
         for(i=0;i<A->n;++i) x->value[i]=step<4?0.:.9*t->value[i]; /* 4: warm start */
-        CHECK(!lis_solve_sequence(A,b,x,s) && !lis_solver_get_status(s,&status) && status==0);
+        if(bounded){
+            CHECK(!lis_solve_sequence_bounded(A,b,x,s,&remaining));
+            CHECK(remaining>=0 && remaining<50);
+            if(large)CHECK(50-remaining>s->iter);
+        }else CHECK(!lis_solve_sequence(A,b,x,s));
+        CHECK(!lis_solver_get_status(s,&status) && status==0);
         CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.,r));
         CHECK(!lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn<=1e-8*bn);
         printf("feedback %s %s step %d: attempts %d age %d iterations %d true residual %.3g\n",
@@ -1010,6 +1017,13 @@ static int feedback(const char *method,const char *cond)
         CHECK(s->sequence_precon_age==(step==1 || step==3));
         CHECK(s->iter<40);
         CHECK(s->options[LIS_OPTIONS_MAXITER]==maxiter && s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]==1e-8);
+    }
+    if(bounded){
+        LIS_INT remaining=1;
+        CHECK(!lis_vector_set_all(0.,x));
+        CHECK(!lis_solve_sequence_bounded(A,b,x,s,&remaining));
+        CHECK(!remaining && s->sequence_diag_attempts==1 &&
+              s->retcode!=LIS_SUCCESS && s->options[LIS_OPTIONS_MAXITER]==maxiter);
     }
     ok=1;
 done:
@@ -1026,10 +1040,72 @@ done:
 #endif
 }
 
+#if !defined(USE_MPI) && !defined(_LONG__DOUBLE) && !defined(_QUAD_PRECISION)
+/* Reproducible, opt-in timing on a smoothly varying synthetic SPD sequence.
+ * The driver sees a zero guess at every call and independently certifies
+ * every solution. Excludes matrix/RHS assembly, includes all driver work. */
+static int bench_adaptive_tuning(int flags){
+    LIS_MATRIX A=grid(18,0,0);
+    LIS_VECTOR b=NULL,x=NULL,r=NULL,t=NULL,z[3]={NULL};
+    lis_adaptive_session *s=NULL;
+    lis_adaptive_report report;
+    lis_adaptive_tuning_report tuning;
+    double seconds=0,worst=0;
+    int i,q,step,ok=0,iters=0,reused=0,predicts=0,skip=0;
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&r));
+    CHECK(!lis_vector_duplicate(A,&t));
+    for(q=0;q<3;q++){
+        CHECK(!lis_vector_duplicate(A,&z[q]));
+        for(i=0;i<A->n;i++)z[q]->value[i]=i%3==q;
+    }
+    CHECK(!lis_adaptive_create(LIS_ADAPT_SPD|LIS_ADAPT_HISTORY|LIS_ADAPT_EARLY_EXIT|flags,&s));
+    CHECK(!lis_adaptive_set_mfamg(s,3,z,3,NULL));
+    for(step=0;step<8;step++){
+        LIS_REAL rn,bn;
+        if(step){
+            for(i=0;i<A->nnz;i++)A->value[i]*=1.01;
+            CHECK(!lis_matrix_mark_values_changed(A));
+        }
+        for(i=0;i<A->n;i++)t->value[i]=1.+(i*7)%5+step*.02*(i%3-1);
+        CHECK(!lis_matvec(A,t,b) && !lis_vector_set_all(0.,x));
+        double start=lis_wtime();
+        CHECK(!lis_adaptive_solve(s,A,b,x,1e-8,300,&report));
+        seconds+=lis_wtime()-start;
+        CHECK(!lis_adaptive_get_tuning(s,&tuning));
+        CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.,r));
+        CHECK(!lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn<=1e-8*bn);
+        worst=fmax(worst,rn/bn);
+        iters+=report.iterations;
+        reused+=tuning.mfamg_age>0;
+        predicts+=tuning.prediction_used>0;
+        skip+=!report.attempts;
+    }
+    printf("BENCH flags=%d n=%d steps=8 ms=%.2f iters=%d reused=%d predicts=%d skip=%d maxres=%.3g\n",flags,A->n,1000*seconds,iters,reused,predicts,skip,worst);
+    ok=1;
+done:
+    lis_adaptive_destroy(s);
+    for(q=0;q<3;q++)if(z[q])lis_vector_destroy(z[q]);
+    if(r)lis_vector_destroy(r);
+    if(t)lis_vector_destroy(t);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    lis_matrix_destroy(A);return ok;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     int ok=1,d;
     lis_initialize(&argc,&argv);
+    if(getenv("LIS_BENCH_ADAPTIVE_TUNING")){
+#if !defined(USE_MPI) && !defined(_LONG__DOUBLE) && !defined(_QUAD_PRECISION)
+        int i,j,flags[3]={0,LIS_ADAPT_MFAMG_FEEDBACK,LIS_ADAPT_MFAMG_FEEDBACK|LIS_ADAPT_PREDICT};
+        for(i=0;i<3;i++)for(j=0;j<3;j++)ok&=bench_adaptive_tuning(flags[(i+j)%3]);
+        lis_finalize();return !ok;
+#else
+        lis_finalize();return 77;
+#endif
+    }
     for(d=1;d<=4;++d) ok&=run(12,3,0,d,3,d==1?30:22);
     ok&=run(12,1,0,2,1,40);   /* scalar blocks, one mode */
     ok&=run(12,4,0,2,3,40);   /* dependent mode */
@@ -1057,8 +1133,10 @@ int main(int argc,char **argv)
     ok&=thin(.125,32,3,"-i fgcrodr -restart 50 -fgcrodr_k 4 -fgcrodr_intra 1 -fgcrodr_projected_relative 1");
     ok&=thin(.125,32,4,NULL);   /* learning with a reused hierarchy */
     ok&=slow();
-    ok&=feedback("-i fgmres","-conv_cond nrm2_r") & feedback("-i fgmres","-conv_cond nrm2_b");
-    ok&=feedback("-i cg","-conv_cond nrm2_b");
+    ok&=feedback("-i fgmres","-conv_cond nrm2_r",0) & feedback("-i fgmres","-conv_cond nrm2_b",0);
+    ok&=feedback("-i cg","-conv_cond nrm2_b",0);
+    ok&=feedback("-i cg","-conv_cond nrm2_b",1);
+    ok&=feedback("-i fgmres","-conv_cond nrm2_b",1);
     ok&=single();
     ok&=device_cache(0) & device_cache(1);
     ok&=refusals();

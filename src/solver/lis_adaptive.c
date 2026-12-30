@@ -36,6 +36,10 @@ LIS_INT lis_adaptive_set_mfamg(lis_adaptive_session *s,LIS_INT nvec,
     (void)s;(void)nvec;(void)vectors;(void)block_size;(void)node;
     return LIS_ERR_NOT_IMPLEMENTED;
 }
+LIS_INT lis_adaptive_get_tuning(lis_adaptive_session *s,lis_adaptive_tuning_report *r)
+{
+    (void)s;(void)r;return LIS_ERR_NOT_IMPLEMENTED;
+}
 void lis_adaptive_destroy(lis_adaptive_session *s){(void)s;}
 #else
 
@@ -51,6 +55,12 @@ struct lis_adaptive_session {
     LIS_SOLVER solver;
     lis_sc_lis_session *sc;
     int *blocks,*dofs,nb,full_n,skip_pattern;
+    /* Full-system solution history, independent of the working permutation
+     * and Schur layout. Only certified results enter this cache. */
+    int *pred_ptr,*pred_idx,pred_n,pred_nnz,pred_count;
+    LIS_VECTOR pred_last,pred_prev;
+    int ilutp_next,ilutp_easy,active_profile;
+    lis_adaptive_tuning_report tuning;
 };
 
 static void drop_modes(LIS_VECTOR **v,int count)
@@ -58,6 +68,31 @@ static void drop_modes(LIS_VECTOR **v,int count)
     int i;
     if(*v)for(i=0;i<count;i++)if((*v)[i])lis_vector_destroy((*v)[i]);
     free(*v);*v=NULL;
+}
+
+static void reset_tuning(lis_adaptive_session *s)
+{
+    memset(&s->tuning,0,sizeof(s->tuning));
+    s->tuning.mfamg_age=-1;
+    s->tuning.ilutp_profile=-1;
+    s->tuning.ilutp_next=(s->flags&LIS_ADAPT_ILUTP)?s->ilutp_next:-1;
+    s->tuning.prediction_initial=s->tuning.prediction_residual=HUGE_VAL;
+}
+
+LIS_INT lis_adaptive_get_tuning(lis_adaptive_session *s,lis_adaptive_tuning_report *r)
+{
+    if(!s || !r)return LIS_ERR_ILL_ARG;
+    *r=s->tuning;
+    return LIS_SUCCESS;
+}
+
+static void drop_prediction(lis_adaptive_session *s)
+{
+    if(s->pred_last)lis_vector_destroy(s->pred_last);
+    if(s->pred_prev)lis_vector_destroy(s->pred_prev);
+    free(s->pred_ptr);free(s->pred_idx);
+    s->pred_last=s->pred_prev=NULL;
+    s->pred_ptr=s->pred_idx=NULL;s->pred_count=0;s->pred_n=s->pred_nnz=0;
 }
 
 static void retire(lis_adaptive_session *s)
@@ -69,12 +104,13 @@ static void retire(lis_adaptive_session *s)
     free(s->ptr);free(s->idx);free(s->perm);free(s->source);
     s->solver=NULL;s->work=NULL;s->ptr=s->idx=s->perm=s->source=NULL;
     s->last_solver=s->last_precon=s->last_iter=s->cooldown=0;
+    s->ilutp_next=1;s->ilutp_easy=0;s->active_profile=-1;
 }
 
 void lis_adaptive_destroy(lis_adaptive_session *s)
 {
     if(!s)return;
-    retire(s);
+    retire(s);drop_prediction(s);
     lis_sc_lis_destroy(s->sc);
     drop_modes(&s->modes,s->nmodes);free(s->node);
     free(s->blocks);free(s->dofs);free(s);
@@ -105,7 +141,7 @@ LIS_INT lis_adaptive_set_mfamg(lis_adaptive_session *s,LIS_INT nvec,
             if(err)goto fail;
         }
     }
-    retire(s);
+    retire(s);drop_prediction(s);reset_tuning(s);
     drop_modes(&s->modes,s->nmodes);free(s->node);
     s->modes=copy;s->node=label;s->nmodes=nvec;s->block=block_size;s->modes_n=n;
     return LIS_SUCCESS;
@@ -118,13 +154,111 @@ LIS_INT lis_adaptive_create(LIS_INT flags,lis_adaptive_session **out)
     lis_adaptive_session *s;
     const int supported=LIS_ADAPT_SPD|LIS_ADAPT_MIXED|LIS_ADAPT_ORDER|
         LIS_ADAPT_FIRST_TOUCH|LIS_ADAPT_OFFLOAD|LIS_ADAPT_CONDENSE|LIS_ADAPT_HISTORY|
-        LIS_ADAPT_MFAMG_LOCAL|LIS_ADAPT_EARLY_EXIT;
+        LIS_ADAPT_MFAMG_LOCAL|LIS_ADAPT_EARLY_EXIT|LIS_ADAPT_MFAMG_FEEDBACK|
+        LIS_ADAPT_PREDICT|LIS_ADAPT_ILUTP;
     if(!out || (flags & ~supported) ||
        ((flags&LIS_ADAPT_OFFLOAD) && !(flags&LIS_ADAPT_MIXED)))return LIS_ERR_ILL_ARG;
     s=calloc(1,sizeof(*s));
     if(!s)return LIS_OUT_OF_MEMORY;
-    s->flags=flags;*out=s;
+    s->flags=flags;s->ilutp_next=1;s->active_profile=-1;reset_tuning(s);*out=s;
     return LIS_SUCCESS;
+}
+
+/* Optional cache allocation failure just disables prediction until the
+ * next successful solve. Full pattern comparison avoids assuming identity
+ * from a reused matrix address or equal row count. The caller still owns
+ * the equation numbering contract. */
+static int prediction_matches(lis_adaptive_session *s,LIS_MATRIX A)
+{
+    return s->pred_count && s->pred_n==A->n && s->pred_nnz==A->nnz &&
+        !memcmp(s->pred_ptr,A->ptr,((size_t)A->n+1)*sizeof(int)) &&
+        !memcmp(s->pred_idx,A->index,(size_t)A->nnz*sizeof(int));
+}
+
+static void remember_solution(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR x)
+{
+    LIS_VECTOR swap;
+    if(!(s->flags&LIS_ADAPT_PREDICT))return;
+    if(!prediction_matches(s,A)){
+        drop_prediction(s);
+        s->pred_ptr=malloc(((size_t)A->n+1)*sizeof(int));
+        s->pred_idx=malloc((size_t)A->nnz*sizeof(int));
+        if(!s->pred_ptr || !s->pred_idx ||
+           lis_vector_duplicate(A,&s->pred_last) || lis_vector_duplicate(A,&s->pred_prev)){
+            drop_prediction(s);return;
+        }
+        memcpy(s->pred_ptr,A->ptr,((size_t)A->n+1)*sizeof(int));
+        memcpy(s->pred_idx,A->index,(size_t)A->nnz*sizeof(int));
+        s->pred_n=A->n;s->pred_nnz=A->nnz;
+    }
+    swap=s->pred_prev;s->pred_prev=s->pred_last;s->pred_last=swap;
+    if(lis_vector_copy(x,s->pred_last)){drop_prediction(s);return;}
+    if(s->pred_count<2)s->pred_count++;
+}
+
+/* Normal fast norm, with a scale-safe fallback for tiny/huge finite
+ * vectors. Do not mistake a sum-of-squares underflow for an exact guess. */
+static double prediction_norm(LIS_VECTOR v)
+{
+    double norm;
+    int i;
+    if(lis_vector_nrm2(v,&norm))return HUGE_VAL;
+    if(isfinite(norm) && norm>=sqrt(DBL_MIN))return norm;
+    norm=0.0;
+    for(i=0;i<v->n;i++){
+        if(!isfinite(v->value[i]))return HUGE_VAL;
+        norm=hypot(norm,v->value[i]);
+    }
+    return norm;
+}
+static double prediction_residual(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_VECTOR tmp)
+{
+    if(lis_matvec(A,x,tmp) || lis_vector_xpay(b,-1.,tmp))return HUGE_VAL;
+    return prediction_norm(tmp);
+}
+
+/* Compare last and one constant-increment extrapolation with the better
+ * of the caller's guess and a zero start, on the *current* full operator.
+ * A predicted vector is never installed in the caller's output on failure. */
+static LIS_VECTOR predict(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x)
+{
+    LIS_VECTOR trial=NULL,tmp=NULL;
+    double bn,best,measured;
+    int i,which=0;
+    if(!(s->flags&LIS_ADAPT_PREDICT))return NULL;
+    if(!prediction_matches(s,A)){drop_prediction(s);return NULL;}
+    bn=prediction_norm(b);
+    if(!isfinite(bn) || bn==0.0)return NULL; /* zero is already exact for zero RHS */
+    if(lis_vector_duplicate(A,&tmp) || lis_vector_duplicate(A,&trial))goto done;
+    measured=prediction_residual(A,b,x,tmp);
+    best=fmin(bn,measured);
+    s->tuning.prediction_initial=best/bn;
+    s->tuning.prediction_residual=best/bn;
+    if(best==0.0)goto done;
+    measured=prediction_residual(A,b,s->pred_last,tmp);
+    s->tuning.prediction_trials++;
+    if(isfinite(measured) && measured<0.9*best){best=measured;which=1;}
+    if(s->pred_count==2){
+        for(i=0;i<A->n;i++){
+            double last=s->pred_last->value[i];
+            trial->value[i]=last+(last-s->pred_prev->value[i]);
+            if(!isfinite(trial->value[i]))break;
+        }
+        if(i==A->n){
+            measured=prediction_residual(A,b,trial,tmp);
+            s->tuning.prediction_trials++;
+            if(isfinite(measured) && measured<0.9*best){best=measured;which=2;}
+        }
+    }
+    if(which==1 && lis_vector_copy(s->pred_last,trial))which=0;
+    if(which){
+        s->tuning.prediction_used=which;
+        s->tuning.prediction_residual=best/bn;
+    }
+done:
+    if(tmp)lis_vector_destroy(tmp);
+    if(!which && trial){lis_vector_destroy(trial);trial=NULL;}
+    return trial;
 }
 
 typedef struct {int row,degree;} node;
@@ -430,7 +564,13 @@ fail:
     return err;
 }
 
-typedef struct {int solver,precon;} method;
+typedef struct {int solver,precon,profile;} method;
+
+static int is_feedback(lis_adaptive_session *s,method m)
+{
+    return (s->flags&LIS_ADAPT_MFAMG_FEEDBACK) && m.precon==LIS_PRECON_TYPE_MFAMG &&
+        (m.solver==LIS_SOLVER_CG || m.solver==LIS_SOLVER_FGMRES);
+}
 
 static int make_solver(lis_adaptive_session *s,method m)
 {
@@ -447,50 +587,104 @@ static int make_solver(lis_adaptive_session *s,method m)
             err=lis_solver_set_option2("-mfamg_sa_refresh","2",s->solver);
         if(!err)err=lis_solver_set_amg_coarse_basis(s->solver,s->nmodes,s->work_modes);
         if(!err)err=lis_solver_set_mfamg_node_map(s->solver,s->work->n,s->work_node);
+        if(!err && is_feedback(s,m)){
+            err=lis_solver_set_sequence_policy(s->solver,LIS_SEQUENCE_POLICY_AUTO);
+            if(!err)err=lis_solver_set_sequence_mfamg_adaptive(s->solver,4,50);
+            if(!err)err=lis_solver_set_sequence_precon_refresh_policy(s->solver,
+                LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK);
+        }
     }
-    if(err){lis_solver_destroy(s->solver);s->solver=NULL;}
+    if(!err && m.profile>=0){
+        static const char *drop[]={"0.02","0.005","0.001"};
+        static const char *rate[]={"3","6","12"};
+        err=lis_solver_set_option("-ilutp 1 -ilutp_threshold 0.1 -ilut_equil 1 -scale none",s->solver);
+        if(!err)err=lis_solver_set_option2("-ilut_drop",(char *)drop[m.profile],s->solver);
+        if(!err)err=lis_solver_set_option2("-ilut_rate",(char *)rate[m.profile],s->solver);
+        /* Limited-fill pivoted ILUTP has a single active thread contract.
+         * The sequence thread scope also covers preconditioner creation. */
+        if(!err)err=lis_solver_set_num_threads(s->solver,1);
+    }
+    if(err){lis_solver_destroy(s->solver);s->solver=NULL;s->active_profile=-1;}
+    else s->active_profile=m.profile;
     return err;
 }
 
-static void add_method(method *list,int *count,int solver,int precon)
+static void add_method(method *list,int *count,int solver,int precon,int profile)
 {
     int i;
-    for(i=0;i<*count;i++)if(list[i].solver==solver && list[i].precon==precon)return;
-    list[*count].solver=solver;list[(*count)++].precon=precon;
+    for(i=0;i<*count;i++)if(list[i].solver==solver && list[i].precon==precon &&
+        list[i].profile==profile)return;
+    list[*count].solver=solver;list[*count].precon=precon;list[(*count)++].profile=profile;
+}
+
+/* Feedback uses a quality proxy, not a timing guarantee. Normalize the
+ * iteration count by requested residual reduction so a tight tolerance
+ * alone does not force denser factors. Require three easy certified solves
+ * before relaxing the profile; react immediately to a slow/failed solve. */
+static void ilutp_feedback(lis_adaptive_session *s,int profile,int used,int err,
+                           double norm,double bn,double tol)
+{
+    double decades=-log10(tol);
+    if(norm>0.0 && bn>norm)decades+=log10(norm/bn);
+    decades=fmax(1.0,decades);
+    s->ilutp_next=profile;
+    if(err || used>2.0*decades+3.0){
+        if(profile<2)s->ilutp_next++;
+        s->ilutp_easy=0;
+    }else if(used<=decades && profile>0){
+        if(++s->ilutp_easy>=3){s->ilutp_next--;s->ilutp_easy=0;}
+    }else s->ilutp_easy=0;
+    s->tuning.ilutp_next=s->ilutp_next;
 }
 
 static int strategy(lis_adaptive_session *s,LIS_VECTOR b,LIS_VECTOR x,
                     double tol,int limit,int same,lis_adaptive_report *r)
 {
-    method list[8];
+    method list[12];
     int count=0,i,err=LIS_BREAKDOWN,restart=32,spd=s->flags&LIS_ADAPT_SPD;
     int history=(s->flags&LIS_ADAPT_HISTORY) && same && s->last_solver;
+    int bounded=s->flags&(LIS_ADAPT_MFAMG_FEEDBACK|LIS_ADAPT_ILUTP|LIS_ADAPT_PREDICT);
     double norm,bn;
     err=lis_solver_compute_true_residual(s->work,b,x,&norm,&bn);
     if(err)return err;
-    if(norm<=tol*(bn>0?bn:1)){r->solver=0;return LIS_SUCCESS;}  /* nothing to do */
+    if(norm<=tol*(bn>0?bn:1)){r->solver=0;return LIS_SUCCESS;}
     if(history){
-        /* Predict a bounded restart length from the last certified cost.
-         * Promote a successful general solve to recycling for repeated RHS. */
-        int it=s->last_iter;
+        int previous=s->last_solver,it=s->last_iter;
         restart=it<12?16:it>48?64:it+it/3;
-        add_method(list,&count,s->last_solver==LIS_SOLVER_FGMRES && it>=12?
-            LIS_SOLVER_GCRODR:s->last_solver,s->last_precon);
+        if((s->flags&LIS_ADAPT_ILUTP) && s->last_precon==LIS_PRECON_TYPE_ILUT)
+            add_method(list,&count,LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_ILUT,s->ilutp_next);
+        else{
+            /* Feedback requires standalone CG or FGMRES. Keep FGMRES
+             * instead of promoting its active hierarchy to GCRO-DR. */
+            if(previous==LIS_SOLVER_FGMRES && it>=12 &&
+               !((s->flags&LIS_ADAPT_MFAMG_FEEDBACK) && s->last_precon==LIS_PRECON_TYPE_MFAMG))
+                previous=LIS_SOLVER_GCRODR;
+            add_method(list,&count,previous,s->last_precon,-1);
+        }
     }
-    if(s->work_modes)add_method(list,&count,spd?LIS_SOLVER_CG:LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_MFAMG);
-    if(spd)add_method(list,&count,LIS_SOLVER_CG,LIS_PRECON_TYPE_JACOBI);
-    add_method(list,&count,LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_ILUT);
-    add_method(list,&count,LIS_SOLVER_GCRODR,LIS_PRECON_TYPE_NONE);
+    if(s->work_modes)add_method(list,&count,spd?LIS_SOLVER_CG:LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_MFAMG,-1);
+    if(spd)add_method(list,&count,LIS_SOLVER_CG,LIS_PRECON_TYPE_JACOBI,-1);
+    if(s->flags&LIS_ADAPT_ILUTP){
+        add_method(list,&count,LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_ILUT,s->ilutp_next);
+        if(s->ilutp_next<2)add_method(list,&count,LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_ILUT,s->ilutp_next+1);
+    }
+    add_method(list,&count,LIS_SOLVER_FGMRES,LIS_PRECON_TYPE_ILUT,-1);
+    add_method(list,&count,LIS_SOLVER_GCRODR,LIS_PRECON_TYPE_NONE,-1);
     r->history_used=history;
     for(i=0;i<count;i++){
-        /* The first attempt of a call gets the full limit. All others share
-         * one more, so a hopeless system costs at most twice the limit. */
-        int cap=r->attempts?(s->budget<limit?s->budget:limit):limit;
+        /* The first attempt of a call gets the full limit. All others
+         * share one more. New tuning modes also charge inner retries
+         * against each attempt's remaining budget. */
+        int fallback=r->attempts!=0;
+        int cap=fallback?(s->budget<limit?s->budget:limit):limit;
+        int remaining=cap,used=0,feedback=is_feedback(s,list[i]);
+        int rhs_relative=list[i].solver==LIS_SOLVER_CG || feedback || list[i].profile>=0;
         double target=tol;
         if(cap<1)break;
         if(s->solver && (s->solver->options[LIS_OPTIONS_SOLVER]!=list[i].solver ||
-                         s->solver->options[LIS_OPTIONS_PRECON]!=list[i].precon)){
-            lis_solver_destroy(s->solver);s->solver=NULL;
+                         s->solver->options[LIS_OPTIONS_PRECON]!=list[i].precon ||
+                         s->active_profile!=list[i].profile)){
+            lis_solver_destroy(s->solver);s->solver=NULL;s->active_profile=-1;
         }
         if(!s->solver){
             err=make_solver(s,list[i]);
@@ -498,34 +692,49 @@ static int strategy(lis_adaptive_session *s,LIS_VECTOR b,LIS_VECTOR x,
             if(err)continue;
         }
         if(i)lis_vector_set_all(0,x);
-        /* NRM2_R is relative to the initial residual. Rescale it for a guess
-         * better than zero. The factor covers rounding in the final check. */
-        if(list[i].solver!=LIS_SOLVER_CG && !i && norm<bn)target=fmin(.5,.999*tol*(bn/norm));
-        s->solver->options[LIS_OPTIONS_CONV_COND]=list[i].solver==LIS_SOLVER_CG?
+        /* RHS-relative targets survive changes of initial guess and
+         * inner feedback refreshes. Retain the old NRM2_R path otherwise. */
+        if(!rhs_relative && !i && norm<bn)target=fmin(.5,.999*tol*(bn/norm));
+        s->solver->options[LIS_OPTIONS_CONV_COND]=rhs_relative?
             LIS_CONV_COND_NRM2_B:LIS_CONV_COND_NRM2_R;
-        s->solver->options[LIS_OPTIONS_RESTART]=restart;
+        /* Preserve the feedback hierarchy's configuration key across
+         * Newton corrections; changing restart would discard the cache. */
+        s->solver->options[LIS_OPTIONS_RESTART]=feedback?32:restart;
         s->solver->options[LIS_OPTIONS_MAXITER]=cap;
         s->solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=target;
-        if(r->attempts++)s->budget-=cap;
+        r->attempts++;
+        if(!bounded && fallback)s->budget-=cap;
         r->solver=list[i].solver;r->precon=list[i].precon;
-        r->restart=list[i].solver==LIS_SOLVER_CG?0:restart;
-        err=lis_solve_sequence(s->work,b,x,s->solver);
+        r->restart=list[i].solver==LIS_SOLVER_CG?0:(feedback?32:restart);
+        if(bounded)err=lis_solve_sequence_bounded(s->work,b,x,s->solver,&remaining);
+        else err=lis_solve_sequence(s->work,b,x,s->solver);
         if(!err)err=s->solver->retcode;
         if(!err && (!s->solver->sequence_true_residual_valid ||
            !(s->solver->sequence_true_relative_residual<=tol)))err=LIS_BREAKDOWN;
-        if(s->solver->iter>0 && s->solver->iter<=INT_MAX-r->iterations)
-            r->iterations+=s->solver->iter;
-        if(r->attempts>1 && err!=LIS_MAXITER && s->solver->iter>=0 && s->solver->iter<cap)
-            s->budget+=cap-s->solver->iter;  /* not used */
+        used=bounded?cap-remaining:s->solver->iter;
+        if(used>0 && used<=INT_MAX-r->iterations)r->iterations+=used;
+        else if(bounded && used>0)r->iterations=INT_MAX;
+        if(bounded && fallback)s->budget-=used;
+        if(!bounded && fallback && err!=LIS_MAXITER && used>=0 && used<cap)
+            s->budget+=cap-used;
+        if(feedback){
+            s->tuning.mfamg_age=s->solver->sequence_precon_age;
+            s->tuning.mfamg_attempts+=s->solver->sequence_diag_attempts;
+        }
+        if(list[i].profile>=0){
+            s->tuning.ilutp_profile=list[i].profile;
+            s->tuning.ilutp_attempts++;
+            if(err!=LIS_OUT_OF_MEMORY)
+                ilutp_feedback(s,list[i].profile,used,err,i?bn:norm,bn,tol);
+        }
         if(!err)return LIS_SUCCESS;
-        /* A preconditioner may refuse the matrix. The next method may not. */
         if(err==LIS_OUT_OF_MEMORY)return err;
     }
     return err;
 }
 
 static int attempt(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
-                   double tol,int limit,int reduced,lis_adaptive_report *r)
+                   LIS_VECTOR guess,double tol,int limit,int reduced,lis_adaptive_report *r)
 {
     LIS_MATRIX M=reduced?lis_sc_lis_matrix(s->sc):A;
     LIS_VECTOR rhs=NULL,y=NULL,g=NULL,u=NULL,candidate=NULL;
@@ -547,11 +756,11 @@ static int attempt(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR 
         if(!err)err=lis_vector_duplicate(M,&u);
         if(err)goto done;
         if(lis_sc_lis_rhs(s->sc,b,g)!=LIS_SC_OK ||
-           lis_sc_lis_modes(s->sc,1,&x,&u)!=LIS_SC_OK){err=LIS_BREAKDOWN;goto done;}
+           lis_sc_lis_modes(s->sc,1,&guess,&u)!=LIS_SC_OK){err=LIS_BREAKDOWN;goto done;}
     }
     for(i=0;i<M->n;i++){
         rhs->value[i]=(reduced?g:b)->value[s->perm[i]];
-        y->value[i]=(reduced?u:x)->value[s->perm[i]];
+        y->value[i]=(reduced?u:guess)->value[s->perm[i]];
     }
     r->mixed_skipped=s->cooldown>0;
     r->mixed_accepted=r->device_rows=0;
@@ -640,6 +849,7 @@ LIS_INT lis_adaptive_solve(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,
     LIS_VECTOR x,double tol,LIS_INT limit,lis_adaptive_report *r)
 {
     int i,reduced,err,accepted;
+    LIS_VECTOR guess=NULL;
     if(!s || !A || !b || !x || !r || b==x || !b->value || !x->value ||
        b->value==x->value || b->label!=LIS_LABEL_VECTOR || x->label!=LIS_LABEL_VECTOR ||
        A->label!=LIS_LABEL_MATRIX || A->nprocs!=1 || A->n!=A->gn ||
@@ -655,19 +865,38 @@ LIS_INT lis_adaptive_solve(lis_adaptive_session *s,LIS_MATRIX A,LIS_VECTOR b,
         !isfinite(A->value[i]))return LIS_ERR_ILL_ARG;
     if(s->modes && s->modes_n!=A->n)return LIS_ERR_ILL_ARG;
     memset(r,0,sizeof(*r));
+    reset_tuning(s);
     r->relative_residual=r->initial_residual=r->mixed_residual=HUGE_VAL;
     if(s->flags&LIS_ADAPT_EARLY_EXIT){
         err=early_exit(A,b,x,tol,r,&accepted);
-        if(err || accepted)return err;
+        if(err)return err;
+        if(accepted){remember_solution(s,A,x);return LIS_SUCCESS;}
+    }
+    guess=predict(s,A,b,x);
+    if(guess && s->tuning.prediction_residual<=tol){
+        /* Prediction already verified the full current FP64 system, so
+         * setup and further Krylov work are unnecessary. */
+        err=lis_vector_copy(guess,x);
+        lis_vector_destroy(guess);
+        if(!err){
+            r->relative_residual=s->tuning.prediction_residual;
+            remember_solution(s,A,x);
+        }
+        return err;
     }
     s->budget=limit;
     reduced=(s->flags&LIS_ADAPT_CONDENSE) && condense(s,A,r);
-    err=attempt(s,A,b,x,tol,limit,reduced,r);
+    err=attempt(s,A,b,x,guess?guess:x,tol,limit,reduced,r);
     if(reduced && (err==LIS_BREAKDOWN || err==LIS_MAXITER)){
         r->full_retry=1;
-        err=attempt(s,A,b,x,tol,limit,0,r);
+        err=attempt(s,A,b,x,guess?guess:x,tol,limit,0,r);
     }
-    if(err){retire(s);s->skip_pattern=0;}
+    if(guess)lis_vector_destroy(guess);
+    if(err){retire(s);drop_prediction(s);s->skip_pattern=0;}
+    else{
+        remember_solution(s,A,x);
+        if(s->flags&LIS_ADAPT_ILUTP)s->tuning.ilutp_next=s->ilutp_next;
+    }
     return err;
 }
 #endif
