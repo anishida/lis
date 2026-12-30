@@ -531,14 +531,15 @@ done:
 static int check_retry_target(void)
 {
     static const char *names[] = {"cg","bicgstab","fgmres -restart 60","gcrodr -restart 60"};
+    static const char *precons[] = {"jacobi","none","ssor","sainv -sainv_drop 0.5"};
     LIS_SOLVER s = NULL;
     LIS_MATRIX A = NULL;
     LIS_VECTOR b = NULL, x = NULL, r = NULL, e = NULL;
     LIS_REAL rn, bn, resid, begin;
     LIS_INT n = 400, is, ie, row, status, full, limit, iter;
     char text[160];
-    int i = 0, warm = 0, failed = 1;
-#define RT_CHECK(c) do { if (!(c)) { fprintf(stderr,"retry %s warm=%d failure at %d: %s\n",names[i],warm,__LINE__,#c); goto done; } } while (0)
+    int i = 0, warm = 0, p = 0, failed = 1;
+#define RT_CHECK(c) do { if (!(c)) { fprintf(stderr,"retry %s -p %s warm=%d failure at %d: %s\n",names[i],precons[p],warm,__LINE__,#c); goto done; } } while (0)
     RT_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,n));
     RT_CHECK(!lis_matrix_get_range(A,&is,&ie));
     for (row = is; row < ie; row++) {
@@ -552,9 +553,9 @@ static int check_retry_target(void)
     for (row = is; row < ie; row++)
         RT_CHECK(!lis_vector_set_value(LIS_INS_VALUE,row,1.0+(row*7)%5,e));
     RT_CHECK(!lis_matvec(A,e,b) && !lis_vector_nrm2(b,&bn));
-    for (i = 0; i < (int)(sizeof(names)/sizeof(names[0])); i++) for (warm = 0; warm < 2; warm++) {
+    for (p = 0; p < 4; p++) for (i = 0; i < (int)(sizeof(names)/sizeof(names[0])); i++) for (warm = 0; warm < 2; warm++) {
         RT_CHECK(!lis_solver_create(&s));
-        sprintf(text,"-i %s -p jacobi -tol 1e-6 -maxiter 5000",names[i]);
+        sprintf(text,"-i %s -p %s -tol 1e-6 -maxiter 5000",names[i],precons[p]);
         RT_CHECK(!lis_solver_set_option(text,s));
         RT_CHECK(!lis_vector_set_all(0.0,x) && !lis_solve_sequence(A,b,x,s));
         RT_CHECK(!lis_solver_get_status(s,&status) && status == LIS_SUCCESS);
@@ -568,7 +569,7 @@ static int check_retry_target(void)
         RT_CHECK(!lis_solver_get_status(s,&status) && !lis_solver_get_iter(s,&iter));
         RT_CHECK(!lis_solver_get_residualnorm(s,&resid));
         RT_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r) && !lis_vector_nrm2(r,&rn));
-        printf("retry %s warm=%d: iterations %d, limit %d, retry %d, status %d, residual %.2e\n",names[i],warm,
+        printf("retry %s -p %s warm=%d: iterations %d, limit %d, retry %d, status %d, residual %.2e\n",names[i],precons[p],warm,
                (int)full,(int)limit,(int)iter,(int)status,(double)(rn/begin));
         RT_CHECK(s->sequence_diag_first_retcode == LIS_MAXITER && s->sequence_diag_attempts > 1);
         RT_CHECK(status == LIS_SUCCESS && (double)rn <= 1e-6*(1+1e-10)*(double)begin);
