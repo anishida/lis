@@ -1536,9 +1536,14 @@ static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w)
     if(h->want_single) { h->want_single=0;lis_mfamg_sa_single_setup(h); }
     t->h=h;t->w=w;t->single=h->single!=NULL;
     size=t->single?sizeof(float):sizeof(double);
-    for(k=0;k<h->nlevels;++k) n+=(size_t)h->level[k].A.nr*h->level[k].A.br*w;
-    if(n<=(size_t)-1/(4*size)) t->store=lis_sa_malloc(4*n*size);
-    if(z) t->zone=lis_sa_malloc((size_t)z->n*z->bs*w*sizeof(double));
+    for(k=0;k<h->nlevels;++k) {
+        size_t rows=(size_t)h->level[k].A.nr,cols=(size_t)h->level[k].A.br*w;
+        if(!cols || rows>(SIZE_MAX-n)/cols) {lis_mfamg_sa_block_free(t);return NULL;}
+        n+=rows*cols;
+    }
+    if(n<=SIZE_MAX/(4*size)) t->store=lis_sa_malloc(4*n*size);
+    if(z && (size_t)z->n<=SIZE_MAX/sizeof(double)/z->bs/w)
+        t->zone=lis_sa_malloc((size_t)z->n*z->bs*w*sizeof(double));
     if(!t->store || (z && !t->zone)) { lis_mfamg_sa_block_free(t);return NULL; }
     for(k=0;k<h->nlevels;++k) {
         const lis_sa_level *l=&h->level[k];

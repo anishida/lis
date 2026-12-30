@@ -172,18 +172,18 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
 	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
-	testsequenceblock$(EXEEXT) testmfamgfineagg$(EXEEXT) \
-	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testsequenceblock$(EXEEXT) testbuckling$(EXEEXT) \
+	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
+	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -636,6 +636,9 @@ am_testbreakretry_OBJECTS = testbreakretry.$(OBJEXT)
 testbreakretry_OBJECTS = $(am_testbreakretry_OBJECTS)
 testbreakretry_LDADD = $(LDADD)
 testbreakretry_DEPENDENCIES =
+am_testbuckling_OBJECTS = testbuckling.$(OBJEXT)
+testbuckling_OBJECTS = $(am_testbuckling_OBJECTS)
+testbuckling_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testcapabilities_OBJECTS = testcapabilities.$(OBJEXT)
 testcapabilities_OBJECTS = $(am_testcapabilities_OBJECTS)
 testcapabilities_LDADD = $(LDADD)
@@ -1288,7 +1291,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testblockgram.Po \
 	./$(DEPDIR)/testblockorthogonal.Po \
 	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testbreakretry.Po \
-	./$(DEPDIR)/testcapabilities.Po \
+	./$(DEPDIR)/testbuckling.Po ./$(DEPDIR)/testcapabilities.Po \
 	./$(DEPDIR)/testchangingsystem.Po \
 	./$(DEPDIR)/testcoarseapply.Po ./$(DEPDIR)/testcoarsesetup.Po \
 	./$(DEPDIR)/testcomponentnullspace.Po \
@@ -1475,9 +1478,9 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
 	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
 	$(testblockrank_SOURCES) $(testbreakretry_SOURCES) \
-	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
-	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
-	$(testcomponentnullspace_SOURCES) \
+	$(testbuckling_SOURCES) $(testcapabilities_SOURCES) \
+	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
+	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(testcsrtransposeoom_SOURCES) $(testdiagonal_SOURCES) \
@@ -1599,9 +1602,9 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
 	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
 	$(testblockrank_SOURCES) $(testbreakretry_SOURCES) \
-	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
-	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
-	$(testcomponentnullspace_SOURCES) \
+	$(testbuckling_SOURCES) $(testcapabilities_SOURCES) \
+	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
+	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(am__testcsrtransposeoom_SOURCES_DIST) \
@@ -2322,19 +2325,19 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
 	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
-	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
-	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
+	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
+	testca_mfamg_profiles.sh testcondense_differential.sh \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -2396,6 +2399,8 @@ testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
 testsequenceblock_SOURCES = testsequenceblock.c
 testsequenceblock_LDADD = $(LDADD) -lm
+testbuckling_SOURCES = testbuckling.c
+testbuckling_LDADD = $(LDADD) -lm
 testmfamgfineagg_SOURCES = testmfamgfineagg.c
 testmfamgfineagg_LDADD = $(LDADD) -lm
 testmfamgdeepmerge_SOURCES = testmfamgdeepmerge.c
@@ -2919,6 +2924,10 @@ testblockrank$(EXEEXT): $(testblockrank_OBJECTS) $(testblockrank_DEPENDENCIES) $
 testbreakretry$(EXEEXT): $(testbreakretry_OBJECTS) $(testbreakretry_DEPENDENCIES) $(EXTRA_testbreakretry_DEPENDENCIES) 
 	@rm -f testbreakretry$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testbreakretry_OBJECTS) $(testbreakretry_LDADD) $(LIBS)
+
+testbuckling$(EXEEXT): $(testbuckling_OBJECTS) $(testbuckling_DEPENDENCIES) $(EXTRA_testbuckling_DEPENDENCIES) 
+	@rm -f testbuckling$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testbuckling_OBJECTS) $(testbuckling_LDADD) $(LIBS)
 
 testcapabilities$(EXEEXT): $(testcapabilities_OBJECTS) $(testcapabilities_DEPENDENCIES) $(EXTRA_testcapabilities_DEPENDENCIES) 
 	@rm -f testcapabilities$(EXEEXT)
@@ -3595,6 +3604,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockorthogonal.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockrank.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbreakretry.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbuckling.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcapabilities.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testchangingsystem.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcoarseapply.Po@am__quote@ # am--include-marker
@@ -4967,6 +4977,13 @@ testsequenceblock.log: testsequenceblock$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testbuckling.log: testbuckling$(EXEEXT)
+	@p='testbuckling$(EXEEXT)'; \
+	b='testbuckling'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testmfamgfineagg.log: testmfamgfineagg$(EXEEXT)
 	@p='testmfamgfineagg$(EXEEXT)'; \
 	b='testmfamgfineagg'; \
@@ -5366,6 +5383,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
 	-rm -f ./$(DEPDIR)/testblockrank.Po
 	-rm -f ./$(DEPDIR)/testbreakretry.Po
+	-rm -f ./$(DEPDIR)/testbuckling.Po
 	-rm -f ./$(DEPDIR)/testcapabilities.Po
 	-rm -f ./$(DEPDIR)/testchangingsystem.Po
 	-rm -f ./$(DEPDIR)/testcoarseapply.Po
@@ -5619,6 +5637,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
 	-rm -f ./$(DEPDIR)/testblockrank.Po
 	-rm -f ./$(DEPDIR)/testbreakretry.Po
+	-rm -f ./$(DEPDIR)/testbuckling.Po
 	-rm -f ./$(DEPDIR)/testcapabilities.Po
 	-rm -f ./$(DEPDIR)/testchangingsystem.Po
 	-rm -f ./$(DEPDIR)/testcoarseapply.Po

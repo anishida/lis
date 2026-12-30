@@ -5184,6 +5184,7 @@ LIS_INT lis_solve_sequence(
 
 
 #include "lis_solve_sequence_block.inc"
+#include "lis_solve_modes.inc"
 
 #undef __FUNC__
 #define __FUNC__ "lis_solver_reset_sequence"

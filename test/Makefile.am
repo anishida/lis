@@ -447,6 +447,12 @@ testsequenceblock_SOURCES = testsequenceblock.c
 testsequenceblock_LDADD = $(LDADD) -lm
 TESTS += testsequenceblock$(EXEEXT)
 
+# Buckling factors and natural frequencies.
+test_PROGRAMS += testbuckling
+testbuckling_SOURCES = testbuckling.c
+testbuckling_LDADD = $(LDADD) -lm
+TESTS += testbuckling$(EXEEXT)
+
 # Opt-in first-level multivector MFAMG aggregation regression.
 test_PROGRAMS += testmfamgfineagg
 testmfamgfineagg_SOURCES = testmfamgfineagg.c
