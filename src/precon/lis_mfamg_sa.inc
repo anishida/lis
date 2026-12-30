@@ -38,7 +38,7 @@ static void lis_mfamg_sa_free(lis_mfamg_sa *h)
         lis_sa_bsr_free(&l->T);lis_sa_free(l->dinv);lis_sa_free(l->b);lis_sa_free(l->x);
         lis_sa_free(l->r);lis_sa_free(l->z);lis_sa_free(l->top[0]);lis_sa_free(l->top[1]);
         lis_sa_free(l->ap_ptr);lis_sa_free(l->ap_idx);lis_sa_free(l->dead);
-        lis_sa_zone_free(l->zone);
+        lis_sa_free(l->group);lis_sa_zone_free(l->zone);
         lis_sa_patch_free(l->patch);
     }
     lis_mfamg_sa_single_free(h);
@@ -103,7 +103,7 @@ static inline void lis_sa_multiply_row_sized(const lis_sa_bsr *a,const lis_sa_bs
         }
     }
 }
-/* Constant sizes for solids: 3 unknowns per node, 3 or 6 modes. */
+/* Constant sizes for solids: 3 unknowns per node, 3, 6 or, for shells, 12 modes. */
 static void lis_sa_multiply_row(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_bsr *out,
     int i,int *seen)
 {
@@ -112,6 +112,8 @@ static void lis_sa_multiply_row(const lis_sa_bsr *a,const lis_sa_bsr *b,lis_sa_b
     else if(bc==6 && m==6 && br==6) lis_sa_multiply_row_sized(a,b,out,i,seen,6,6,6);
     else if(bc==6 && m==3 && br==6) lis_sa_multiply_row_sized(a,b,out,i,seen,6,3,6);
     else if(bc==3 && m==3 && br==3) lis_sa_multiply_row_sized(a,b,out,i,seen,3,3,3);
+    else if(bc==12 && m==3 && br==3) lis_sa_multiply_row_sized(a,b,out,i,seen,3,3,12);
+    else if(bc==12 && m==3 && br==12) lis_sa_multiply_row_sized(a,b,out,i,seen,12,3,12);
     else lis_sa_multiply_row_sized(a,b,out,i,seen,br,m,bc);
 }
 /* out = a*b into an existing pattern that covers the product. */
@@ -754,7 +756,8 @@ static double lis_sa_spectrum(lis_sa_level *l)
  * than to the rest, and pointwise smoothers damp their common motion slowly.
  * Nodes whose unknowns share a coupling above LIS_SA_TIGHT, relative to their
  * diagonal entries, are joined strongest first and smoothed as one block, on
- * the finest level only. Nodes of the contact zone stay out. */
+ * the finest level only. Nodes of the contact zone stay out. A refresh may only
+ * split the groups of the setup: they determine the pattern of P. */
 #define LIS_SA_TIGHT .5
 #define LIS_SA_GROUP 8      /* nodes in a group at most */
 static void lis_sa_patch_free(lis_sa_patch *t)
@@ -783,7 +786,8 @@ static lis_sa_edge *lis_sa_tight_edges(const lis_sa_level *l,const double *d,siz
         const double *v=A->val+(size_t)k*bs*bs;
         int j=A->idx[k];
         double s=0;
-        if(j<=i || (l->zone && (l->zone->at[i]>=0 || l->zone->at[j]>=0))) continue;
+        if(j<=i || (l->group && l->group[i]!=l->group[j]) ||
+           (l->zone && (l->zone->at[i]>=0 || l->zone->at[j]>=0))) continue;
         for(p=0;p<bs;++p) for(q=0;q<bs;++q) {
             double t=d[(size_t)i*bs+p]*d[(size_t)j*bs+q],u=v[p*bs+q]*v[p*bs+q];
             if(t>0 && u>s*t) s=u/t;
@@ -934,6 +938,73 @@ static int lis_sa_aggregate(const lis_sa_bsr *A,double theta,int *agg,int *count
     return 1;
 }
 
+/* Aggregates that keep the groups of l whole: a wall is then coarsened like a
+ * surface. The matrix of the groups is the sum of their blocks, as if every group
+ * were one node: the stiffness inside a group cancels and does not make the
+ * couplings between groups look weak. l->group receives the group of every node. */
+static int lis_sa_aggregate_groups(lis_sa_level *l,double theta,int *agg,int *count)
+{
+    const lis_sa_bsr *A=&l->A;
+    const lis_sa_patch *t=l->patch;
+    lis_sa_bsr Q={0};
+    int n=A->nr,s2=A->br*A->br,i,j,k,g,ng=0,ok=0;
+    int *id=NULL,*start=NULL,*list=NULL,*seen=NULL;
+    if(!t) return lis_sa_aggregate(A,theta,agg,count);
+    id=l->group=lis_sa_malloc((size_t)n*sizeof(int));start=lis_sa_malloc(((size_t)n+1)*sizeof(int));
+    list=lis_sa_malloc((size_t)n*sizeof(int));seen=lis_sa_malloc((size_t)n*sizeof(int));
+    if(!id || !start || !list || !seen) goto done;
+    /* numbered by the first node, which leads the list of its group */
+    for(i=0;i<n;++i) id[i]=-1;
+    for(g=0;g<t->n;++g) seen[t->node[t->ptr[g]]]=g;
+    for(i=0,k=0;i<n;++i) if(id[i]<0) {
+        start[ng]=k;
+        if(t->in[i]) for(g=seen[i],j=t->ptr[g];j<t->ptr[g+1];++j) list[k++]=t->node[j];
+        else list[k++]=i;
+        for(j=start[ng];j<k;++j) id[list[j]]=ng;
+        ++ng;
+    }
+    start[ng]=k;
+    Q.nr=Q.nc=ng;Q.br=Q.bc=A->br;
+    /* Count the quotient graph before allocating its blocks. A large group
+     * may collapse many fine-grid entries; do not reserve a whole extra A. */
+    Q.ptr=lis_sa_malloc(((size_t)ng+1)*sizeof(int));
+    if(!Q.ptr) goto done;
+    for(i=0;i<ng;++i) seen[i]=-1;
+    for(g=0;g<ng;++g) {
+        int entries=0;
+        for(i=start[g];i<start[g+1];++i) for(k=A->ptr[list[i]];k<A->ptr[list[i]+1];++k) {
+            int c=id[A->idx[k]];
+            if(seen[c]!=g) {seen[c]=g;++entries;}
+        }
+        Q.ptr[g+1]=entries;
+    }
+    if(!lis_sa_bsr_reserve(&Q)) goto done;
+    for(i=0;i<ng;++i) seen[i]=-1;
+    for(g=0;g<ng;++g) {
+        int at=Q.ptr[g];
+        for(i=start[g];i<start[g+1];++i) for(k=A->ptr[list[i]];k<A->ptr[list[i]+1];++k) {
+            const double *v=A->val+(size_t)k*s2;
+            double *w;
+            int e,c=id[A->idx[k]];
+            if(seen[c]<Q.ptr[g]) {
+                if(at>=Q.ptr[g+1]) goto done;
+                seen[c]=at;Q.idx[at]=c;
+                memset(Q.val+(size_t)at++*s2,0,(size_t)s2*sizeof(double));
+            }
+            w=Q.val+(size_t)seen[c]*s2;
+            for(e=0;e<s2;++e) w[e]+=v[e];
+        }
+        /* The counted pattern must cover every contribution. */
+        if(at!=Q.ptr[g+1]) goto done;
+    }
+    ok=lis_sa_aggregate(&Q,theta,list,count);
+    if(ok) for(i=0;i<n;++i) agg[i]=list[id[i]];
+done:
+    lis_sa_bsr_free(&Q);
+    lis_sa_free(start);lis_sa_free(list);lis_sa_free(seen);
+    return ok;
+}
+
 /* Orthonormal local modes: T is filled with one block per aggregated node,
  * coarse receives the triangular factors (na x m x m). */
 static int lis_sa_tentative(int nn,int bs,int m,const int *agg,int na,
@@ -1053,6 +1124,62 @@ static void lis_sa_smooth_prolongator(lis_sa_level *l)
     }
 }
 
+/* The same with the inverses of the groups, which spread over all their nodes.
+ * AT holds A T. The pattern of P is found at the first call. */
+static int lis_sa_smooth_groups(lis_sa_level *l,const lis_sa_bsr *AT)
+{
+    const lis_sa_patch *t=l->patch;
+    lis_sa_bsr G={0};
+    int n=l->A.nr,bs=l->A.br,s2=bs*bs,i,j,g,p,q,m=AT->bc;
+    double w=4./3./(t->rho/1.1);
+    G.nr=G.nc=n;G.br=G.bc=bs;G.ptr=lis_sa_malloc(((size_t)n+1)*sizeof(int));
+    if(!G.ptr) return 0;
+    for(i=0;i<n;++i) G.ptr[i+1]=1;
+    for(g=0;g<t->n;++g) for(i=t->ptr[g];i<t->ptr[g+1];++i) G.ptr[t->node[i]+1]=t->ptr[g+1]-t->ptr[g];
+    if(!lis_sa_bsr_reserve(&G)) { lis_sa_bsr_free(&G);return 0; }
+    for(i=0;i<n;++i) if(!t->in[i]) {
+        G.idx[G.ptr[i]]=i;memcpy(G.val+(size_t)G.ptr[i]*s2,l->dinv+(size_t)i*s2,(size_t)s2*sizeof(double));
+    }
+    for(g=0;g<t->n;++g) {
+        int c=t->ptr[g+1]-t->ptr[g];const double *v=t->inv+t->at[g];
+        for(i=0;i<c;++i) for(j=0;j<c;++j) {
+            int k=G.ptr[t->node[t->ptr[g]+i]]+j;
+            G.idx[k]=t->node[t->ptr[g]+j];
+            for(p=0;p<bs;++p) for(q=0;q<bs;++q) G.val[((size_t)k*bs+p)*bs+q]=v[((size_t)i*bs+p)*c*bs+j*bs+q];
+        }
+    }
+    i=l->P.ptr?lis_sa_multiply_masked(&G,AT,&l->P,NULL):lis_sa_multiply(&G,AT,&l->P);
+    lis_sa_bsr_free(&G);
+    if(!i) return 0;
+#ifdef _OPENMP
+#pragma omp parallel for private(j,p) schedule(static)
+#endif
+    for(i=0;i<n;++i) {
+        int at=l->T.ptr[i]<l->T.ptr[i+1]?l->T.idx[l->T.ptr[i]]:-1;
+        for(j=l->P.ptr[i];j<l->P.ptr[i+1];++j) {
+            double *v=l->P.val+(size_t)j*bs*m;
+            for(p=0;p<bs*m;++p) v[p]*=-w;
+            if(l->P.idx[j]==at) for(p=0;p<bs*m;++p) v[p]+=l->T.val[(size_t)l->T.ptr[i]*bs*m+p];
+        }
+    }
+    return 1;
+}
+
+/* P from A and T, also with new values of A in its pattern. */
+static int lis_sa_prolongator(lis_sa_level *l)
+{
+    lis_sa_bsr AT={0};
+    int ok;
+    if(!l->group || !l->patch) {
+        if(!(l->P.ptr?lis_sa_multiply_masked(&l->A,&l->T,&l->P,NULL):lis_sa_multiply(&l->A,&l->T,&l->P))) return 0;
+        lis_sa_smooth_prolongator(l);
+        return 1;
+    }
+    ok=lis_sa_multiply(&l->A,&l->T,&AT) && lis_sa_smooth_groups(l,&AT);
+    lis_sa_bsr_free(&AT);
+    return ok;
+}
+
 /* A mode that vanished on its aggregate leaves a zero row: make it a unit row. */
 static void lis_sa_pin_dead(lis_sa_level *l)
 {
@@ -1080,6 +1207,16 @@ static int lis_sa_coarse_inverse(lis_mfamg_sa *h,const char **why)
 
 /* node: label of the mesh node of every unknown, or NULL for consecutive
  * blocks of bs. why describes a refusal; NULL there means out of memory. */
+static int lis_sa_smoother(const lis_mfamg_sa *h,lis_sa_level *l,const char **why)
+{
+    int first=l==h->level;
+    if(!lis_sa_diagonal(l,NULL)) { *why="singular diagonal block";return 0; }
+    if(first) lis_sa_zone_setup(h,l);
+    l->rho=lis_sa_spectrum(l);
+    if(!(l->rho>0)) { *why="matrix is not positive definite";return 0; }
+    if(first) lis_sa_patch_setup(l);
+    return 1;
+}
 static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *index,
     const double *value,int bs,const int *node,int m,const double *const *basis,
     int degree,const char **why)
@@ -1115,23 +1252,22 @@ static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *inde
         if(!l->b || !l->x || !l->r || !l->z) goto fail;
         if(n<=LIS_SA_COARSE) break;
         agg=lis_sa_malloc((size_t)l->A.nr*sizeof(int));
-        if(!agg || !lis_sa_aggregate(&l->A,theta,agg,&na)) goto fail;
+        if(!agg) goto fail;
+        if(!k) {
+            if(!lis_sa_smoother(h,l,why)) goto fail;
+            if(!lis_sa_aggregate_groups(l,theta,agg,&na)) goto fail;
+        } else if(!lis_sa_aggregate(&l->A,theta,agg,&na)) goto fail;
         theta*=.5;
         if(na<1 || (double)na*m>.8*n || k+1==LIS_MFAMG_SA_MAX_LEVELS) {
             if(n<=LIS_SA_DENSE) break;
             *why="coarsening stalled";goto fail;
         }
-        if(!lis_sa_diagonal(l,NULL)) { *why="singular diagonal block";goto fail; }
-        if(!k) lis_sa_zone_setup(h,l);
-        l->rho=lis_sa_spectrum(l);
-        if(!(l->rho>0)) { *why="matrix is not positive definite";goto fail; }
-        if(!k) lis_sa_patch_setup(l);
+        if(k && !lis_sa_smoother(h,l,why)) goto fail;
         next=lis_sa_malloc((size_t)na*m*m*sizeof(double));
         if(!next || !lis_sa_tentative(l->A.nr,l->A.br,m,agg,na,modes,&l->T,next) ||
-           !lis_sa_multiply(&l->A,&l->T,&l->P)) goto fail;
+           !lis_sa_prolongator(l)) goto fail;
         l->theta=2*theta;
         if((l->stranded=lis_sa_stranded(l,l->theta))<0) goto fail;
-        lis_sa_smooth_prolongator(l);
         ok=lis_sa_transpose(&l->P,&l->R) && lis_sa_multiply(&l->A,&l->P,&AP) &&
            lis_sa_multiply(&l->R,&AP,&h->level[k+1].A);
         l->ap_ptr=AP.ptr;l->ap_idx=AP.idx;lis_sa_free(AP.val);
@@ -1205,9 +1341,7 @@ static int lis_mfamg_sa_refresh_mode(lis_mfamg_sa *h,const int *ptr,const int *i
         if(!((l->rho=lis_sa_spectrum(l))>0)) goto done;
         if(!k) lis_sa_patch_setup(l);
         if(!dirty) {
-            if(!lis_sa_multiply_masked(&l->A,&l->T,&l->P,NULL)) goto done;
-            lis_sa_smooth_prolongator(l);
-            if(!lis_sa_transpose(&l->P,&l->R)) goto done;
+            if(!lis_sa_prolongator(l) || !lis_sa_transpose(&l->P,&l->R)) goto done;
         }
         AP.nr=l->A.nr;AP.nc=l->P.nc;AP.br=l->A.br;AP.bc=l->P.bc;
         AP.ptr=l->ap_ptr;AP.idx=l->ap_idx;
@@ -1314,4 +1448,120 @@ static void lis_mfamg_sa_apply(lis_mfamg_sa *h,const double *b,double *x)
         v[k].b=l->b;v[k].x=l->x;v[k].r=l->r;v[k].z=l->z;
     }
     lis_sa_cycle_d(h,v,h->inv,b,x);
+}
+
+/* Cycles for several vectors, see lis_mfamg_sa_block.inc. */
+#define SA_REAL double
+#define SA(name) lis_sa_##name##_d
+#define SA_W 2
+#define SAB(name) lis_sa_##name##_d2
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 4
+#define SAB(name) lis_sa_##name##_d4
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 8
+#define SAB(name) lis_sa_##name##_d8
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 12
+#define SAB(name) lis_sa_##name##_d12
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 16
+#define SAB(name) lis_sa_##name##_d16
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#undef SA
+#undef SA_REAL
+#define SA_REAL float
+#define SA(name) lis_sa_##name##_s
+#define SA_W 2
+#define SAB(name) lis_sa_##name##_s2
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 4
+#define SAB(name) lis_sa_##name##_s4
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 8
+#define SAB(name) lis_sa_##name##_s8
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 12
+#define SAB(name) lis_sa_##name##_s12
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#define SA_W 16
+#define SAB(name) lis_sa_##name##_s16
+#include "lis_mfamg_sa_block.inc"
+#undef SA_W
+#undef SAB
+#undef SA
+#undef SA_REAL
+
+/* Work vectors for cycles of width w: 2, 4, 8, 12 or 16. The values stay those of h,
+ * which must not be refreshed or freed before the last cycle. */
+typedef struct {
+    lis_mfamg_sa *h;
+    int w,single;
+    lis_sa_values_d d[LIS_MFAMG_SA_MAX_LEVELS];
+    lis_sa_values_s s[LIS_MFAMG_SA_MAX_LEVELS];
+    void *store;
+    double *zone;
+} lis_sa_block;
+static void lis_mfamg_sa_block_free(lis_sa_block *t)
+{
+    if(!t) return;
+    lis_sa_free(t->store);lis_sa_free(t->zone);lis_free(t);
+}
+static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w)
+{
+    lis_sa_block *t=lis_sa_malloc(sizeof(*t));
+    const lis_sa_zone *z=h->level[0].zone;
+    size_t n=0,size,at=0;
+    int k;
+    if(!t) return NULL;
+    memset(t,0,sizeof(*t));
+    if(h->want_single) { h->want_single=0;lis_mfamg_sa_single_setup(h); }
+    t->h=h;t->w=w;t->single=h->single!=NULL;
+    size=t->single?sizeof(float):sizeof(double);
+    for(k=0;k<h->nlevels;++k) n+=(size_t)h->level[k].A.nr*h->level[k].A.br*w;
+    if(n<=(size_t)-1/(4*size)) t->store=lis_sa_malloc(4*n*size);
+    if(z) t->zone=lis_sa_malloc((size_t)z->n*z->bs*w*sizeof(double));
+    if(!t->store || (z && !t->zone)) { lis_mfamg_sa_block_free(t);return NULL; }
+    for(k=0;k<h->nlevels;++k) {
+        const lis_sa_level *l=&h->level[k];
+        n=(size_t)l->A.nr*l->A.br*w;
+        if(t->single) {
+            float *a=(float *)t->store+at;
+            t->s[k]=h->single[k];
+            t->s[k].b=a;t->s[k].x=a+n;t->s[k].r=a+2*n;t->s[k].z=a+3*n;
+        } else {
+            double *a=(double *)t->store+at;
+            t->d[k].A=l->A.val;t->d[k].P=l->P.val;t->d[k].R=l->R.val;t->d[k].dinv=l->dinv;
+            t->d[k].group=l->patch?l->patch->inv:NULL;
+            t->d[k].b=a;t->d[k].x=a+n;t->d[k].r=a+2*n;t->d[k].z=a+3*n;
+        }
+        at+=4*n;
+    }
+    return t;
+}
+static void lis_mfamg_sa_block_apply(lis_sa_block *t,const double *b,double *x)
+{
+#define CYCLE(k) if(t->w==k) { \
+    if(t->single) lis_sa_cycle_s##k(t->h,t->s,t->h->inv_s,t->zone,b,x); \
+    else lis_sa_cycle_d##k(t->h,t->d,t->h->inv,t->zone,b,x); }
+    CYCLE(2) CYCLE(4) CYCLE(8) CYCLE(12) CYCLE(16)
+#undef CYCLE
 }

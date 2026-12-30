@@ -482,6 +482,7 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_OFF = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_AUTO_V2 = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_AUTO_V3 = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_AUTO_V4 = 3
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_AUTO_V5 = 4
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_ANALYSIS_UNKNOWN = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
   & LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE = 1
@@ -494,6 +495,8 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_KEEP = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_MFAMG = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_CA_MFAMG = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_MFAMG_SA = 3
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_KKT_AMG = 4
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_OPTIONS_CAPACITY = 512
 
 !----------------------------------------------------------------------------
 !                                                             Opaque handles
@@ -752,6 +755,12 @@ TYPE, BIND(C), PUBLIC :: LIS_FEA_PROFILE_DECISION
   TYPE(C_PTR) :: options = C_NULL_PTR
 END TYPE LIS_FEA_PROFILE_DECISION
 
+TYPE, BIND(C), PUBLIC :: LIS_FEA_PROFILE_DECISION_V5
+  INTEGER(LIS_INT) :: profile = 0
+  TYPE(C_PTR) :: reason = C_NULL_PTR
+  CHARACTER(1, C_CHAR) :: options(LIS_FEA_PROFILE_OPTIONS_CAPACITY) = C_NULL_CHAR
+END TYPE LIS_FEA_PROFILE_DECISION_V5
+
 TYPE, BIND(C), PUBLIC :: LIS_SOLVE_REPORT
   INTEGER(LIS_INT) :: status = 0
   INTEGER(LIS_INT) :: iterations = 0
@@ -823,6 +832,15 @@ TYPE, BIND(C), PUBLIC :: LIS_COMPONENT_NULLSPACE_DIAGNOSTICS
   INTEGER(LIS_INT) :: localized_candidate_count = 0
   TYPE(LIS_NULLSPACE_CANDIDATE_DIAGNOSTICS) :: classifier
 END TYPE LIS_COMPONENT_NULLSPACE_DIAGNOSTICS
+
+TYPE, BIND(C), PUBLIC :: LIS_FEA_PROFILE_INPUT_V5
+  INTEGER(C_SIZE_T) :: struct_size = 0
+  TYPE(LIS_FEA_PROFILE_INPUT) :: common
+  INTEGER(LIS_INT) :: kkt_primal = 0
+  INTEGER(LIS_INT) :: kkt_compatible = 0
+  INTEGER(LIS_INT) :: kkt_block_size = 0
+  INTEGER(LIS_INT) :: kkt_max_nnz = 0
+END TYPE LIS_FEA_PROFILE_INPUT_V5
 
 TYPE, BIND(C), PUBLIC :: LIS_AUTO_CERTIFIED_REPORT
   INTEGER(C_INT32_T) :: struct_size = 0
@@ -1145,6 +1163,7 @@ PUBLIC :: lis_solver_get_iterex
 PUBLIC :: lis_solver_get_time
 PUBLIC :: lis_solver_get_timeex
 PUBLIC :: lis_solver_get_residualnorm
+PUBLIC :: lis_solver_compute_kkt_residuals
 PUBLIC :: lis_solver_get_solver
 PUBLIC :: lis_solver_get_precon
 PUBLIC :: lis_solver_get_status
@@ -1173,6 +1192,7 @@ PUBLIC :: lis_solver_set_option
 PUBLIC :: lis_solver_set_optionC
 PUBLIC :: lis_solver_set_matrix
 PUBLIC :: lis_solve
+PUBLIC :: lis_solve_sequence_block
 PUBLIC :: lis_solve_block_cg
 PUBLIC :: lis_solve_block_pcg_diag
 PUBLIC :: lis_solve_block_fgmres
@@ -1389,6 +1409,7 @@ PUBLIC :: lis_solver_get_near_nullspace_dim
 PUBLIC :: lis_solver_get_mfamg_contact_configuration
 PUBLIC :: lis_solver_compare_mfamg_contact_partition
 PUBLIC :: lis_fea_select_profile
+PUBLIC :: lis_fea_select_profile_v5
 PUBLIC :: lis_solver_set_option_replace
 PUBLIC :: lis_solver_set_option_replace_if_changed
 PUBLIC :: lis_solver_set_tolerance
@@ -2967,6 +2988,18 @@ INTERFACE
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_get_residualnorm
 
+  FUNCTION lis_solver_compute_kkt_residuals(A, b, x, np, residual, rhs) &
+    RESULT(ans) BIND(C, NAME="lis_solver_compute_kkt_residuals")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_VECTOR), VALUE :: b
+    TYPE(LIS_VECTOR), VALUE :: x
+    INTEGER(LIS_INT), VALUE :: np
+    REAL(LIS_REAL), INTENT(INOUT) :: residual(*)
+    REAL(LIS_REAL), INTENT(INOUT) :: rhs(*)
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_compute_kkt_residuals
+
   FUNCTION lis_solver_get_solver(solver, nsol) &
     RESULT(ans) BIND(C, NAME="lis_solver_get_solver")
     IMPORT
@@ -3209,6 +3242,20 @@ INTERFACE
     TYPE(LIS_SOLVER), VALUE :: solver
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solve
+
+  FUNCTION lis_solve_sequence_block(A, nrhs, b, x, solver, iterations, &
+      relative_residual) &
+    RESULT(ans) BIND(C, NAME="lis_solve_sequence_block")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    INTEGER(LIS_INT), VALUE :: nrhs
+    TYPE(LIS_VECTOR), INTENT(IN) :: b(*)
+    TYPE(LIS_VECTOR), INTENT(IN) :: x(*)
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), INTENT(OUT) :: iterations
+    REAL(LIS_REAL), INTENT(INOUT) :: relative_residual(*)
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solve_sequence_block
 
   FUNCTION lis_solve_block_cg(A, nrhs, b, x, maxiter, tol, block_steps, &
       scalar_steps, relative_residual) &
@@ -5455,6 +5502,14 @@ INTERFACE
     TYPE(LIS_FEA_PROFILE_DECISION), INTENT(OUT) :: decision
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_fea_select_profile
+
+  FUNCTION lis_fea_select_profile_v5(input, decision) &
+    RESULT(ans) BIND(C, NAME="lis_fea_select_profile_v5")
+    IMPORT
+    TYPE(LIS_FEA_PROFILE_INPUT_V5), INTENT(IN) :: input
+    TYPE(LIS_FEA_PROFILE_DECISION_V5), INTENT(OUT) :: decision
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_fea_select_profile_v5
 
   FUNCTION c_lis_solver_set_option_replace(text, solver) &
     RESULT(ans) BIND(C, NAME="lis_solver_set_option_replace")

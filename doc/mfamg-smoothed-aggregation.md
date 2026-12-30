@@ -91,6 +91,31 @@ relative residual 1e-8, median of three runs, setup included:
 
 (1) Stopped at 1.2e-8 and 1.1e-8 by the check of the true residual.
 
+The groups are also kept whole in the coarsening: a wall is aggregated like a
+surface, by the couplings between the sums over its groups, and the inverses of
+the groups smooth the interpolation. A refresh with new values may split groups but
+not join others, because the pattern of the interpolation is kept. The temporary
+quotient matrix is allocated for its counted pattern, not for the full number
+of fine-grid blocks. The products
+with the blocks of 3, 6 and 12 unknowns on the coarse levels are unrolled.
+
+Cylinders of quadratic bricks with reduced integration (20 nodes, 2x2x2 points)
+under internal pressure, clamped at one end; R/t is inner radius to thickness. CG,
+degree 2, six rigid body modes, `-projected_maxiter 0`, 2 threads, relative
+residual 1e-8, one run each, setup included. "Before" smooths with the groups but
+does not coarsen with them.
+
+| model | before | now |
+|---|---|---|
+| R/t 1, 6 elements through the wall, n=41472 | 31 it, 0.80 s | 28 it, 0.77 s |
+| R/t 50, 1 element, n=96768 | 150 it, 3.9 s | 118 it, 3.8 s |
+| R/t 50, 2 elements, n=67584 | 495 it, 11.9 s | 127 it, 2.6 s |
+| R/t 250, 1 element, n=96768 | 1180 it, 33.6 s | 475 it, 10.4 s |
+| pipe, R/t 10, length/R 30, 2 elements, n=57024 | 201 it, 4.1 s | 85 it, 1.5 s |
+| two sleeves, R/t 50 each, 2 elements, penalty contact, n=50688 | 826 it, 18.8 s | 279 it, 4.5 s |
+
+Without `-projected_maxiter 0` the R/t 250 case is given up early.
+
 The iteration still needs more steps than for a solid. The device smooths the
 same groups; there they are stored as a sparse block matrix.
 

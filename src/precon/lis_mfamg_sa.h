@@ -3,6 +3,13 @@
 #ifndef LIS_MFAMG_SA_H
 #define LIS_MFAMG_SA_H
 #define LIS_MFAMG_SA_MAX_LEVELS 16
+/* Loop over the vectors of a block. Without the request compilers unroll the short
+ * loop first and then vectorize it badly. */
+#if defined(_OPENMP) && _OPENMP>=201307
+#define LIS_EACH(e,n) _Pragma("omp simd") for(e=0;e<(n);++e)
+#else
+#define LIS_EACH(e,n) for(e=0;e<(n);++e)
+#endif
 /* nr x nc blocks of br x bc entries, block CSR, row-major blocks. */
 typedef struct {
     int nr,nc,br,bc;
@@ -41,6 +48,7 @@ typedef struct {
     int stranded;          /* nodes without a strong coupling in their aggregate */
     lis_sa_zone *zone;     /* level 0 only; NULL without stiff springs */
     lis_sa_patch *patch;   /* NULL without tightly coupled nodes */
+    int *group;            /* group of every node at the setup, or NULL */
     char *dead;            /* unknowns of modes that vanished; NULL on level 0 */
 } lis_sa_level;
 /* Values and work vectors of one level as the cycle uses them. */

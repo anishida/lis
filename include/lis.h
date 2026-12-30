@@ -1902,6 +1902,15 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 /*NEH support for extended "solve_kernel" workflow*/
     extern LIS_INT lis_solver_set_matrix(LIS_MATRIX A, LIS_SOLVER solver);
 	extern LIS_INT lis_solve(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
+        /* Several right-hand sides for one matrix, e.g. load cases, with the
+         * options and the persistent preconditioner of lis_solve_sequence().
+         * CG with smoothed-aggregation MFAMG iterates on all of them together;
+         * other settings solve one after another. Statuses as for lis_solve();
+         * relative_residual (nrhs entries) is ||b-Ax||/||b||, or ||b-Ax|| for
+         * b=0. See doc/block-cg.md. */
+        extern LIS_INT lis_solve_sequence_block(
+            LIS_MATRIX A, LIS_INT nrhs, LIS_VECTOR b[], LIS_VECTOR x[],
+            LIS_SOLVER solver, LIS_INT *iterations, LIS_REAL relative_residual[]);
         /* Unpreconditioned block CG for real SPD systems. All diagnostics
          * are caller-owned; scalar_steps and relative_residual have nrhs entries.
          * A rejected opt-in OpenCL trial leaves the original iterate and full

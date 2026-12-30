@@ -14305,6 +14305,40 @@ void lis_mfamg_sa_part_free(void *part)
 #endif
 }
 
+/* Cycles of a smoothed-aggregation preconditioner for w interleaved vectors, w one
+ * of 2, 4, 8, 12 and 16. LIS_ERR_NOT_IMPLEMENTED for another preconditioner. */
+LIS_INT lis_precon_mfamg_block_create(LIS_PRECON precon,LIS_INT n,LIS_INT w,void **block)
+{
+    *block=NULL;
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(precon && precon->mfamg && precon->mfamg->sa && precon->mfamg->sa->n==n &&
+       (w==2 || w==4 || w==8 || w==12 || w==16))
+    {
+        *block=lis_mfamg_sa_block_create(precon->mfamg->sa,w);
+        return *block?LIS_SUCCESS:LIS_OUT_OF_MEMORY;
+    }
+#else
+    (void)precon;(void)n;(void)w;
+#endif
+    return LIS_ERR_NOT_IMPLEMENTED;
+}
+void lis_precon_mfamg_block_apply(void *block,const LIS_SCALAR *b,LIS_SCALAR *x)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    lis_mfamg_sa_block_apply(block,b,x);
+#else
+    (void)block;(void)b;(void)x;
+#endif
+}
+void lis_precon_mfamg_block_free(void *block)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    lis_mfamg_sa_block_free(block);
+#else
+    (void)block;
+#endif
+}
+
 LIS_INT lis_precon_mfamg_sa_local_rows(LIS_PRECON precon)
 {
 #ifdef LIS_MFAMG_SMOOTHED_AGGREGATION

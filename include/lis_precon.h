@@ -145,6 +145,10 @@ extern void lis_precon_operator_row_source_destroy(
 	 * Decision codes are defined in lis_matrix_materialize.h. */
 	extern LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,LIS_MATRIX old,LIS_INT *decision);
 	extern LIS_INT lis_precon_mfamg_sa_local_rows(LIS_PRECON precon);
+	/* Internal: cycles for w interleaved vectors, w 2, 4, 8, 12 or 16. */
+	extern LIS_INT lis_precon_mfamg_block_create(LIS_PRECON precon,LIS_INT n,LIS_INT w,void **block);
+	extern void lis_precon_mfamg_block_apply(void *block,const LIS_SCALAR *b,LIS_SCALAR *x);
+	extern void lis_precon_mfamg_block_free(void *block);
 	/* Internal: smoothed aggregation for the leading block of a system. */
 	extern LIS_INT lis_mfamg_sa_part_create(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,const LIS_INT *index,const LIS_SCALAR *value,void **part);
     /* Refresh returns 1 on success. A refusal may have modified *part;

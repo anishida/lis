@@ -108,7 +108,7 @@ def parse_args(fn, text):
     if text.strip() in ("", "void"):
         return args
     for raw in text.split(","):
-        m = re.fullmatch(r"\s*(const\s+)?(\w+)\s*(\**)\s*(\w+)\s*(\[\])?\s*",
+        m = re.fullmatch(r"\s*(const\s+)?(\w+)\s*(\**)\s*(\w+)\s*(\[\d*\])?\s*",
                          raw)
         assert m, (fn, raw)
         const, ctype, stars, name, br = m.groups()
@@ -260,6 +260,8 @@ def structs(bodies, consts):
                     ftype, init = f"TYPE({ctype})", ""
                 elif field == "version" and name + "_VERSION" in consts:
                     ftype, init = TYPES[ctype], f" = {consts[name + '_VERSION']}"
+                elif ctype == "char":
+                    ftype, init = "CHARACTER(1, C_CHAR)", " = C_NULL_CHAR"
                 else:
                     ftype, init = TYPES[ctype], " = 0"
                 out.append(f"  {ftype} :: {field}" +
