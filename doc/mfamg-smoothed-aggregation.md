@@ -37,7 +37,8 @@ definite; an indefinite one is refused at setup. `vcycle_smooth_steps`,
 with frictionless contact when `LIS_FEA_PROFILE_AUTO_V3` is requested.
 `LIS_FEA_PROFILE_AUTO_V4` also accepts 7 to 16 modes, measures the residual
 relative to b (`-conv_cond nrm2_b`) and, without contact, refreshes the
-hierarchy locally (`-mfamg_sa_refresh 2`).
+hierarchy locally (`-mfamg_sa_refresh 2`). Linear and nonlinear static analyses
+get the same choice.
 
 No further option is needed. On the CPU the cycle runs in binary32 where that
 is safe. With an OpenCL build, the environment variable `LIS_OPENCL=1` alone

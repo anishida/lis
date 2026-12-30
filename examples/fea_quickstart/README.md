@@ -76,6 +76,28 @@ Hex8 elasticity, 2 threads, relative residual 1e-8, setup included, one machine:
 | stiffness jumps, distorted, n=90000 | setup fails | 19 it, 1.4 s |
 | thin plate, n=121200 | not solved in 120 s | 125 it, 7.3 s, ends with `LIS_BREAKDOWN` at 1.1e-7 |
 
+### Linear static analyses
+
+`LIS_FEA_ANALYSIS_LINEAR_STRUCTURE` selects the same candidates as
+`LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE`, under the same conditions; without
+contact the reason is `LIS_FEA_REASON_LINEAR_NO_CONTACT`. With `MFAMG_SA`,
+several load cases such as pressure, weight and temperature can be solved
+together by `lis_solve_sequence_block()`, see
+[the notes](../../doc/block-cg.md).
+
+Half cylinders of 20-node bricks, clamped at one end, 2 threads, relative
+residual 1e-8, setup included, one run each. The selected profile is
+AUTO_V4 with six rigid body modes:
+
+| model | CG + Jacobi | CG + ILU(0) | profile | profile, 4 loads |
+| --- | --- | --- | --- | --- |
+| R/t 1, n=41472 | 810 it, 1.8 s | 162 it, 1.5 s | 28 it, 0.6 s | 31 it, 1.1 s |
+| R/t 10, n=38016 | 3535 it, 6.5 s | 1554 it, 7.8 s | 61 it, 0.6 s | 61 it, 1.5 s |
+| R/t 50, n=67584 | not converged in 20000 it, 64 s | not run | 127 it, 2.1 s | 130 it, 5.2 s |
+
+Select the profile before anything splits the matrix: SSOR and ILU leave it in
+split form, which smoothed aggregation refuses with `LIS_ERR_NOT_IMPLEMENTED`.
+
 ### AUTO_V4 and AUTO_V5
 
 AUTO_V4 adds RHS-relative convergence (`-conv_cond nrm2_b`) for every
