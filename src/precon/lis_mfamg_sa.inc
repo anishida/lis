@@ -952,9 +952,7 @@ static int lis_sa_aggregate_groups(lis_sa_level *l,double theta,int *agg,int *co
     if(!t) return lis_sa_aggregate(A,theta,agg,count);
     id=l->group=lis_sa_malloc((size_t)n*sizeof(int));start=lis_sa_malloc(((size_t)n+1)*sizeof(int));
     list=lis_sa_malloc((size_t)n*sizeof(int));seen=lis_sa_malloc((size_t)n*sizeof(int));
-    Q.ptr=lis_sa_malloc(((size_t)n+1)*sizeof(int));Q.idx=lis_sa_malloc((size_t)A->ptr[n]*sizeof(int));
-    Q.val=lis_sa_malloc((size_t)A->ptr[n]*s2*sizeof(double));
-    if(!id || !start || !list || !seen || !Q.ptr || !Q.idx || !Q.val) goto done;
+    if(!id || !start || !list || !seen) goto done;
     /* numbered by the first node, which leads the list of its group */
     for(i=0;i<n;++i) id[i]=-1;
     for(g=0;g<t->n;++g) seen[t->node[t->ptr[g]]]=g;
@@ -966,7 +964,21 @@ static int lis_sa_aggregate_groups(lis_sa_level *l,double theta,int *agg,int *co
         ++ng;
     }
     start[ng]=k;
-    Q.nr=Q.nc=ng;Q.br=Q.bc=A->br;Q.ptr[0]=0;
+    Q.nr=Q.nc=ng;Q.br=Q.bc=A->br;
+    /* Count the quotient graph before allocating its blocks. A large group
+     * may collapse many fine-grid entries; do not reserve a whole extra A. */
+    Q.ptr=lis_sa_malloc(((size_t)ng+1)*sizeof(int));
+    if(!Q.ptr) goto done;
+    for(i=0;i<ng;++i) seen[i]=-1;
+    for(g=0;g<ng;++g) {
+        int entries=0;
+        for(i=start[g];i<start[g+1];++i) for(k=A->ptr[list[i]];k<A->ptr[list[i]+1];++k) {
+            int c=id[A->idx[k]];
+            if(seen[c]!=g) {seen[c]=g;++entries;}
+        }
+        Q.ptr[g+1]=entries;
+    }
+    if(!lis_sa_bsr_reserve(&Q)) goto done;
     for(i=0;i<ng;++i) seen[i]=-1;
     for(g=0;g<ng;++g) {
         int at=Q.ptr[g];
@@ -975,13 +987,15 @@ static int lis_sa_aggregate_groups(lis_sa_level *l,double theta,int *agg,int *co
             double *w;
             int e,c=id[A->idx[k]];
             if(seen[c]<Q.ptr[g]) {
+                if(at>=Q.ptr[g+1]) goto done;
                 seen[c]=at;Q.idx[at]=c;
                 memset(Q.val+(size_t)at++*s2,0,(size_t)s2*sizeof(double));
             }
             w=Q.val+(size_t)seen[c]*s2;
             for(e=0;e<s2;++e) w[e]+=v[e];
         }
-        Q.ptr[g+1]=at;
+        /* The counted pattern must cover every contribution. */
+        if(at!=Q.ptr[g+1]) goto done;
     }
     ok=lis_sa_aggregate(&Q,theta,list,count);
     if(ok) for(i=0;i<n;++i) agg[i]=list[id[i]];

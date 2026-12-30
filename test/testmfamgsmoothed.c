@@ -704,21 +704,22 @@ done:
 
 /* A wall three nodes thick, whose nodes are joined while the coupling through it
  * is stiff. New values may split them; the hierarchy stays and has to work. */
-static int wall(void)
+static int wall(int refresh)
 {
     enum { M=24,N=3*M*M*3 };
-    const double stiff[4]={400,1,900,4};
+    const double stiff[5]={400,1,900,4,4};
     LIS_MATRIX A=NULL;
     LIS_VECTOR b=NULL,x=NULL,z[3]={NULL};
     LIS_SOLVER s=NULL;
     LIS_INT iter,status;
     int i,j,k,d,e,p,q,step,ok=0;
+    char options[180];
     CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,N));
-    for(step=0;step<4;++step) {
+    for(step=0;step<5;++step) {
         double r=0,bn=0;
         for(i=0;i<M;++i) for(j=0;j<M;++j) for(k=0;k<3;++k) for(p=0;p<3;++p) {
             int row=3*((i*M+j)*3+k)+p,at[3]={i,j,k},size[3]={M,M,3},jump[3]={9*M,9,3};
-            double sum=i==0;
+            double sum=(i==0)+(step==4 && row==0?.1:0.);
             for(d=0;d<3;++d) for(e=-1;e<2;e+=2) {
                 double c=d==2?stiff[step]*(i<M/2?1:.5):1+.3*((p+d)%3);
                 if(at[d]+e<0 || at[d]+e>=size[d]) continue;
@@ -738,15 +739,20 @@ static int wall(void)
                 CHECK(!lis_vector_duplicate(A,&z[q]));
                 for(i=0;i<N;++i) z[q]->value[i]=i%3==q;
             }
-            CHECK(!lis_solver_create(&s) && !lis_solver_set_option("-i cg -p mfamg "
-                "-mfamg_block_size 3 -mfamg_smoothed_aggregation 2 -tol 1e-8 -maxiter 100",s));
+            snprintf(options,sizeof(options),"-i cg -p mfamg -mfamg_block_size 3 "
+                "-mfamg_smoothed_aggregation 2 -mfamg_sa_refresh %d -tol 1e-8 -maxiter 100",refresh);
+            CHECK(!lis_solver_create(&s) && !lis_solver_set_option(options,s));
             CHECK(!lis_solver_set_near_nullspace(s,3,z));
         } else CHECK(!lis_matrix_mark_values_changed(A));
         lis_vector_set_all(0.,x);
         CHECK(!lis_solve_sequence(A,b,x,s));
         CHECK(!lis_solver_get_iter(s,&iter) && !lis_solver_get_status(s,&status));
-        printf("wall stiffness %g: %d iterations\n",stiff[step],(int)iter);
+        printf("wall refresh %d stiffness %g: %d iterations, %d refreshes, %d local rows\n",
+            refresh,stiff[step],(int)iter,(int)lis_precon_mfamg_sa_refreshes(s->sequence_precon),
+            (int)lis_precon_mfamg_sa_local_rows(s->sequence_precon));
         CHECK(status==0 && iter<=20);
+        CHECK(lis_precon_mfamg_sa_refreshes(s->sequence_precon)==step);
+        if(refresh==2 && step==4) CHECK(lis_precon_mfamg_sa_local_rows(s->sequence_precon)==1);
         for(i=0;i<N;++i) {
             double t=b->value[i];
             for(q=A->ptr[i];q<A->ptr[i+1];++q) t-=A->value[q]*x->value[A->index[q]];
@@ -1186,7 +1192,7 @@ int main(int argc,char **argv)
     ok&=contact(0,2) & contact(1,2);
     ok&=thin(1.,16,0,NULL);
     ok&=thin(.2,20,0,NULL);
-    ok&=wall();
+    ok&=wall(1) & wall(2);
     ok&=thin(.125,32,1,NULL);
     ok&=thin(.125,32,2,NULL);
     ok&=thin(.125,32,3,NULL);
