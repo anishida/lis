@@ -4241,6 +4241,33 @@ static double lis_mfamg_feedback_slow(const LIS_MFAMG_FEEDBACK *f,double decades
     return 1.5*f->iterations_per_decade*decades+3;
 }
 
+/* Keep the original NRM2_R target across native CSR recovery attempts.
+ * Do not reinterpret custom convergence, scaled systems, adaptive policies
+ * or solver-specific residual norms. */
+static LIS_INT lis_sequence_native_retry_target(LIS_SOLVER s,LIS_MATRIX A,LIS_MATRIX P)
+{
+    LIS_INT method=s->options[LIS_OPTIONS_SOLVER],conv=s->options[LIS_OPTIONS_CONV_COND];
+    return sizeof(LIS_REAL)==sizeof(double) && A && A==P && A->matrix_type==LIS_MATRIX_CSR && !A->is_scaled && !A->is_splited &&
+        !s->setup && !s->convergence && !s->monitor && !s->nullspace_dim && !s->near_nullspace_dim &&
+        !s->options[LIS_OPTIONS_ADDS] && s->precon_half_mode==LIS_PRECON_HALF_OFF &&
+        s->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_SAFE &&
+        s->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI &&
+        s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+        s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
+        (conv==LIS_CONV_COND_NRM2_R || conv==LIS_CONV_COND_NRM2_B) &&
+        (method==LIS_SOLVER_CG || method==LIS_SOLVER_BICGSTAB ||
+         method==LIS_SOLVER_FGMRES || method==LIS_SOLVER_GMRES ||
+         method==LIS_SOLVER_GCRODR || method==LIS_SOLVER_FGCRODR);
+}
+
+static LIS_REAL lis_sequence_original_norm(LIS_SOLVER s)
+{
+    if(s->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+       s->sequence_diag_initial_warm_start_kept)
+        return s->sequence_diag_initial_residual;
+    return s->sequence_diag_rhs_norm;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solver_sequence_attempt"
 /* Keep the original NRM2_R target across native CSR recovery attempts.
@@ -5083,8 +5110,8 @@ static LIS_INT lis_solve_sequence_impl(
 
     /* Apply the same physical-residual acceptance rule on the last
      * recovery attempt as on the preceding attempts. Restrict this
-     * additional certification to the native paired CSR profiles: shell
-     * and application preconditioner error codes may overlap numerical
+     * additional certification to the native unscaled Jacobi retry and
+     * existing paired CSR profiles: shell and application error codes may overlap numerical
      * nonconvergence codes. No further recovery is started here. */
     if(!err && lis_sequence_native_retry_target(solver,A,precon_A))
         (void)lis_solver_sequence_retryable(solver);
