@@ -4247,7 +4247,8 @@ static double lis_mfamg_feedback_slow(const LIS_MFAMG_FEEDBACK *f,double decades
 static LIS_INT lis_sequence_native_retry_target(LIS_SOLVER s,LIS_MATRIX A,LIS_MATRIX P)
 {
     LIS_INT method=s->options[LIS_OPTIONS_SOLVER],conv=s->options[LIS_OPTIONS_CONV_COND];
-    return sizeof(LIS_REAL)==sizeof(double) && A && A==P && A->matrix_type==LIS_MATRIX_CSR && !A->is_scaled && !A->is_splited &&
+    return sizeof(LIS_SCALAR)==sizeof(double) && sizeof(LIS_REAL)==sizeof(double) &&
+        A && A==P && A->matrix_type==LIS_MATRIX_CSR && !A->is_scaled && !A->is_splited &&
         !s->setup && !s->convergence && !s->monitor && !s->nullspace_dim && !s->near_nullspace_dim &&
         !s->options[LIS_OPTIONS_ADDS] && s->precon_half_mode==LIS_PRECON_HALF_OFF &&
         s->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_SAFE &&
@@ -4452,19 +4453,20 @@ lis_solver_sequence_retryable(LIS_SOLVER solver)
     {
         LIS_REAL norm=lis_sequence_original_norm(solver),res=solver->sequence_true_residual;
         LIS_REAL rel=norm>0?res/norm:res;
-        if(isfinite((double)norm) && norm>=0 && isfinite((double)res) && isfinite((double)rel) &&
-           rel<=fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]))
+        if(solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
+           solver->retcode==LIS_BREAKDOWN)
         {
-            if(solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
-               solver->retcode==LIS_BREAKDOWN) {
-                solver->retcode=LIS_SUCCESS;solver->resid=rel;
-                return LIS_FALSE;
-            }
-        }
-        else if(solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
-                solver->retcode==LIS_BREAKDOWN) {
-            solver->retcode=isfinite((double)norm) && isfinite((double)res) &&
-                isfinite((double)rel)?LIS_MAXITER:LIS_BREAKDOWN;
+            if(isfinite((double)norm) && norm>=0 && isfinite((double)res) && res>=0 &&
+               isfinite((double)rel)) {
+                /* On exhausted retries as well as success, report the
+                 * physical residual on the original caller's scale. */
+                solver->resid=rel;
+                if(rel<=fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN])) {
+                    solver->retcode=LIS_SUCCESS;
+                    return LIS_FALSE;
+                }
+                solver->retcode=LIS_MAXITER;
+            } else solver->retcode=LIS_BREAKDOWN;
             return LIS_TRUE;
         }
     }
