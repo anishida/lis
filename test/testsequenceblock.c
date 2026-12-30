@@ -192,7 +192,9 @@ int main(int argc,char **argv)
     ok=solves("-i gmres -p ilut",0);        /* one after another */
 #ifndef _LONG__LONG
     ok&=solves(NULL,0) & solves("-mfamg_sa_fp32 0 -mfamg_smoothed_aggregation 3",0) & solves(NULL,1e4);
-    ok&=cycles("-mfamg_sa_fp32 0",0,1e-12) & cycles("-mfamg_sa_fp32 1",0,2e-5) & cycles(NULL,1e4,1e-9);
+    ok&=cycles("-mfamg_sa_fp32 0",0,1e-12) & cycles("-mfamg_sa_fp32 1",0,2e-5) &
+        cycles("-mfamg_sa_fp32 0",1e4,1e-9);
+    ok&=cycles(NULL,1e4,2e-3);  /* binary32: eps times the stiffness of the springs */
     ok&=indefinite();
 #endif
     lis_finalize();
