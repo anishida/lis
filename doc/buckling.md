@@ -27,7 +27,9 @@ lis_solver_get_status(solver, &status);
   natural angular frequencies. K has to be positive definite, so the structure
   must be supported.
 - The modes are orthonormal in the inner product of K. They are good start
-  vectors for a similar problem.
+  vectors for a similar problem. Dependent initial vectors trigger a single
+  restart from the internally generated block. If no valid Ritz basis is
+  found, factors and residuals are NaN and the input modes are not overwritten.
 - `residual` estimates the relative error of each mode in the energy norm, with one
   multigrid cycle in place of the inverse of K. The error of the factor is about
   its square: with 1e-2 the first factors below had 4 correct digits, with 1e-3

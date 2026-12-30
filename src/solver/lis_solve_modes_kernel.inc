@@ -11,7 +11,7 @@ static void SB(modes_product)(const lis_sm *t,LIS_MATRIX A,const double *x,doubl
         double a[SB_W]={0};
         LIS_INT k;
         int e;
-        for(k=A->ptr[i];k+3<=A->ptr[i+1];k+=3) {
+        for(k=A->ptr[i];A->ptr[i+1]-k>=3;k+=3) {
             const double *v=A->value+k,*p=x+(size_t)A->index[k]*SB_W;
             const double *q=x+(size_t)A->index[k+1]*SB_W,*r=x+(size_t)A->index[k+2]*SB_W;
             LIS_EACH(e,SB_W) a[e]+=v[0]*p[e]+v[1]*q[e]+v[2]*r[e];
@@ -26,7 +26,7 @@ static void SB(modes_product)(const lis_sm *t,LIS_MATRIX A,const double *x,doubl
 /* g = u^T v */
 static void SB(modes_gram)(const lis_sm *t,const double *u,const double *v,double *g)
 {
-    int i,e;
+    int i,e,active_threads=1;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(t->threads)
 #endif
@@ -34,6 +34,7 @@ static void SB(modes_gram)(const lis_sm *t,const double *u,const double *v,doubl
         double *s=t->part+(size_t)LIS_SB_THREAD()*LIS_SB_PART,m[SB_W*SB_W]={0};
         LIS_INT j;
         int c,f;
+        if(LIS_SB_THREAD()==0) active_threads=LIS_SB_TEAM();
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -43,7 +44,7 @@ static void SB(modes_gram)(const lis_sm *t,const double *u,const double *v,doubl
         }
         memcpy(s,m,sizeof(m));
     }
-    for(e=0;e<SB_W*SB_W;++e) for(g[e]=0,i=0;i<t->threads;++i) g[e]+=t->part[(size_t)i*LIS_SB_PART+e];
+    for(e=0;e<SB_W*SB_W;++e) for(g[e]=0,i=0;i<active_threads;++i) g[e]+=t->part[(size_t)i*LIS_SB_PART+e];
 }
 /* x -> x a + w b + p c, p -> w b + p c */
 static void SB(modes_update)(const lis_sm *t,double *x,const double *w,double *p,

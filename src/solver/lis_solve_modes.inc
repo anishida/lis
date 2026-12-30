@@ -51,11 +51,16 @@ static int lis_sm_eigen(int ld,int m,double *a,double *v,double *d)
             double p=a[i*ld+j],h,t,c,s;
             if(p==0) continue;
             h=(a[j*ld+j]-a[i*ld+i])/(2*p);
-            t=(h>=0?1:-1)/(fabs(h)+sqrt(1+h*h));c=1/sqrt(1+t*t);s=t*c;
+            t=(h>=0?1:-1)/(fabs(h)+hypot(1.,h));c=1/sqrt(1+t*t);s=t*c;
             for(k=0;k<m;++k) { double x=a[k*ld+i],y=a[k*ld+j];a[k*ld+i]=c*x-s*y;a[k*ld+j]=s*x+c*y; }
             for(k=0;k<m;++k) { double x=a[i*ld+k],y=a[j*ld+k];a[i*ld+k]=c*x-s*y;a[j*ld+k]=s*x+c*y; }
             for(k=0;k<m;++k) { double x=v[k*ld+i],y=v[k*ld+j];v[k*ld+i]=c*x-s*y;v[k*ld+j]=s*x+c*y; }
         }
+    }
+    if(sweep==60) {
+        double off=0;
+        for(i=0;i<m;++i) for(j=0;j<i;++j) off+=a[i*ld+j]*a[i*ld+j];
+        if(!(off<=1e-24*all)) return 0;
     }
     for(i=0;i<m;++i) d[i]=a[i*ld+i];
     for(i=0;i<m;++i) {
@@ -121,22 +126,40 @@ static int lis_sm_orthogonalize(lis_sm *t,int block)
 }
 
 static LIS_INT lis_sm_run(lis_sm *t,LIS_MATRIX K,LIS_MATRIX G,void *cycle,LIS_INT nmodes,
-    LIS_INT maxiter,double tol,double *mu,LIS_REAL residual[],LIS_INT *iterations)
+    LIS_INT maxiter,double tol,double *mu,LIS_REAL residual[],LIS_INT *iterations,int *valid)
 {
     const int w=t->w;
     double b[LIS_SB_MAX*LIS_SB_MAX],worst;
     LIS_INT i;
     int j;
+    *valid=0;
+    for(j=0;j<nmodes;++j) residual[j]=NAN;
     for(*iterations=0;;++*iterations) {
-        /* w = cycle(-G x - mu K x); its product with that residual estimates
-         * the squared error of x in the energy norm. */
-        if(*iterations%25==0) {         /* in between they follow by recurrence */
+        int fresh=*iterations%25==0;
+        /* w = cycle(-G x - mu K x). Refresh the actual matrix products
+         * at a prospective convergence, not only every 25 iterations. */
+        if(fresh) {
             LIS_SM_CALL(t,product,(t,K,t->v[0],t->k[0]));
             LIS_SM_CALL(t,product,(t,G,t->v[0],t->g[0]));
             LIS_SM_CALL(t,product,(t,K,t->v[2],t->k[2]));
             LIS_SM_CALL(t,product,(t,G,t->v[2],t->g[2]));
-            if(!*iterations && !lis_sm_ritz(t,1,mu)) return LIS_BREAKDOWN;
+            if(!*iterations) {
+                if(!lis_sm_ritz(t,1,mu)) {
+                    /* Duplicate or otherwise dependent warm starts:
+                     * retry once from the already prepared random block. */
+                    memcpy(t->v[0],t->g[1],(size_t)t->n*w*sizeof(double));
+                    LIS_SM_CALL(t,product,(t,K,t->v[0],t->k[0]));
+                    LIS_SM_CALL(t,product,(t,G,t->v[0],t->g[0]));
+                    if(!lis_sm_ritz(t,1,mu)) return LIS_BREAKDOWN;
+                }
+                *valid=1;
+                /* The Ritz transformation updates the products by the
+                 * same basis change, so certify from direct products. */
+                LIS_SM_CALL(t,product,(t,K,t->v[0],t->k[0]));
+                LIS_SM_CALL(t,product,(t,G,t->v[0],t->g[0]));
+            }
         }
+certify:
 #ifdef _OPENMP
 #pragma omp parallel for private(j) schedule(static) num_threads(t->threads)
 #endif
@@ -146,12 +169,19 @@ static LIS_INT lis_sm_run(lis_sm *t,LIS_MATRIX K,LIS_MATRIX G,void *cycle,LIS_IN
         LIS_SM_CALL(t,gram,(t,t->v[1],t->k[1],b));
         for(worst=0,j=0;j<nmodes;++j) {
             double e=b[j*w+j];
-            residual[j]=mu[j]!=0?sqrt(e>0?e:0)/fabs(mu[j]):HUGE_VAL;
-            if(!isfinite(e)) return LIS_BREAKDOWN;
-            if(residual[j]>worst) worst=residual[j];
+            residual[j]=isfinite(e) && e>=0 && isfinite(mu[j]) && mu[j]!=0?
+                sqrt(e)/fabs(mu[j]):HUGE_VAL;
+            if(!isfinite(residual[j])) worst=HUGE_VAL;
+            else if(residual[j]>worst) worst=residual[j];
         }
-        if(worst<=tol) return LIS_SUCCESS;
-        if(*iterations>=maxiter) return LIS_MAXITER;
+        if(!isfinite(worst)) return LIS_BREAKDOWN;
+        if(worst<=tol || *iterations>=maxiter) {
+            if(fresh) return worst<=tol?LIS_SUCCESS:LIS_MAXITER;
+            fresh=1;
+            LIS_SM_CALL(t,product,(t,K,t->v[0],t->k[0]));
+            LIS_SM_CALL(t,product,(t,G,t->v[0],t->g[0]));
+            goto certify;
+        }
         LIS_SM_CALL(t,product,(t,K,t->v[1],t->k[1]));
         LIS_SM_CALL(t,product,(t,G,t->v[1],t->g[1]));
         if(!lis_sm_orthogonalize(t,1)) return LIS_BREAKDOWN;
@@ -168,7 +198,7 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR 
     void *cycle=NULL;
     double *store=NULL,mu[LIS_SB_MAX]={0};
     LIS_INT err,i;
-    int j,start[LIS_SB_MAX]={0};
+    int j,valid=0,start[LIS_SB_MAX]={0};
     size_t n=(size_t)K->n,size;
     unsigned seed=1;
     err=lis_solver_sequence_prepare_precon(K,solver,&precon);
@@ -182,7 +212,8 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR 
 #else
     t.threads=1;
 #endif
-    if(n>SIZE_MAX/sizeof(double)/9/t.w) return LIS_OUT_OF_MEMORY;
+    if(n>SIZE_MAX/sizeof(double)/9/t.w || t.threads<=0 ||
+       (size_t)t.threads>SIZE_MAX/sizeof(double)/LIS_SB_PART) return LIS_OUT_OF_MEMORY;
     size=n*t.w;
     err=lis_precon_mfamg_block_create(precon,K->n,t.w,&cycle);
     if(err) {
@@ -205,10 +236,12 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR 
         t.k[0][(size_t)i*t.w+j]=(double)((seed>>16)&0x7fff)/16384.-1;
     }
     lis_precon_mfamg_block_apply(cycle,t.k[0],t.v[0]);
+    memcpy(t.g[1],t.v[0],size*sizeof(double)); /* backup if the warm starts are dependent */
     for(j=0;j<nmodes;++j) if(start[j]) for(i=0;i<K->n;++i) t.v[0][(size_t)i*t.w+j]=x[j]->value[i];
-    *status=lis_sm_run(&t,K,G,cycle,nmodes,maxiter,tol,mu,residual,iterations);
-    for(j=0;j<nmodes;++j) {
+    *status=lis_sm_run(&t,K,G,cycle,nmodes,maxiter,tol,mu,residual,iterations,&valid);
+    for(j=0;valid && j<nmodes;++j) {
         factor[j]=mu[j]!=0?1/mu[j]:HUGE_VAL;
+        if(!isfinite((double)factor[j])) *status=LIS_BREAKDOWN;
         for(i=0;i<K->n;++i) x[j]->value[i]=t.v[0][(size_t)i*t.w+j];
     }
 done:
@@ -236,12 +269,12 @@ LIS_INT lis_gesolve_buckling(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR
 #else
     LIS_INT err,i,j,threads,changed,status=LIS_SUCCESS;
     if(!K || !G || !x || !solver || !factor || !residual || !iterations || nmodes<1 ||
-       nmodes>LIS_BUCKLING_MAX_MODES || maxiter<0 || !(tol>0) || K->n!=G->n || K->n<4*LIS_SB_DIM) {
+       nmodes>LIS_BUCKLING_MAX_MODES || maxiter<0 || !isfinite((double)tol) || !(tol>0) || K->n!=G->n || K->n<4*LIS_SB_DIM) {
         LIS_SETERR(LIS_ERR_ILL_ARG,"invalid buckling arguments\n");
         return LIS_ERR_ILL_ARG;
     }
     for(i=0;i<nmodes;++i) for(j=0;j<=i;++j)
-        if(!x[i] || !lis_sb_vector_ok(K,x[i]) || (i!=j && x[i]==x[j])) {
+        if(!x[i] || !lis_sb_vector_ok(K,x[i]) || (i!=j && (x[i]==x[j] || lis_sb_overlap(x[i],x[j])))) {
             LIS_SETERR(LIS_ERR_ILL_ARG,"buckling modes must be separate vectors of the size of K\n");
             return LIS_ERR_ILL_ARG;
         }
@@ -250,12 +283,20 @@ LIS_INT lis_gesolve_buckling(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR
         return LIS_ERR_NOT_IMPLEMENTED;
     }
     *iterations=0;
+    for(i=0;i<nmodes;++i) {factor[i]=NAN;residual[i]=NAN;}
     err=lis_solver_thread_scope_begin(solver,&threads,&changed);
     if(err) return err;
     err=lis_sm_solve(K,G,nmodes,x,solver,maxiter,(double)tol,factor,residual,iterations,&status);
     lis_solver_thread_scope_end(threads,changed);
     solver->retcode=err?err:status;
-    if(!err) { solver->iter=*iterations;solver->resid=residual[nmodes-1]; }
+    if(!err) {
+        LIS_REAL worst=0;
+        for(i=0;i<nmodes;++i) {
+            if(!isfinite((double)residual[i])) worst=HUGE_VAL;
+            else if(residual[i]>worst) worst=residual[i];
+        }
+        solver->iter=*iterations;solver->resid=worst;
+    }
     return err;
 #endif
 }

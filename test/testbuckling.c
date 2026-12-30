@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "lis.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || \
     defined(_LONG__DOUBLE) || defined(_LONG__LONG)
@@ -103,11 +106,11 @@ static int refusals(void)
 {
     const double d[3]={-1,2,-.5},stable[3]={1,1,1};
     LIS_MATRIX K=matrix(1,NULL,1),G=matrix(0,d,1),T=matrix(0,stable,1);
-    LIS_VECTOR x[2]={NULL,NULL},one=NULL,twice[2];
+    LIS_VECTOR x[2]={NULL,NULL},one=NULL,alias=NULL,twice[2];
     LIS_SOLVER s=NULL;
     LIS_SCALAR factor[2];
-    LIS_REAL residual[2];
-    LIS_INT iter,status;
+    LIS_REAL residual[2],reported;
+    LIS_INT iter,status,err;
     int i,ok=0;
     CHECK(K && G && T && !lis_solver_create(&s) && !lis_vector_duplicate(K,&one) && !lis_vector_set_all(1,one));
     for(i=0;i<2;++i) CHECK(!lis_vector_duplicate(K,&x[i]) && !lis_vector_set_all(0,x[i]));
@@ -118,15 +121,50 @@ static int refusals(void)
     CHECK(lis_gesolve_buckling(K,G,2,twice,s,10,1e-4,factor,residual,&iter)==LIS_ERR_ILL_ARG);
     CHECK(lis_gesolve_buckling(K,G,0,x,s,10,1e-4,factor,residual,&iter)==LIS_ERR_ILL_ARG);
     CHECK(lis_gesolve_buckling(K,G,2,x,s,10,0,factor,residual,&iter)==LIS_ERR_ILL_ARG);
+    CHECK(lis_gesolve_buckling(K,G,2,x,s,10,INFINITY,factor,residual,&iter)==LIS_ERR_ILL_ARG);
+    CHECK(!lis_vector_duplicate(K,&alias) && !lis_vector_set_external(alias,x[0]->value));
+    twice[0]=x[0];twice[1]=alias;
+    CHECK(lis_gesolve_buckling(K,G,2,twice,s,10,1e-4,factor,residual,&iter)==LIS_ERR_ILL_ARG);
     CHECK(!lis_gesolve_buckling(K,G,2,x,s,1,1e-9,factor,residual,&iter));
     CHECK(!lis_solver_get_status(s,&status) && status==LIS_MAXITER && iter==1);
     /* a load that only stiffens has no positive factor */
     for(i=0;i<2;++i) lis_vector_set_all(0,x[i]);
     CHECK(!lis_gesolve_buckling(K,T,2,x,s,20,1e-6,factor,residual,&iter));
     CHECK(!lis_solver_get_status(s,&status) && (status!=LIS_SUCCESS || factor[0]<0) && !(factor[0]>0));
+    /* Dependent warm starts need a fresh block, not uninitialized residuals.
+     * Also exercise a dynamically restricted actual team when OpenMP is used. */
+    for(i=0;i<2;++i) CHECK(!lis_vector_set_all(1,x[i]));
+#ifdef _OPENMP
+    {
+        int nested=omp_get_nested();
+        omp_set_nested(0);
+#pragma omp parallel num_threads(2)
+        {
+#pragma omp single
+            err=lis_gesolve_buckling(K,G,2,x,s,100,1e-5,factor,residual,&iter);
+        }
+        omp_set_nested(nested);
+    }
+#else
+    err=lis_gesolve_buckling(K,G,2,x,s,100,1e-5,factor,residual,&iter);
+#endif
+    CHECK(!err && !lis_solver_get_status(s,&status) && status==LIS_SUCCESS);
+    CHECK(factor[0]>0 && factor[1]>=factor[0] && residual[0]<=1e-5 && residual[1]<=1e-5);
+    CHECK(!lis_solver_get_residualnorm(s,&reported) && reported==fmax(residual[0],residual[1]));
+    printf("dependent warm modes: %d iterations, factors %.8g %.8g\n",(int)iter,factor[0],factor[1]);
+    /* Failure before the first valid Ritz basis must initialize every output
+     * and leave the caller's input modes alone. */
+    G->value[0]=NAN;
+    for(i=0;i<2;++i) {CHECK(!lis_vector_set_all(1,x[i]));factor[i]=-123;residual[i]=-456;}
+    CHECK(!lis_gesolve_buckling(K,G,2,x,s,10,1e-5,factor,residual,&iter));
+    CHECK(!lis_solver_get_status(s,&status) && status==LIS_BREAKDOWN && iter==0);
+    CHECK(!isfinite(factor[0]) && !isfinite(factor[1]) && !isfinite(residual[0]) && !isfinite(residual[1]));
+    CHECK(x[0]->value[0]==1 && x[1]->value[0]==1);
+    CHECK(!lis_solver_get_residualnorm(s,&reported) && !isfinite(reported));
     ok=1;
 done:
     if(s)lis_solver_destroy(s);
+    if(alias)lis_vector_destroy(alias);
     if(one)lis_vector_destroy(one);
     for(i=0;i<2;++i) if(x[i])lis_vector_destroy(x[i]);
     if(K)lis_matrix_destroy(K);
