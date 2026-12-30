@@ -30,7 +30,8 @@ or the absolute residual for zero RHS. Failed solves leave x unchanged.
 A call can do several solves. The first may use maxiter iterations. All
 fallbacks together, including the retry of the full system, get the same number
 again. A guess that already meets the tolerance is returned without a solve,
-with solver 0 in the report.
+with solver 0 in the report. With the optional LIS_ADAPT_EARLY_EXIT flag,
+this check can bypass setup entirely, as described below.
 
 ## Method and parameter selection
 
@@ -56,6 +57,24 @@ with solver 0 in the report.
 /* z[0..5]: rigid body modes, zero in constrained rows */
 err = lis_adaptive_set_mfamg(session, 6, z, 3, NULL);
 ```
+
+- LIS_ADAPT_MFAMG_LOCAL opts in to localized numeric refresh of the
+  smoothed-aggregation hierarchy (`-mfamg_sa_refresh 2`). It is useful for
+  local stiffness changes on a fixed pattern (e.g. changes in a small
+  plastic or contact region). The existing SA updater can fall back to a
+  global refresh or rebuild. The flag has no effect without MFAMG and does
+  not modify the residual target or choose a device.
+- LIS_ADAPT_EARLY_EXIT checks the supplied nonzero guess on the original
+  full FP64 CSR operator before condensation, permutation, mixed correction
+  or preconditioner setup. A guess meeting the same full-system tolerance
+  returns immediately, unchanged, with zero solver, precon, attempts,
+  iterations, eliminated and reordered in the report. relative_residual
+  contains the certified residual; initial_residual and mixed_residual
+  remain infinite because no working system was formed. Zero RHS with an
+  all-zero guess exits directly; ordinary zero starts with nonzero RHS
+  skip the extra matrix-vector product. A rejected nonzero guess adds one
+  full-system residual check before the normal path. An early success does
+  not update the previously cached strategy or operator.
 
 - LIS_ADAPT_HISTORY keeps the last certified strategy in memory for matching
   CSR patterns. After an FGMRES solve of at least 12 iterations it tries
@@ -104,7 +123,8 @@ err = lis_adaptive_set_mfamg(session, 6, z, 3, NULL);
 ## Validation and timing
 
 Run testadaptive for the permuted SPD and general sequence tests, bounded
-failure checks and a changing singular internal block. To time a simple
+failure checks, a changing singular internal block, local MFAMG updates
+and full-system early exits (including zero RHS). To time a simple
 permuted tridiagonal problem use
 
 ```sh

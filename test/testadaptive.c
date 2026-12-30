@@ -33,6 +33,7 @@ static int run(int flags,int bench)
     CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
     CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&exact));
     CHECK(lis_adaptive_create(LIS_ADAPT_OFFLOAD,&s)==LIS_ERR_ILL_ARG);
+    CHECK(lis_adaptive_create(512,&s)==LIS_ERR_ILL_ARG);
     CHECK(!lis_adaptive_create(flags,&s));
     for(step=0;step<(bench?6:4);step++){
         double start,ms;
@@ -120,7 +121,7 @@ done:
 /* Three coupled fields on a grid in scrambled order, optionally unsymmetric
  * and with one internal unknown per node. MFAMG must survive the permutation
  * and the condensation, follow new values, and use good initial guesses. */
-static int grid(int spd,int internal)
+static int grid(int spd,int internal,int extra)
 {
     enum { M=9 };
     const int bs=3+internal,nn=M*M*M,N=bs*nn;
@@ -160,12 +161,15 @@ static int grid(int spd,int internal)
     }
 #undef AT
     CHECK(!lis_adaptive_create(LIS_ADAPT_ORDER|LIS_ADAPT_HISTORY|(spd?LIS_ADAPT_SPD:0)|
-                               (internal?LIS_ADAPT_CONDENSE:0),&s));
+                               (internal?LIS_ADAPT_CONDENSE:0)|extra,&s));
     CHECK(lis_adaptive_set_mfamg(s,17,z,3,node)==LIS_ERR_ILL_ARG);
     CHECK(!lis_adaptive_set_mfamg(s,3,z,3,node));
     for(step=0;step<4;step++){
         if(step==1){
-            for(i=0;i<A->nnz;i++)A->value[i]*=1.5;
+            if(extra&LIS_ADAPT_MFAMG_LOCAL){
+                /* Local diagonal change, preserves SPD and the CSR pattern. */
+                for(i=A->ptr[0];i<A->ptr[1];i++)if(A->index[i]==0)A->value[i]+=.01;
+            }else for(i=0;i<A->nnz;i++)A->value[i]*=1.5;
             CHECK(!lis_matrix_mark_values_changed(A));
         }
         for(i=0;i<N;i++)exact->value[i]=sin(i*.7+(step<2?step:1))+1;
@@ -175,8 +179,14 @@ static int grid(int spd,int internal)
         CHECK(!lis_adaptive_solve(s,A,b,x,1e-8,200,&r) && r.relative_residual<=1e-8);
         printf("grid spd %d internal %d step %d solver %d precon %d iterations %d eliminated %d\n",
                spd,internal,step,(int)r.solver,(int)r.precon,(int)r.iterations,(int)r.eliminated);
+        if(step==3){
+            CHECK(!r.solver && !r.attempts);
+            if(extra&LIS_ADAPT_EARLY_EXIT)
+                CHECK(!r.eliminated && !r.reordered && !r.history_used);
+            else CHECK(r.eliminated==(internal?nn:0));
+            break;  /* x is already good enough */
+        }
         CHECK(r.eliminated==(internal?nn:0));
-        if(step==3){CHECK(!r.solver && !r.attempts);break;}   /* x is already good enough */
         CHECK(r.precon==LIS_PRECON_TYPE_MFAMG && r.attempts==1 && r.iterations<12);
         if(step==1)cold=r.iterations;
         if(step==2)CHECK(4*r.iterations<=3*cold && r.relative_residual>1e-10);
@@ -199,6 +209,56 @@ done:
     return ok;
 }
 
+/* An already certified full-system guess must return before even a first
+ * condensation, permutation or mixed correction. An insufficient nonzero
+ * guess must still solve normally; zero RHS uses the absolute residual. */
+static int early_guess(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,exact=NULL;
+    lis_adaptive_session *s=NULL;
+    lis_adaptive_report r;
+    int i,ok=0;
+    CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,4));
+    for(i=0;i<4;i++){
+        CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i,3,A));
+        if(i)CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1,A));
+        if(i<3)CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-1,A));
+    }
+    CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+          !lis_vector_duplicate(A,&exact));
+    CHECK(!lis_adaptive_create(LIS_ADAPT_SPD|LIS_ADAPT_CONDENSE|LIS_ADAPT_ORDER|
+          LIS_ADAPT_MIXED|LIS_ADAPT_HISTORY|LIS_ADAPT_EARLY_EXIT,&s));
+    for(i=0;i<4;i++)exact->value[i]=i+1.;
+    CHECK(!lis_matvec(A,exact,b) && !lis_vector_copy(exact,x));
+    CHECK(!lis_adaptive_solve(s,A,b,x,1e-10,30,&r));
+    CHECK(!r.attempts && !r.solver && !r.eliminated && !r.reordered &&
+          !r.mixed_accepted && !r.history_used && r.relative_residual==0.);
+    for(i=0;i<4;i++)CHECK(x->value[i]==exact->value[i]);
+    /* Nonzero RHS and a guess that is far from the solution. */
+    CHECK(!lis_vector_scale(.5,x));
+    CHECK(!lis_adaptive_solve(s,A,b,x,1e-10,30,&r) && r.attempts &&
+          r.relative_residual<=1e-10);
+    /* Both zero: no setup and no attempt; then absolute residual with
+     * an acceptable nonzero guess, which must be left unchanged. */
+    CHECK(!lis_vector_set_all(0.,b) && !lis_vector_set_all(0.,x));
+    CHECK(!lis_adaptive_solve(s,A,b,x,1e-10,30,&r) && !r.attempts &&
+          r.relative_residual==0.);
+    CHECK(!lis_vector_set_all(1e-13,x));
+    CHECK(!lis_adaptive_solve(s,A,b,x,1e-10,30,&r) && !r.attempts &&
+          r.relative_residual>0. && r.relative_residual<=1e-10);
+    for(i=0;i<4;i++)CHECK(x->value[i]==1e-13);
+    ok=1;
+done:
+    lis_adaptive_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(exact)lis_vector_destroy(exact);
+    if(A)lis_matrix_destroy(A);
+    return ok;
+}
+
 int main(int argc,char **argv)
 {
     int flags=LIS_ADAPT_ORDER|LIS_ADAPT_HISTORY|LIS_ADAPT_FIRST_TOUCH|
@@ -217,10 +277,15 @@ int main(int argc,char **argv)
         ok=run(flags|LIS_ADAPT_SPD|LIS_ADAPT_CONDENSE,0);
         ok&=run(flags,0);
         ok&=changing_block();
-        ok&=grid(1,0);
-        ok&=grid(0,0);
-        ok&=grid(1,1);
-        ok&=grid(0,1);
+        ok&=grid(1,0,0);
+        ok&=grid(0,0,0);
+        ok&=grid(1,1,0);
+        ok&=grid(0,1,0);
+        ok&=grid(1,0,LIS_ADAPT_MFAMG_LOCAL|LIS_ADAPT_EARLY_EXIT);
+        ok&=grid(1,1,LIS_ADAPT_MFAMG_LOCAL|LIS_ADAPT_EARLY_EXIT);
+        ok&=grid(0,0,LIS_ADAPT_MFAMG_LOCAL|LIS_ADAPT_EARLY_EXIT);
+        ok&=grid(0,1,LIS_ADAPT_MFAMG_LOCAL|LIS_ADAPT_EARLY_EXIT);
+        ok&=early_guess();
     }
     lis_finalize();
     return !ok;

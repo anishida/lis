@@ -14,6 +14,8 @@ typedef struct lis_adaptive_session lis_adaptive_session;
 #define LIS_ADAPT_OFFLOAD    16  /* requires MIXED and an OpenMP target */
 #define LIS_ADAPT_CONDENSE   32  /* discover internal blocks of up to 16 unknowns */
 #define LIS_ADAPT_HISTORY    64  /* reuse successful strategy on the same pattern */
+#define LIS_ADAPT_MFAMG_LOCAL 128 /* opt in to localized SA-MFAMG numeric refresh */
+#define LIS_ADAPT_EARLY_EXIT 256  /* certify a supplied guess before setup */
 
 typedef struct {
     LIS_INT solver,precon,attempts,iterations,restart,history_used;

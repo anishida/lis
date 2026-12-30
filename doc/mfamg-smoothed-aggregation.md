@@ -436,8 +436,15 @@ GCRO-DR recycling or a nonlinear plasticity solve.
 ## Feedback from Newton corrections
 
 For native serial real-double FGMRES with standalone MFAMG and unscaled CSR,
-use the following settings on a dedicated solver. Keep the matrix object
-and call `lis_matrix_mark_values_changed(A)` after updating its entries.
+use the following settings on a dedicated solver. The feedback policy also
+supports CG with 32-bit indices and smoothed aggregation on systems known
+to be SPD. For CG select
+`-i cg -p mfamg -mfamg_smoothed_aggregation 2 -conv_cond nrm2_b`:
+the residual target is relative to the RHS and does not change on restart.
+A hierarchy remains fixed within each CG kernel call; after a refresh, CG
+restarts its recurrence from the current iterate. The legacy budget-retry
+policy (without the explicit feedback policy) remains FGMRES-only.
+Keep the matrix object and call `lis_matrix_mark_values_changed(A)` after updating its entries.
 
 ```c
 err = lis_solver_set_sequence_policy(solver, LIS_SEQUENCE_POLICY_AUTO);
@@ -463,8 +470,8 @@ without `lis_solver_set_sequence_mfamg_adaptive`.
 
 - After a fresh build, the first nontrivial certified solve establishes a
   reference cost in iterations per requested decimal digit. The number of
-  digits is max(1, -log10(tolerance)). This allows the tolerance to change
-  between Newton corrections.
+  digits is max(1, -log10(tolerance)), reduced for a retained warm start
+  with NRM2_B. This allows the tolerance to change between Newton corrections.
 - Keep a certified result even if the reused hierarchy is slow. Request a
   numeric refresh at the next value change when iterations exceed the budget
   or exceed 1.5 times the reference cost times the current digits plus three.
@@ -482,6 +489,22 @@ without `lis_solver_set_sequence_mfamg_adaptive`.
 
 The restrictions of adaptive AUTO apply, including no custom convergence
 test, monitor, projected nullspace, or separate preconditioner matrix.
+CG feedback is opt-in and does not change the default refresh policy or
+the caller's responsibility to ensure SPD and a suitable preconditioner.
+Other CG convergence criteria are not supported by this policy.
+
+Feedback pays off when the stiffness changes slowly. After an abrupt change the
+solve first spends iterations on the old hierarchy and only then refreshes it.
+CG times for a solid with 59049 unknowns, eight stiffness changes and two
+OpenMP threads:
+
+| Change per step | Default refresh | Feedback |
+|---|---|---|
+| 3% of the elements | 2.20 s | 0.95 s |
+| all elements by up to 3% | 2.22 s | 0.97 s |
+| another fifth of the model 100 times softer | 3.20 s | 5.58 s |
+
+Keep the default refresh when most steps change the stiffness abruptly.
 
 ## Single precision cycle
 
