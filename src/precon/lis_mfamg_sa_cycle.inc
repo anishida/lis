@@ -21,10 +21,41 @@ static void SA(product)(const lis_sa_bsr *m,const SA_REAL *val,SA_REAL c,const S
                 d+=v[6]*w[0]+v[7]*w[1]+v[8]*w[2];
             }
             t[0]=a;t[1]=b;t[2]=d;
-        } else for(k=m->ptr[i];k<m->ptr[i+1];++k) {
-            const SA_REAL *v=val+(size_t)br*bc*k,*w=x+(size_t)bc*m->idx[k];
+        } else if((br==3 || br==6) && (bc==3 || bc==6)) {
+            /* The levels below solids with six modes, unrolled for speed. */
+            SA_REAL a=0,b=0,d=0,e=0,f=0,g=0;
+#define DOT3(o) v[o]*w[0]+v[(o)+1]*w[1]+v[(o)+2]*w[2]
+#define DOT6(o) DOT3(o)+v[(o)+3]*w[3]+v[(o)+4]*w[4]+v[(o)+5]*w[5]
+#define ROWS for(k=m->ptr[i];k<m->ptr[i+1];++k)
+#define BLOCK const SA_REAL *v=val+(size_t)br*bc*k,*w=x+(size_t)bc*m->idx[k]
+            if(bc==3) ROWS {
+                BLOCK;
+                a+=DOT3(0);b+=DOT3(3);d+=DOT3(6);
+                e+=DOT3(9);f+=DOT3(12);g+=DOT3(15);
+            } else if(br==3) ROWS {
+                BLOCK;
+                a+=DOT6(0);b+=DOT6(6);d+=DOT6(12);
+            } else ROWS {
+                BLOCK;
+                a+=DOT6(0);b+=DOT6(6);d+=DOT6(12);
+                e+=DOT6(18);f+=DOT6(24);g+=DOT6(30);
+            }
+            t[0]=a;t[1]=b;t[2]=d;t[3]=e;t[4]=f;t[5]=g;
+        } else if(bc==3) ROWS {
+            BLOCK;
+            for(p=0;p<br;++p,v+=3) t[p]+=DOT3(0);
+        } else if(bc==12) ROWS {
+            BLOCK;
+            for(p=0;p<br;++p,v+=12) t[p]+=(DOT6(0))+(v[6]*w[6]+v[7]*w[7]+v[8]*w[8]+
+                v[9]*w[9]+v[10]*w[10]+v[11]*w[11]);
+        } else ROWS {
+            BLOCK;
             for(p=0;p<br;++p) for(q=0;q<bc;++q) t[p]+=v[p*bc+q]*w[q];
         }
+#undef DOT3
+#undef DOT6
+#undef ROWS
+#undef BLOCK
         for(p=0;p<br;++p) {
             size_t e=(size_t)i*br+p;
             y[e]=c!=0?c*u[e]+s*t[p]:s*t[p];

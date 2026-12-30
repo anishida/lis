@@ -41,6 +41,7 @@ typedef struct {
     int stranded;          /* nodes without a strong coupling in their aggregate */
     lis_sa_zone *zone;     /* level 0 only; NULL without stiff springs */
     lis_sa_patch *patch;   /* NULL without tightly coupled nodes */
+    int *group;            /* group of every node at the setup, or NULL */
     char *dead;            /* unknowns of modes that vanished; NULL on level 0 */
 } lis_sa_level;
 /* Values and work vectors of one level as the cycle uses them. */
