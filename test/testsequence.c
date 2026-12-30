@@ -576,6 +576,22 @@ static int check_retry_target(void)
          * new start norm or (for a warm start) the larger RHS norm. */
         RT_CHECK(fabs((double)resid-(double)rn/(double)begin) <= 1e-9);
         RT_CHECK((double)s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] == 1e-6);
+        if(i==0 && warm && sizeof(LIS_REAL)==sizeof(double) && sizeof(LIS_SCALAR)==sizeof(double)) {
+            /* Force both attempts to exhaust their iteration limit. A
+             * failure must not report the last attempt's residual scale. */
+            s->options[LIS_OPTIONS_MAXITER]=1;
+            RT_CHECK(!lis_vector_copy(e,x) && !lis_vector_scale(0.5,x));
+            RT_CHECK(!lis_solve_sequence(A,b,x,s));
+            RT_CHECK(!lis_solver_get_status(s,&status) && status==LIS_MAXITER &&
+                     s->sequence_diag_attempts>1);
+            RT_CHECK(!lis_solver_get_residualnorm(s,&resid));
+            RT_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r) && !lis_vector_nrm2(r,&rn));
+            printf("exhausted retry: resid %.12e original %.12e\n",(double)resid,(double)(rn/begin));
+            RT_CHECK((double)rn>1e-6*(double)begin);
+            RT_CHECK(fabs((double)resid-(double)rn/(double)begin)<=1e-9);
+            RT_CHECK((double)s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]==1e-6 &&
+                     s->options[LIS_OPTIONS_MAXITER]==1);
+        }
         lis_solver_destroy(s); s = NULL;
     }
     failed = 0;
