@@ -634,7 +634,8 @@ static void lis_sa_zone_setup(const lis_mfamg_sa *h,lis_sa_level *l)
         int e;
         for(e=0;e<s2;++e) s+=v[e]*v[e];
         s=sqrt(s)/soft[list[i]];
-        if(!(s<=z->stiff)) z->stiff=s;
+        if(!isfinite(s)) z->stiff=HUGE_VAL;
+        else if(s>z->stiff) z->stiff=s;
     }
     if(!z->node || !z->ptr || !lis_sa_zone_order(A,z,list,A->ptr[n])) goto done;
     z->val=lis_sa_malloc((size_t)z->ptr[m]*s2*sizeof(double));
@@ -1537,7 +1538,7 @@ static void lis_mfamg_sa_block_free(lis_sa_block *t)
     if(!t) return;
     lis_sa_free(t->store);lis_sa_free(t->zone);lis_free(t);
 }
-static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w)
+static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w,int force_double)
 {
     lis_sa_block *t=lis_sa_malloc(sizeof(*t));
     const lis_sa_zone *z=h->level[0].zone;
@@ -1546,11 +1547,16 @@ static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w)
     if(!t) return NULL;
     memset(t,0,sizeof(*t));
     if(h->want_single) { h->want_single=0;lis_mfamg_sa_single_setup(h); }
-    t->h=h;t->w=w;t->single=h->single!=NULL;
+    t->h=h;t->w=w;t->single=!force_double && h->single!=NULL;
     size=t->single?sizeof(float):sizeof(double);
-    for(k=0;k<h->nlevels;++k) n+=(size_t)h->level[k].A.nr*h->level[k].A.br*w;
-    if(n<=(size_t)-1/(4*size)) t->store=lis_sa_malloc(4*n*size);
-    if(z) t->zone=lis_sa_malloc((size_t)z->n*z->bs*w*sizeof(double));
+    for(k=0;k<h->nlevels;++k) {
+        size_t rows=(size_t)h->level[k].A.nr,cols=(size_t)h->level[k].A.br*w;
+        if(!cols || rows>(SIZE_MAX-n)/cols) {lis_mfamg_sa_block_free(t);return NULL;}
+        n+=rows*cols;
+    }
+    if(n<=SIZE_MAX/(4*size)) t->store=lis_sa_malloc(4*n*size);
+    if(z && (size_t)z->n<=SIZE_MAX/sizeof(double)/z->bs/w)
+        t->zone=lis_sa_malloc((size_t)z->n*z->bs*w*sizeof(double));
     if(!t->store || (z && !t->zone)) { lis_mfamg_sa_block_free(t);return NULL; }
     for(k=0;k<h->nlevels;++k) {
         const lis_sa_level *l=&h->level[k];

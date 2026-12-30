@@ -26,13 +26,18 @@ The block method needs CG, MFAMG with smoothed aggregation, unscaled real FP64 C
 in one process, 32-bit indices and the default refresh policy. The matrix must be
 symmetric positive definite. Other settings are solved one after another with
 `lis_solve_sequence`, so the call may always be used; the tolerance then has the
-meaning set by `-conv_cond`. More than 16 columns are solved in groups of 16. The
+meaning set by `-conv_cond`. More than 16 columns are solved in groups of up to 16, including a possible one-column tail. The
 block method runs on the CPU, also with OpenCL enabled.
 
 It is the breakdown-free block CG of Ji and Li (BIT 57, 2017): search directions
 are orthogonalized in every step and dependent ones are dropped. Equal, zero and
 linearly dependent right-hand sides or very different load magnitudes need no
-special care. The gain comes from one pass over the matrix and the hierarchy for
+special care. Each load is normalized by a power of two to avoid overflow or
+underflow in its squared norm. The block solver rejects overlapping external
+solution storage, and a group containing non-finite loads reports numerical
+breakdown and non-finite residuals instead of changing its solutions. OpenMP
+reductions use the actual team size, including dynamically reduced teams.
+The gain comes from one pass over the matrix and the hierarchy for
 all columns; with multigrid the iteration count hardly falls. Vectors are
 stored for 2, 4, 8, 12 or 16 columns, so 5 or 6 cost nearly as much as 8. Memory: 5
 vectors per column, and 4 in the precision of the cycle.

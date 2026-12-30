@@ -14100,7 +14100,7 @@ lis_precon_mfamg_get_half_storage_info(
 }
 
 #ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
-/* Methods that do not rely on an exactly linear preconditioner. */
+/* Flexible methods and CG with empirically bounded contact-rounding error. */
 static int lis_mfamg_sa_rounding(LIS_SOLVER solver)
 {
     const LIS_INT m=solver->options[LIS_OPTIONS_SOLVER];
@@ -14323,11 +14323,28 @@ LIS_INT lis_precon_mfamg_block_create(LIS_PRECON precon,LIS_INT n,LIS_INT w,void
     if(precon && precon->mfamg && precon->mfamg->sa && precon->mfamg->sa->n==n &&
        (w==2 || w==4 || w==8 || w==12 || w==16))
     {
-        *block=lis_mfamg_sa_block_create(precon->mfamg->sa,w);
+        *block=lis_mfamg_sa_block_create(precon->mfamg->sa,w,0);
         return *block?LIS_SUCCESS:LIS_OUT_OF_MEMORY;
     }
 #else
     (void)precon;(void)n;(void)w;
+#endif
+    return LIS_ERR_NOT_IMPLEMENTED;
+}
+/* Replace a mixed-precision contact cycle without changing the saved hierarchy. */
+LIS_INT lis_precon_mfamg_block_upgrade(void **block)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    lis_sa_block *old,*next;
+    if(block && (old=*block) && old->single && old->h->level[0].zone) {
+        next=lis_mfamg_sa_block_create(old->h,old->w,1);
+        if(!next) return LIS_OUT_OF_MEMORY;
+        lis_mfamg_sa_block_free(old);
+        *block=next;
+        return LIS_SUCCESS;
+    }
+#else
+    (void)block;
 #endif
     return LIS_ERR_NOT_IMPLEMENTED;
 }
