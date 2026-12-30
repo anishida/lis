@@ -145,6 +145,17 @@ extern void lis_precon_operator_row_source_destroy(
 	 * Decision codes are defined in lis_matrix_materialize.h. */
 	extern LIS_INT lis_precon_mfamg_refresh_snapshot(LIS_SOLVER solver,LIS_PRECON precon,LIS_MATRIX old,LIS_INT *decision);
 	extern LIS_INT lis_precon_mfamg_sa_local_rows(LIS_PRECON precon);
+	/* Internal: smoothed aggregation for the leading block of a system. */
+	extern LIS_INT lis_mfamg_sa_part_create(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,const LIS_INT *index,const LIS_SCALAR *value,void **part);
+    /* Refresh returns 1 on success. A refusal may have modified *part;
+     * its owner must discard it before another application. */
+    extern LIS_INT lis_mfamg_sa_part_refresh(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,const LIS_INT *index,const LIS_SCALAR *value,void *part);
+    extern LIS_INT lis_mfamg_sa_part_refreshes(void *part);
+    extern LIS_INT lis_mfamg_sa_part_local_rows(void *part);
+    extern LIS_INT lis_precon_kkt_sa_refreshes(LIS_PRECON precon);
+    extern LIS_INT lis_precon_kkt_sa_local_rows(LIS_PRECON precon);
+	extern void lis_mfamg_sa_part_apply(void *part,const LIS_SCALAR *b,LIS_SCALAR *x);
+	extern void lis_mfamg_sa_part_free(void *part);
     /* Owned by the private hierarchy, discarded with a full rebuild. */
     enum { LIS_MFAMG_KEEP, LIS_MFAMG_REFRESH, LIS_MFAMG_REBUILD };
     typedef struct {

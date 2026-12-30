@@ -1241,7 +1241,7 @@ struct LIS_SOLVER_STRUCT
 	/* Opt-in symbolic complete-fill LU; appended, existing offsets unchanged. */
 	LIS_INT ilutp_symbolic, ilutp_md, ilutp_reuse;
 	LIS_INT sequence_precon_ilutp_symbolic, sequence_precon_ilutp_md, sequence_precon_ilutp_reuse;
-	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower, 2 SGS/dense). */
+	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower, 2 SGS/dense, 3 SA). */
 	LIS_INT kkt_primal, kkt_triangular;
 	LIS_INT sequence_precon_kkt_primal, sequence_precon_kkt_triangular;
 	/* Optional AUTO MFAMG reuse policy, independent of manual max age. */
@@ -1266,6 +1266,7 @@ struct LIS_SOLVER_STRUCT
     LIS_INT mfamg_sa_refresh; /* keep aggregates when only values change */
     LIS_INT mfamg_sa_fp32, sequence_precon_mfamg_sa_fp32; /* binary32 values in the native cycle, -1 automatic */
     LIS_UNSIGNED_INT sequence_solved_value_generation; /* of A, with sequence_true_residual_valid */
+    LIS_INT kkt_max_nnz, sequence_precon_kkt_max_nnz; /* mode 3: 0 means no user cap */
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
@@ -1851,6 +1852,8 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_solver_get_time(LIS_SOLVER solver, double *time);
 	extern LIS_INT lis_solver_get_timeex(LIS_SOLVER solver, double *time, double *itime, double *ptime, double *p_c_time, double *p_i_time);
 	extern LIS_INT lis_solver_get_residualnorm(LIS_SOLVER solver, LIS_REAL *residual);
+    /* Absolute (primal, multiplier) residual and RHS 2-norms for an unscaled KKT system. */
+    extern LIS_INT lis_solver_compute_kkt_residuals(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_INT np, LIS_REAL residual[2], LIS_REAL rhs[2]);
 	extern LIS_INT lis_solver_get_solver(LIS_SOLVER solver, LIS_INT *nsol);
 	extern LIS_INT lis_solver_get_precon(LIS_SOLVER solver, LIS_INT *precon_type);
 	extern LIS_INT lis_solver_get_status(LIS_SOLVER solver, LIS_INT *status);

@@ -1202,6 +1202,9 @@ LIS_INT lis_precon_psd_update(LIS_SOLVER solver, LIS_PRECON precon)
             case LIS_PRECON_TYPE_ILUTRAS:
                 err = LIS_ERR_NOT_IMPLEMENTED;
                 break;
+            case LIS_PRECON_TYPE_KKT:
+                err = lis_precon_psd_update_kkt(solver,precon);
+                break;
             default:
                 err = lis_precon_psd_update_xxx[precon_type](solver,precon);
         }

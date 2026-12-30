@@ -702,7 +702,7 @@ static int check_fea_profile_selection(void)
     out.profile=-77;
     out.reason="sentinel";
     out.options="sentinel";
-    in.requested=LIS_FEA_PROFILE_AUTO_V4+1;
+    in.requested=LIS_FEA_PROFILE_AUTO_V5+1;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
               out.profile==-77);
     in.requested=-1;
@@ -794,6 +794,79 @@ static int check_replaced_extra_options(void)
     return failures!=0;
 }
 #undef CHECK
+
+/* V5 is a separately sized ABI and must not silently apply CG to KKT. */
+static int check_fea_profile_v5(void)
+{
+    LIS_FEA_PROFILE_INPUT_V5 in={0};
+    LIS_FEA_PROFILE_DECISION_V5 out;
+    LIS_FEA_PROFILE_DECISION legacy;
+    LIS_SOLVER s=NULL;
+    LIS_INT changed;
+    int failed=1;
+#define V5_CHECK(e) do { if(!(e)){fprintf(stderr,"FEA V5 failure line %d: %s\n",__LINE__,#e);goto done;} } while(0)
+    in.struct_size=sizeof(in);in.common.struct_size=sizeof(in.common);
+    in.common.requested=LIS_FEA_PROFILE_AUTO_V5;
+    in.common.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+    in.common.contact=LIS_FEA_CONTACT_NONE;
+    in.common.n=100;in.common.basis_count=6;in.common.cpu_serial_fp64_csr=1;
+    in.common.symmetric_psd=1;
+    V5_CHECK(!lis_fea_select_profile(&in.common,&legacy));
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) && out.profile==legacy.profile);
+    V5_CHECK(legacy.options?strcmp(legacy.options,out.options)==0:!out.options[0]);
+    in.kkt_primal=90;in.common.symmetric_psd=0;
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) && out.profile==LIS_FEA_PROFILE_KEEP &&
+             !strcmp(out.reason,LIS_FEA_REASON_KKT_OPERATOR) && !out.options[0]);
+    in.kkt_compatible=1;in.kkt_block_size=3;in.kkt_max_nnz=12345;
+    in.common.contact=LIS_FEA_CONTACT_OTHER;
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) && out.profile==LIS_FEA_PROFILE_KEEP &&
+             !strcmp(out.reason,LIS_FEA_REASON_CONTACT_CLASS));
+    in.common.contact=LIS_FEA_CONTACT_FRICTIONLESS;
+    in.common.explicit_options=1;
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) && out.profile==LIS_FEA_PROFILE_KEEP &&
+             !strcmp(out.reason,LIS_FEA_REASON_EXPLICIT_OPTIONS));
+    in.common.explicit_options=0;
+    in.common.cpu_serial_fp64_csr=0;
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) && out.profile==LIS_FEA_PROFILE_KEEP &&
+             !strcmp(out.reason,LIS_FEA_REASON_BACKEND_OR_LAYOUT));
+    in.common.cpu_serial_fp64_csr=1;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) && out.profile==LIS_FEA_PROFILE_KEEP &&
+             !strcmp(out.reason,LIS_FEA_REASON_BUILD));
+#else
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) && out.profile==LIS_FEA_PROFILE_KKT_AMG);
+    V5_CHECK(!lis_solver_create(&s));
+    V5_CHECK(!lis_solver_set_option_replace_if_changed(out.options,s,&changed) && changed);
+    V5_CHECK(s->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES &&
+             s->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_KKT &&
+             s->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B &&
+             s->kkt_primal==90 && s->kkt_triangular==3 && s->kkt_max_nnz==12345 &&
+             s->mfamg_sa_refresh==1 && s->mfamg_block_size==3);
+    V5_CHECK(!lis_solver_set_option_replace_if_changed(out.options,s,&changed) && !changed);
+    in.kkt_max_nnz=23456;
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) &&
+             !lis_solver_set_option_replace_if_changed(out.options,s,&changed) &&
+             changed && s->kkt_max_nnz==23456);
+    in.common.contact=LIS_FEA_CONTACT_NONE;
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) &&
+             !lis_solver_set_option_replace(out.options,s) && s->mfamg_sa_refresh==2);
+    V5_CHECK(!lis_solver_set_option_replace("-i cg -p none",s) && s->kkt_max_nnz==0);
+    in.common.basis_count=17;
+    V5_CHECK(!lis_fea_select_profile_v5(&in,&out) && !out.options[0] &&
+             !strcmp(out.reason,LIS_FEA_REASON_AMG_BASIS));
+#endif
+    out.profile=-77;
+    in.kkt_primal=in.common.n;
+    V5_CHECK(lis_fea_select_profile_v5(&in,&out)==LIS_ERR_ILL_ARG && out.profile==-77);
+    in.kkt_primal=90;in.struct_size=0;
+    V5_CHECK(lis_fea_select_profile_v5(&in,&out)==LIS_ERR_ILL_ARG && out.profile==-77);
+    failed=0;
+done:
+    if(s)lis_solver_destroy(s);
+    printf("FEA_PROFILE_V5 %s\n",failed?"FAILED":"PASSED");
+    return failed;
+#undef V5_CHECK
+}
 
 int main(int argc, char **argv)
 {
@@ -1204,6 +1277,7 @@ int main(int argc, char **argv)
     failed |= check_ilut_ras_profile();
     failed |= check_replaced_extra_options();
     failed |= check_fea_profile_selection();
+    failed |= check_fea_profile_v5();
 
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);

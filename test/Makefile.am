@@ -435,6 +435,12 @@ testfeanewton_SOURCES = testfeanewton.c
 testfeanewton_LDADD = $(LDADD) -lm
 TESTS += testfeanewton$(EXEEXT)
 
+# KKT preconditioner with smoothed aggregation for the primal block.
+test_PROGRAMS += testkkt
+testkkt_SOURCES = testkkt.c
+testkkt_LDADD = $(LDADD) -lm
+TESTS += testkkt$(EXEEXT)
+
 # Opt-in first-level multivector MFAMG aggregation regression.
 test_PROGRAMS += testmfamgfineagg
 testmfamgfineagg_SOURCES = testmfamgfineagg.c
