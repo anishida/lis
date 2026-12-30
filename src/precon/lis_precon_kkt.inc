@@ -65,8 +65,9 @@ static LIS_INT lis_kkt_check_symmetry(LIS_MATRIX a,LIS_INT *seen)
     const double tol=64.0*DBL_EPSILON,noise=1e-12;
     if((size_t)a->nnz>SIZE_MAX/sizeof(LIS_INT))return LIS_OUT_OF_MEMORY;
     head=lis_malloc((size_t)a->n*sizeof(*head),"KKT symmetry column heads");
+    if(!head){err=LIS_OUT_OF_MEMORY;goto done;}
     big=lis_malloc((size_t)a->n*sizeof(*big),"KKT symmetry row scales");
-    if(!head || !big){err=LIS_OUT_OF_MEMORY;goto done;}
+    if(!big){err=LIS_OUT_OF_MEMORY;goto done;}
     for(i=0;i<a->n;i++)for(big[i]=0.0,k=a->ptr[i];k<a->ptr[i+1];k++)
         if(fabs(a->value[k])>big[i])big[i]=fabs(a->value[k]);
     if(a->nnz){

@@ -4243,6 +4243,33 @@ static double lis_mfamg_feedback_slow(const LIS_MFAMG_FEEDBACK *f,double decades
 
 #undef __FUNC__
 #define __FUNC__ "lis_solver_sequence_attempt"
+/* Keep the original NRM2_R target across native CSR recovery attempts.
+ * Do not reinterpret custom convergence, scaled systems, adaptive policies
+ * or solver-specific residual norms. */
+static LIS_INT lis_sequence_native_retry_target(LIS_SOLVER s,LIS_MATRIX A,LIS_MATRIX P)
+{
+    LIS_INT method=s->options[LIS_OPTIONS_SOLVER],conv=s->options[LIS_OPTIONS_CONV_COND];
+    return sizeof(LIS_SCALAR)==sizeof(double) && sizeof(LIS_REAL)==sizeof(double) && A && A==P && A->matrix_type==LIS_MATRIX_CSR && !A->is_scaled && !A->is_splited &&
+        !s->setup && !s->convergence && !s->monitor && !s->nullspace_dim &&
+        !s->options[LIS_OPTIONS_ADDS] && s->precon_half_mode==LIS_PRECON_HALF_OFF &&
+        s->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_SAFE &&
+        s->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI &&
+        s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+        s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
+        (conv==LIS_CONV_COND_NRM2_R || conv==LIS_CONV_COND_NRM2_B) &&
+        (method==LIS_SOLVER_CG || method==LIS_SOLVER_BICGSTAB ||
+         method==LIS_SOLVER_FGMRES || method==LIS_SOLVER_GMRES ||
+         method==LIS_SOLVER_GCRODR || method==LIS_SOLVER_FGCRODR);
+}
+
+static LIS_REAL lis_sequence_original_norm(LIS_SOLVER s)
+{
+    if(s->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+       s->sequence_diag_initial_warm_start_kept)
+        return s->sequence_diag_initial_residual;
+    return s->sequence_diag_rhs_norm;
+}
+
 static LIS_INT lis_solver_sequence_attempt(
 	LIS_MATRIX A,
     LIS_MATRIX precon_A,
@@ -4258,6 +4285,7 @@ static LIS_INT lis_solver_sequence_attempt(
 	LIS_REAL rhs_norm;
 	LIS_REAL final_residual;
 	LIS_REAL final_rhs_norm;
+    LIS_SCALAR saved_tol;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -4317,6 +4345,17 @@ static LIS_INT lis_solver_sequence_attempt(
 	solver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		keep_warm_start ? LIS_FALSE : LIS_TRUE;
 
+    saved_tol=solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
+    if(solver->sequence_diag_attempts>1 && solver->sequence_diag_initial_residual_valid &&
+       lis_sequence_native_retry_target(solver,A,precon_A) &&
+       solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R)
+    {
+        LIS_REAL orig=lis_sequence_original_norm(solver);
+        LIS_REAL now=keep_warm_start?initial_residual:rhs_norm;
+        double target=(double)lis_solver_real_abs(orig)*(double)fabs(saved_tol);
+        if(now>0 && isfinite((double)now) && target>0 && isfinite(target))
+            solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=(LIS_SCALAR)fmin(0.5,0.999*target/now);
+    }
     saved_maxiter=solver->options[LIS_OPTIONS_MAXITER];
     run_cap=saved_maxiter;
     if(remaining) {
@@ -4366,6 +4405,7 @@ static LIS_INT lis_solver_sequence_attempt(
 
 	solver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		saved_initguess_zeros;
+    solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=saved_tol;
 
 	if( err )
 	{
@@ -4406,6 +4446,28 @@ static LIS_INT
 lis_solver_sequence_retryable(LIS_SOLVER solver)
 {
 	if( solver==NULL ) return LIS_FALSE;
+
+    if(solver->sequence_diag_initial_residual_valid && solver->sequence_true_residual_valid &&
+       lis_sequence_native_retry_target(solver,solver->A,solver->sequence_precon_matrix))
+    {
+        LIS_REAL norm=lis_sequence_original_norm(solver),res=solver->sequence_true_residual;
+        LIS_REAL rel=norm>0?res/norm:res;
+        if(isfinite((double)norm) && norm>=0 && isfinite((double)res) && isfinite((double)rel) &&
+           rel<=fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]))
+        {
+            if(solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
+               solver->retcode==LIS_BREAKDOWN) {
+                solver->retcode=LIS_SUCCESS;solver->resid=rel;
+                return LIS_FALSE;
+            }
+        }
+        else if(solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
+                solver->retcode==LIS_BREAKDOWN) {
+            solver->retcode=isfinite((double)norm) && isfinite((double)res) &&
+                isfinite((double)rel)?LIS_MAXITER:LIS_BREAKDOWN;
+            return LIS_TRUE;
+        }
+    }
 
 	/*
 	 * A certified physical residual takes precedence over a solver-specific status.
@@ -5024,7 +5086,9 @@ static LIS_INT lis_solve_sequence_impl(
      * additional certification to the native paired CSR profiles: shell
      * and application preconditioner error codes may overlap numerical
      * nonconvergence codes. No further recovery is started here. */
-    if( !err && !solver->setup && A!=precon_A &&
+    if(!err && lis_sequence_native_retry_target(solver,A,precon_A))
+        (void)lis_solver_sequence_retryable(solver);
+    else if( !err && !solver->setup && A!=precon_A &&
         A->matrix_type==LIS_MATRIX_CSR &&
         precon_A->matrix_type==LIS_MATRIX_CSR &&
         (nsolver==LIS_SOLVER_GMRES || nsolver==LIS_SOLVER_FGMRES) &&
