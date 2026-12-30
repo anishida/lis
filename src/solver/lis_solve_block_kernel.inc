@@ -6,7 +6,7 @@
 /* Adds the sums of all threads in a fixed order. */
 #define SB_SUM(t,size,out) do { int i_,e_; \
     for(e_=0;e_<(size);++e_) (out)[e_]=0; \
-    for(i_=0;i_<(t)->threads;++i_) for(e_=0;e_<(size);++e_) (out)[e_]+=(t)->part[(size_t)i_*LIS_SB_PART+e_]; } while(0)
+    for(i_=0;i_<(t)->active_threads;++i_) for(e_=0;e_<(size);++e_) (out)[e_]+=(t)->part[(size_t)i_*LIS_SB_PART+e_]; } while(0)
 
 /* q = A p, h = p^T q, g = p^T r */
 static void SB(direction)(lis_sb *t)
@@ -18,13 +18,14 @@ static void SB(direction)(lis_sb *t)
         double *s=t->part+(size_t)LIS_SB_THREAD()*LIS_SB_PART,h[SB_W*SB_W]={0},g[SB_W*SB_W]={0};
         LIS_INT i,k;
         int c,e;
+        if(LIS_SB_THREAD()==0) t->active_threads=LIS_SB_TEAM();
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
         for(i=0;i<t->n;++i) {
             const double *p=t->p+(size_t)i*SB_W,*r=t->r+(size_t)i*SB_W;
             double a[SB_W]={0};
-            for(k=t->ptr[i];k+3<=t->ptr[i+1];k+=3) {    /* fewer loads of a */
+            for(k=t->ptr[i];t->ptr[i+1]-k>=3;k+=3) {    /* fewer loads of a */
                 const double *v=t->value+k,*x=t->p+(size_t)t->index[k]*SB_W;
                 const double *y=t->p+(size_t)t->index[k+1]*SB_W,*z=t->p+(size_t)t->index[k+2]*SB_W;
                 LIS_EACH(e,SB_W) a[e]+=v[0]*x[e]+v[1]*y[e]+v[2]*z[e];
@@ -52,6 +53,7 @@ static void SB(update)(lis_sb *t,const double *a)
         double *s=t->part+(size_t)LIS_SB_THREAD()*LIS_SB_PART,m[SB_W]={0};
         LIS_INT i;
         int c,e;
+        if(LIS_SB_THREAD()==0) t->active_threads=LIS_SB_TEAM();
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -77,6 +79,7 @@ static void SB(couple)(lis_sb *t)
         double *s=t->part+(size_t)LIS_SB_THREAD()*LIS_SB_PART,m[SB_W*SB_W]={0};
         LIS_INT i;
         int c,e;
+        if(LIS_SB_THREAD()==0) t->active_threads=LIS_SB_TEAM();
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -99,6 +102,7 @@ static void SB(extend)(lis_sb *t,const double *b)
         double *s=t->part+(size_t)LIS_SB_THREAD()*LIS_SB_PART,m[SB_W*SB_W]={0};
         LIS_INT i;
         int c,e;
+        if(LIS_SB_THREAD()==0) t->active_threads=LIS_SB_TEAM();
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -139,12 +143,13 @@ static void SB(residual)(lis_sb *t)
         double *s=t->part+(size_t)LIS_SB_THREAD()*LIS_SB_PART,m[SB_W]={0};
         LIS_INT i,k;
         int e;
+        if(LIS_SB_THREAD()==0) t->active_threads=LIS_SB_TEAM();
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
         for(i=0;i<t->n;++i) {
             double a[SB_W]={0};
-            LIS_EACH(e,t->nrhs) a[e]=t->b[e]->value[i];
+            LIS_EACH(e,t->nrhs) a[e]=t->b[e]->value[i]/t->scale[e];
             for(k=t->ptr[i];k<t->ptr[i+1];++k) {
                 const double v=t->value[k],*x=t->x+(size_t)t->index[k]*SB_W;
                 LIS_EACH(e,SB_W) a[e]-=v*x[e];
