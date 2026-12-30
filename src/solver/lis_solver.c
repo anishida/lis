@@ -4252,7 +4252,10 @@ static LIS_INT lis_sequence_retry_target(LIS_SOLVER s,LIS_MATRIX A,LIS_MATRIX P)
         !s->setup && !s->convergence && !s->monitor && !s->nullspace_dim &&
         !s->options[LIS_OPTIONS_ADDS] && s->precon_half_mode==LIS_PRECON_HALF_OFF &&
         s->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_SAFE &&
+        s->options[LIS_OPTIONS_PRECON]>=LIS_PRECON_TYPE_NONE &&
         s->options[LIS_OPTIONS_PRECON]<LIS_PRECON_TYPE_USERDEF &&
+        s->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_HYBRID &&
+        s->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_IS &&
         s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
         s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
         (conv==LIS_CONV_COND_NRM2_R || conv==LIS_CONV_COND_NRM2_B) &&
@@ -4467,18 +4470,26 @@ lis_solver_sequence_retryable(LIS_SOLVER solver)
         if(solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
            solver->retcode==LIS_BREAKDOWN)
         {
-            if(finite && rel<=fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN])) {
-                solver->retcode=LIS_SUCCESS;solver->resid=rel;
-                return LIS_FALSE;
-            }
-            /* On exhausted retries as well as success, report the
-             * physical residual on the original caller's scale. */
-            if(finite && solver->retcode!=LIS_SUCCESS) solver->resid=rel;
-            if(lis_sequence_native_retry_target(solver,solver->A,solver->sequence_precon_matrix)) {
-                if(finite) solver->resid=rel;
-                solver->retcode=finite?LIS_MAXITER:LIS_BREAKDOWN;
+            LIS_INT stopped=solver->retcode;
+            /* Once this path owns the original target, never fall through
+             * to the generic RHS-relative certificate with another scale. */
+            solver->resid=finite?rel:NAN;
+            if(!finite) {
+                solver->retcode=LIS_BREAKDOWN;
                 return LIS_TRUE;
             }
+            if(rel<=fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN])) {
+                solver->retcode=LIS_SUCCESS;
+                return LIS_FALSE;
+            }
+            if(stopped==LIS_SUCCESS) {
+                solver->retcode=LIS_MAXITER;
+                /* Preserve the inexpensive Jacobi-specific extra retry.
+                 * Other PCs must report nonconvergence without rebuilding
+                 * a potentially costly factor for a rounded success. */
+                return lis_sequence_native_retry_target(solver,solver->A,solver->sequence_precon_matrix);
+            }
+            return LIS_TRUE;
         }
     }
 

@@ -593,6 +593,22 @@ static int check_retry_target(void)
             RT_CHECK((double)s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]==1e-6 &&
                      s->options[LIS_OPTIONS_MAXITER]==1);
         }
+        if(i==0 && warm && sizeof(LIS_REAL)==sizeof(double) && sizeof(LIS_SCALAR)==sizeof(double)) {
+            /* The RHS-relative norm alone can be below tolerance even
+             * before a solve from this excellent initial guess. */
+            LIS_REAL r0;
+            s->options[LIS_OPTIONS_MAXITER]=1;
+            RT_CHECK(!lis_vector_copy(e,x) && !lis_vector_scale(1.0-1e-7,x));
+            RT_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r) && !lis_vector_nrm2(r,&r0));
+            RT_CHECK(!lis_solve_sequence(A,b,x,s) && !lis_solver_get_status(s,&status));
+            RT_CHECK(!lis_solver_get_residualnorm(s,&resid));
+            RT_CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.0,r) && !lis_vector_nrm2(r,&rn));
+            printf("near-exact start: %s status %d original %.12e RHS %.12e reported %.12e\n",
+                   precons[p],(int)status,(double)(rn/r0),(double)(rn/bn),(double)resid);
+            RT_CHECK(r0>0 && rn/bn<1e-6 && rn/r0>1e-6);
+            RT_CHECK(status==LIS_MAXITER || status==LIS_BREAKDOWN);
+            RT_CHECK(fabs((double)resid-(double)(rn/r0))<=1e-9);
+        }
         lis_solver_destroy(s); s = NULL;
     }
     failed = 0;
