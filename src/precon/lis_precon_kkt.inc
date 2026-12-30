@@ -220,8 +220,8 @@ static void lis_kkt_dense_apply(const struct LIS_KKT_STRUCT *ctx,LIS_SCALAR *v)
 
 /* Mode 3: the constraints are relaxed to G u-(C+E)lambda=g with a diagonal E, a
  * fraction of the Schur complement diagonal. Eliminating lambda leaves the penalty
- * system K+G^T (C+E)^-1 G, which is positive definite even if K alone is held
- * only by the constraints. */
+ * system K+G^T W G, which is positive definite for positive semidefinite K
+ * if the constraints eliminate every null mode of K (and W is positive). */
 #define LIS_KKT_RELAX 0.2
 #define LIS_KKT_ROW_MAX 512
 static int lis_kkt_entry_cmp(const void *p,const void *q)
@@ -235,15 +235,23 @@ static LIS_INT lis_kkt_amg_setup(struct LIS_KKT_STRUCT *ctx,LIS_SOLVER solver)
     LIS_INT i,j,k,l,p,np=ctx->np,m=ctx->n-np,err=LIS_OUT_OF_MEMORY;
     LIS_INT *ptr=NULL,*index=NULL,*tptr=NULL,*trow=NULL,*mark=NULL;
     LIS_SCALAR *value=NULL,*tval=NULL,*sum=NULL;
-    size_t nz=0;
+    size_t nz=0,limit=(size_t)INT_MAX;
+    /* Check every array product before allocation, including the extra slots.
+     * The optional cap counts actual entries of H, not contributions. */
+    if((size_t)np>SIZE_MAX/sizeof(*tptr)-2 ||
+       (size_t)ctx->ptr[m]>SIZE_MAX/sizeof(*tval)-1 ||
+       (size_t)ctx->ptr[m]>SIZE_MAX/sizeof(*trow)-1)
+        return LIS_OUT_OF_MEMORY;
+    if(solver->kkt_max_nnz && (size_t)solver->kkt_max_nnz<limit)
+        limit=(size_t)solver->kkt_max_nnz;
+    for(i=0;i<m;i++)if(ctx->ptr[i+1]-ctx->ptr[i]>LIS_KKT_ROW_MAX)
+        return LIS_ERR_NOT_IMPLEMENTED;
     ctx->work=lis_malloc((size_t)np*sizeof(*ctx->work),"KKT scratch");
     ptr=lis_malloc(((size_t)np+1)*sizeof(*ptr),"KKT primal row pointers");
     tptr=lis_malloc(((size_t)np+2)*sizeof(*tptr),"KKT G^T pointers");
     mark=lis_malloc((size_t)np*sizeof(*mark),"KKT markers");
     if(!ctx->work || !ptr || !tptr || !mark)goto done;
     memset(tptr,0,((size_t)np+2)*sizeof(*tptr));
-    for(i=0;i<m;i++)if(ctx->ptr[i+1]-ctx->ptr[i]>LIS_KKT_ROW_MAX)
-    {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
     for(k=0;k<ctx->ptr[m];k++)tptr[ctx->index[k]+2]++;
     for(i=0;i<np;i++)tptr[i+2]+=tptr[i+1];
     trow=lis_malloc(((size_t)ctx->ptr[m]+1)*sizeof(*trow),"KKT G^T rows");
@@ -265,6 +273,7 @@ static LIS_INT lis_kkt_amg_setup(struct LIS_KKT_STRUCT *ctx,LIS_SOLVER solver)
             size_t start=at;
             for(k=a->ptr[i];k<a->ptr[i+1];k++)if((j=a->index[k])<np)
             {
+                if(at==limit)goto cap;
                 mark[j]=i;
                 if(l){index[at]=j;sum[j]=a->value[k];}
                 at++;
@@ -272,29 +281,40 @@ static LIS_INT lis_kkt_amg_setup(struct LIS_KKT_STRUCT *ctx,LIS_SOLVER solver)
             for(p=tptr[i];p<tptr[i+1];p++)
             {
                 LIS_INT row=trow[p];
-                LIS_SCALAR w=tval[p]*ctx->inv[np+row];
+                LIS_SCALAR root=l?sqrt(ctx->inv[np+row]):0.0;
+                LIS_SCALAR w=l?tval[p]*root:0.0;
                 for(k=ctx->ptr[row];k<ctx->ptr[row+1];k++)
                 {
                     j=ctx->index[k];
-                    if(mark[j]!=i){mark[j]=i;if(l){index[at]=j;sum[j]=0.0;}at++;}
-                    if(l)sum[j]+=w*ctx->value[k];
+                    if(mark[j]!=i){
+                        if(at==limit)goto cap;
+                        mark[j]=i;if(l){index[at]=j;sum[j]=0.0;}at++;
+                    }
+                    if(l)sum[j]+=w*(root*ctx->value[k]);
                 }
             }
-            if(at>INT_MAX)goto done;
             if(l)
             {
                 qsort(index+start,at-start,sizeof(*index),lis_kkt_entry_cmp);
-                for(k=(LIS_INT)start;k<(LIS_INT)at;k++)value[k]=sum[index[k]];
+                for(k=(LIS_INT)start;k<(LIS_INT)at;k++) {
+                    if(!isfinite(sum[index[k]])){err=LIS_BREAKDOWN;goto done;}
+                    value[k]=sum[index[k]];
+                }
             }
             if(!l)ptr[i+1]=(LIS_INT)at;
         }
         if(l)break;
         ptr[0]=0;nz=at;
+        if(nz>SIZE_MAX/sizeof(*value)-1 || nz>SIZE_MAX/sizeof(*index)-1)goto done;
         index=lis_malloc((nz+1)*sizeof(*index),"KKT primal indices");
         value=lis_malloc((nz+1)*sizeof(*value),"KKT primal values");
         if(!index || !value)goto done;
     }
     err=lis_mfamg_sa_part_create(solver,np,ptr,index,value,&ctx->amg);
+    goto done;
+cap:
+    err=solver->kkt_max_nnz && limit==(size_t)solver->kkt_max_nnz ?
+        LIS_ERR_NOT_IMPLEMENTED : LIS_OUT_OF_MEMORY;
 done:
     lis_free(ptr);lis_free(index);lis_free(value);lis_free(mark);
     lis_free(tptr);lis_free(trow);lis_free(tval);lis_free(sum);
@@ -372,6 +392,17 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
         return LIS_OUT_OF_MEMORY;
     }
 
+    if(mode==3 && (sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8))
+    {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"KKT mode 3 requires real FP64 with 32-bit indices");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+    if(mode==3 && (lis_solver_amg_basis_dim(solver)<1 ||
+       lis_solver_amg_basis_dim(solver)>16 || !lis_solver_amg_basis_vectors(solver)))
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"KKT mode 3 requires 1 to 16 AMG near-nullspace modes");
+        return LIS_ERR_ILL_ARG;
+    }
     if(mode==2 && n-np>LIS_KKT_DENSE_MAX)
     {
         LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"KKT SGS/dense Schur supports at most 64 constraints");
@@ -451,7 +482,11 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
             if(j<np)
             {
                 /* Scale before squaring to avoid avoidable g*g overflow. */
-                if(mode!=2){w=g*sqrt((double)ctx->inv[j]);s+=w*w;}
+                if(mode!=2){
+                    /* Fold 0.2 into each square before summing in mode 3. */
+                    w=g*(sqrt((double)ctx->inv[j])*(mode==3?sqrt(LIS_KKT_RELAX):1.0));
+                    s+=w*w;
+                }
                 if(mode)
                 {
                     ctx->index[pos]=j;
@@ -465,7 +500,6 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
         if(c<0.0 || !isfinite(c))
         {reason="negative or nonfinite C diagonal";goto done;}
         if(mode==2){ctx->ptr[i-np+1]=pos;continue;}
-        if(mode==3)s*=LIS_KKT_RELAX;
         s+=c;
         if(!(s>0.0) || !isfinite(s))
         {reason="nonpositive or nonfinite Schur diagonal";goto done;}
@@ -485,8 +519,14 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
         err=lis_kkt_amg_setup(ctx,solver);
         if(err)
         {
-            if(err!=LIS_OUT_OF_MEMORY)
-                LIS_SETERR(err,"KKT mode 3 needs 1 to 16 near-nullspace modes, a positive definite primal block, at most 512 entries per constraint and 32-bit indices\n");
+            if(err==LIS_ERR_NOT_IMPLEMENTED)
+                LIS_SETERR(err,"KKT mode 3 exceeds the constraint length (512) or -kkt_max_nnz limit");
+            else if(err==LIS_BREAKDOWN)
+                LIS_SETERR(err,"KKT mode 3 penalty matrix is nonfinite or AMG setup broke down");
+            else if(err==LIS_OUT_OF_MEMORY)
+                LIS_SETERR(err,"KKT mode 3 penalty storage exhausted or size overflow");
+            else
+                LIS_SETERR(err,"KKT mode 3 invalid AMG configuration or basis");
             lis_free(seen);lis_kkt_destroy(ctx);
             return err;
         }

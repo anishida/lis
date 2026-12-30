@@ -179,6 +179,72 @@ done:
     return ok;
 }
 
+/* A two-DOF primal with one multiplier creates exactly four primal CSR
+ * entries. Exercise the cap at the boundary, policy changes on a cached
+ * sequence, physical block residuals, and an extreme but finite scale. */
+static int cap_and_residuals(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR z=NULL,b=NULL,x=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_REAL residual[2],rhs[2];
+    int i,k,ok=0;
+    CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,3));
+    CHECK(!lis_matrix_set_value(LIS_INS_VALUE,0,0,2,A));
+    CHECK(!lis_matrix_set_value(LIS_INS_VALUE,1,1,3,A));
+    CHECK(!lis_matrix_set_value(LIS_INS_VALUE,0,2,1,A));
+    CHECK(!lis_matrix_set_value(LIS_INS_VALUE,2,0,1,A));
+    CHECK(!lis_matrix_set_value(LIS_INS_VALUE,1,2,-1,A));
+    CHECK(!lis_matrix_set_value(LIS_INS_VALUE,2,1,-1,A));
+    CHECK(!lis_matrix_set_value(LIS_INS_VALUE,2,2,0,A));
+    CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    CHECK(!lis_vector_duplicate(A,&z) && !lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+    z->value[0]=z->value[1]=1;z->value[2]=0;
+    b->value[0]=2;b->value[1]=7;b->value[2]=0;
+    x->value[0]=1;x->value[1]=2;x->value[2]=3;
+    CHECK(!lis_solver_compute_kkt_residuals(A,b,x,2,residual,rhs));
+    CHECK(fabs(residual[0]-5)<1e-14 && fabs(residual[1]-1)<1e-14);
+    CHECK(fabs(rhs[0]-sqrt(53.0))<1e-14 && rhs[1]==0);
+    CHECK(lis_solver_compute_kkt_residuals(A,b,x,0,residual,rhs)==LIS_ERR_ILL_ARG);
+    b->value[1]=NAN;
+    CHECK(lis_solver_compute_kkt_residuals(A,b,x,2,residual,rhs)==LIS_BREAKDOWN);
+    b->value[1]=7;
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i fgmres -p kkt -kkt_triangular 3 -kkt_primal 2 -scale none -kkt_max_nnz 4",s));
+    CHECK(!lis_solver_set_near_nullspace(s,1,&z));
+    CHECK(lis_solver_set_option("-kkt_max_nnz -1",s)==LIS_ERR_ILL_ARG);
+    CHECK(lis_solver_set_option("-kkt_max_nnz 1x",s)==LIS_ERR_ILL_ARG);
+    CHECK(!lis_vector_set_all(0,x) && !lis_solve_sequence(A,b,x,s));
+    CHECK(s->retcode==LIS_SUCCESS && s->kkt_max_nnz==4);
+    CHECK(!lis_solver_set_option("-kkt_max_nnz 3",s));
+    CHECK(lis_solve_sequence(A,b,x,s)==LIS_ERR_NOT_IMPLEMENTED);
+    CHECK(!lis_solver_set_option("-kkt_max_nnz 0",s));
+    CHECK(!lis_solve_sequence(A,b,x,s) && s->retcode==LIS_SUCCESS);
+    lis_solver_destroy(s);s=NULL;
+
+    /* Sum of the unrelaxed squares would overflow although 0.2*sum
+     * is representable. H and the AMG setup must remain finite. */
+    for(i=0;i<3;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++) {
+        if(i<2 && A->index[k]==i) A->value[k]=1;
+        else if((i==2)!=(A->index[k]==2)) A->value[k]*=1e154;
+    }
+    CHECK(!lis_matrix_mark_values_changed(A));
+    CHECK(!lis_solver_create(&s));
+    CHECK(!lis_solver_set_option("-i fgmres -p kkt -kkt_triangular 3 -kkt_primal 2 -scale none",s));
+    CHECK(!lis_solver_set_near_nullspace(s,1,&z));
+    CHECK(!lis_solver_set_matrix(A,s) && !lis_precon_create(s,&pc));
+    ok=1;
+done:
+    if(pc)lis_precon_destroy(pc);
+    if(s)lis_solver_destroy(s);
+    if(z)lis_vector_destroy(z);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(A)lis_matrix_destroy(A);
+    return ok;
+}
+
 int main(int argc,char **argv)
 {
     int coarse_grid=0,fine=0,unit=0,stiff=0,ok;
@@ -188,7 +254,7 @@ int main(int argc,char **argv)
     /* The residual of scaled constraints is measured in other units, so the
      * count may differ, but it must not grow with the size or the scale. */
     if(fine>coarse_grid+5 || unit>2*fine || fine>40) { fprintf(stderr,"FAIL: too many iterations\n");ok=0; }
-    ok&=operator_properties() & refusals();
+    ok&=operator_properties() & refusals() & cap_and_residuals();
     lis_finalize();
     return !ok;
 }

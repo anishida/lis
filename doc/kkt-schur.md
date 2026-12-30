@@ -154,8 +154,12 @@ constraints are relaxed to `G u - W^-1 lambda = g` with the diagonal
 
     (K + G^T W G) u = f + G^T W g,    lambda = W (G u - g)
 
-and the cycle is applied to `K + G^T W G`. This matrix is positive definite
-also when a body is held only by the constraints and K is singular. The
+and the cycle is applied to `K + G^T W G`. If K is positive semidefinite
+and W is positive, this matrix is positive definite exactly when
+`ker(K) intersect ker(G) = {0}`. K may be singular, but every primal
+rigid mode must be constrained and the diagonal of K must remain strictly
+positive to define D. An indefinite tangent stiffness (e.g. buckling)
+is not covered by this guarantee; setup is not an SPD certificate. The
 relaxation is part of the preconditioner only: the solution satisfies the
 original constraints to the solver tolerance. Rescaling a constraint does not
 change the preconditioner, but it changes the weight of that equation in the
@@ -173,8 +177,32 @@ Limits: those of mode 2 except the number of constraints; 32-bit indices; at
 most 512 entries per constraint, because a constraint couples all its
 unknowns. LIS_ERR_ILL_ARG is returned without modes or for an unsymmetric
 matrix, which includes Coulomb friction with sliding, LIS_ERR_NOT_IMPLEMENTED
-for longer constraints. Off-diagonal entries of C are ignored. AUTO rebuilds
-the hierarchy after a change of the matrix values.
+for longer constraints. Off-diagonal entries of C are ignored in the
+preconditioner only. AUTO rebuilds the hierarchy after a change of the
+matrix values.
+
+A single constraint with k primal entries can contribute k*k entries to
+the augmented block H. To limit fill before allocating the assembled
+CSR values and indices, set `-kkt_max_nnz N`. N is the maximum permitted
+number of structural entries of H (including explicit zeros), not the
+number of contributions or the total memory used by AMG. The default 0
+disables this user cap; index and byte-size overflow are always checked.
+Exceeding the cap returns LIS_ERR_NOT_IMPLEMENTED without creating the
+hierarchy. Changing the cap invalidates a cached sequence preconditioner.
+
+For mixed units, global relative residual alone may hide an excessive
+force or constraint residual. After solving, in serial real FP64 C:
+```c
+LIS_REAL r[2], rhs[2];
+int err = lis_solver_compute_kkt_residuals(A, b, x, NP, r, rhs);
+```
+On success, r[0] and r[1] are the absolute 2-norms of the primal and
+multiplier portions of b-A*x; rhs[0] and rhs[1] are the corresponding
+RHS norms. Divide by the relevant nonzero RHS norm for a relative
+diagnostic; for zero RHS use a physically meaningful absolute tolerance.
+Use the original unscaled assembled CSR matrix and vectors. This API
+does not change convergence criteria or certify the original nonlinear
+contact problem. No Fortran wrapper is added.
 
 Regression: `test/testkkt.c`.
 

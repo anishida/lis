@@ -347,6 +347,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_contact_partition_n = 0;
 	solver->sequence_precon_mfamg_contact_aware = 0;
 	solver->kkt_primal = solver->kkt_triangular = 0;
+    solver->kkt_max_nnz = solver->sequence_precon_kkt_max_nnz = 0;
 	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
 	solver->sequence_precon_mfamg_block_size = 1;
 	solver->sequence_precon_mfamg_fine_agg_factor = 0;
@@ -3083,7 +3084,8 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 	}
 
 	if(solver->sequence_precon_kkt_primal!=solver->kkt_primal ||
-	   solver->sequence_precon_kkt_triangular!=solver->kkt_triangular)
+	   solver->sequence_precon_kkt_triangular!=solver->kkt_triangular ||
+       solver->sequence_precon_kkt_max_nnz!=solver->kkt_max_nnz)
 		return LIS_FALSE;
 
     if(!lis_solver_ilutp_memory_equal(&solver->ilutp_memory,
@@ -3148,6 +3150,7 @@ static void lis_solver_sequence_precon_snapshot(
 		solver->mfamg_contact_aware;
 	solver->sequence_precon_kkt_primal=solver->kkt_primal;
 	solver->sequence_precon_kkt_triangular=solver->kkt_triangular;
+    solver->sequence_precon_kkt_max_nnz=solver->kkt_max_nnz;
 	solver->sequence_precon_mfamg_block_size=solver->mfamg_block_size;
 	solver->sequence_precon_mfamg_fine_agg_factor=solver->mfamg_fine_agg_factor;
 	solver->sequence_precon_mfamg_vcycle_smooth_steps=solver->mfamg_vcycle_smooth_steps;
@@ -3208,6 +3211,7 @@ LIS_INT lis_solver_sequence_precon_destroy(LIS_SOLVER solver)
 	solver->sequence_precon_is_scaled = LIS_FALSE;
 	solver->sequence_precon_type = LIS_PRECON_TYPE_NONE;
 	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
+    solver->sequence_precon_kkt_max_nnz = 0;
 	solver->sequence_precon_age = 0;
 	solver->sequence_precon_half_mode =
 		LIS_PRECON_HALF_OFF;
@@ -4132,6 +4136,48 @@ LIS_INT lis_solver_compute_true_residual(
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+}
+
+/* Diagnostic only: a mixed-unit global norm can hide a large residual in
+ * either block. Return absolute norms (also meaningful for a zero block RHS).
+ * The caller chooses physical tolerances; never change Krylov convergence. */
+#undef __FUNC__
+#define __FUNC__ "lis_solver_compute_kkt_residuals"
+LIS_INT lis_solver_compute_kkt_residuals(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_INT np,LIS_REAL residual[2],LIS_REAL rhs[2])
+{
+#if defined(USE_MPI) || defined(USE_COMPLEX) || defined(_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)A;(void)b;(void)x;(void)np;(void)residual;(void)rhs;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR r=NULL;
+    LIS_INT i,err;
+    double rn[2]={0,0},bn[2]={0,0};
+    if(!A || !b || !x || !residual || !rhs || residual==rhs ||
+       np<=0 || np>=A->n || A->status<=LIS_MATRIX_ASSEMBLING ||
+       A->gn!=A->n || A->nprocs!=1 || A->matrix_type!=LIS_MATRIX_CSR ||
+       A->is_scaled || A->is_splited || b->is_scaled || x->is_scaled ||
+       b->n!=A->n || x->n!=A->n || !b->value || !x->value ||
+       b->precision!=LIS_PRECISION_DEFAULT || x->precision!=LIS_PRECISION_DEFAULT)
+        return LIS_ERR_ILL_ARG;
+    err=lis_vector_duplicate(A,&r);
+    if(err)return err;
+    err=lis_matvec(A,x,r);
+    if(!err)
+        for(i=0;i<A->n;i++) {
+            int block=i>=np;
+            double f=b->value[i],v=f-r->value[i];
+            if(!isfinite(f) || !isfinite(v)) {err=LIS_BREAKDOWN;break;}
+            rn[block]=hypot(rn[block],v);
+            bn[block]=hypot(bn[block],f);
+        }
+    lis_vector_destroy(r);
+    if(err)return err;
+    if(!isfinite(rn[0]) || !isfinite(rn[1]) || !isfinite(bn[0]) || !isfinite(bn[1]))
+        return LIS_BREAKDOWN;
+    residual[0]=rn[0];residual[1]=rn[1];rhs[0]=bn[0];rhs[1]=bn[1];
+    return LIS_SUCCESS;
+#endif
 }
 
 /*
@@ -6813,6 +6859,20 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 		else solver->ilutp_reuse=enabled;
 		return LIS_SUCCESS;
 	}
+    if(strcmp(arg1,"-kkt_max_nnz")==0)
+    {
+        char *end=NULL;
+        unsigned long long parsed,maxval =
+            sizeof(LIS_INT)==4 ? INT32_MAX : INT64_MAX;
+        if(!arg2 || arg2[0]<'0' || arg2[0]>'9')
+            return LIS_ERR_ILL_ARG;
+        errno=0;
+        parsed=strtoull(arg2,&end,10);
+        if(errno==ERANGE || end==arg2 || *end!='\0' || parsed>maxval)
+            return LIS_ERR_ILL_ARG;
+        solver->kkt_max_nnz=(LIS_INT)parsed;
+        return LIS_SUCCESS;
+    }
     if(strcmp(arg1,"-kkt_primal")==0)
     {
         char *end=NULL;

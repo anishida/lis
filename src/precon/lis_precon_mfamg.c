@@ -14175,7 +14175,7 @@ LIS_INT lis_mfamg_sa_part_create(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,
         const char *why=NULL;
         const LIS_INT *node=NULL;
         lis_mfamg_sa *h;
-        LIS_INT i,m=lis_solver_amg_basis_dim(solver),bs=solver->mfamg_block_size;
+        LIS_INT i,j,m=lis_solver_amg_basis_dim(solver),bs=solver->mfamg_block_size;
         LIS_INT degree=solver->mfamg_smoothed_aggregation;
         if(m<1 || m>16 || bs<1 || bs>LIS_MFAMG_BLOCK_MAX_SIZE ||
            degree<0 || degree>LIS_MFAMG_SA_MAX_DEGREE) return LIS_ERR_ILL_ARG;
@@ -14185,7 +14185,9 @@ LIS_INT lis_mfamg_sa_part_create(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,
         for(i=0;i<m;i++)
         {
             LIS_VECTOR v=lis_solver_amg_basis_vectors(solver)[i];
-            if(v==NULL || v->n!=solver->A->n) return LIS_ERR_ILL_ARG;
+            if(v==NULL || v->n!=solver->A->n || !v->value ||
+               v->precision!=LIS_PRECISION_DEFAULT) return LIS_ERR_ILL_ARG;
+            for(j=0;j<n;j++)if(!isfinite(v->value[j]))return LIS_ERR_ILL_ARG;
             basis[i]=v->value;
         }
         h=lis_mfamg_sa_create(n,ptr,index,value,bs,node,m,basis,degree?degree:2,&why);
