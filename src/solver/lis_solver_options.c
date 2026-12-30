@@ -13,16 +13,23 @@
 #include "lislib.h"
 #include "lis_solver_options.h"
 
+/* The options of AUTO_V4 extend those of the older candidates. */
+#define LIS_FEA_SA_OPTIONS \
+    "-i cg -p mfamg -mfamg_contact_aware 0 -mfamg_block_size 3 " \
+    "-mfamg_smoothed_aggregation 2 -scale none"
+#define LIS_FEA_OPTIONS(text) (v4?text " -conv_cond nrm2_b":text)
+
 /* Conservative experimental policy; selection alone never mutates a solver. */
 LIS_INT
 lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
                        LIS_FEA_PROFILE_DECISION *decision)
 {
     LIS_FEA_PROFILE_DECISION result;
+    int v4;
     if(input==NULL || decision==NULL ||
        input->struct_size!=sizeof(*input) ||
        input->requested<LIS_FEA_PROFILE_OFF ||
-       input->requested>LIS_FEA_PROFILE_AUTO_V2 ||
+       input->requested>LIS_FEA_PROFILE_AUTO_V4 ||
        input->analysis<LIS_FEA_ANALYSIS_UNKNOWN ||
        input->analysis>LIS_FEA_ANALYSIS_OTHER ||
        input->contact<LIS_FEA_CONTACT_UNKNOWN ||
@@ -36,6 +43,8 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
 
     result.profile=LIS_FEA_PROFILE_KEEP;
     result.options=NULL;
+    v4=input->requested==LIS_FEA_PROFILE_AUTO_V4;
+    (void)v4;
     if(input->requested==LIS_FEA_PROFILE_OFF)
         result.reason=LIS_FEA_REASON_OFF;
     else if(input->explicit_options)
@@ -60,6 +69,18 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
         result.reason=LIS_FEA_REASON_DIMENSION;
     else if(input->basis_count==0 || input->basis_count>=input->n)
         result.reason=LIS_FEA_REASON_AMG_BASIS;
+    else if(input->requested>=LIS_FEA_PROFILE_AUTO_V3 && (input->basis_count==6 ||
+            (v4 && input->basis_count>6 && input->basis_count<=16)))
+    {
+        result.profile=LIS_FEA_PROFILE_MFAMG_SA;
+        result.reason=input->contact==LIS_FEA_CONTACT_FRICTIONLESS?
+            LIS_FEA_REASON_FRICTIONLESS_CONTACT:LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
+        result.options=
+            /* With contact a full refresh follows the springs better. */
+            v4 && input->contact==LIS_FEA_CONTACT_NONE?
+            LIS_FEA_SA_OPTIONS " -mfamg_sa_refresh 2 -conv_cond nrm2_b":
+            LIS_FEA_OPTIONS(LIS_FEA_SA_OPTIONS);
+    }
     else if(input->contact==LIS_FEA_CONTACT_FRICTIONLESS &&
             input->partition_count!=input->n)
         result.reason=LIS_FEA_REASON_CONTACT_PARTITION;
@@ -67,21 +88,21 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     {
         result.profile=LIS_FEA_PROFILE_CA_MFAMG;
         result.reason=LIS_FEA_REASON_FRICTIONLESS_CONTACT;
-        result.options=
+        result.options=LIS_FEA_OPTIONS(
             "-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 "
             "-fgcrodr_projected_relative 1 -p ca-mfamg "
             "-mfamg_contact_aware 1 -mfamg_block_size 1 "
-            "-mfamg_fine_agg_factor 3 -mfamg_vcycle_smooth_steps 1 -scale none";
+            "-mfamg_fine_agg_factor 3 -mfamg_vcycle_smooth_steps 1 -scale none");
     }
     else
     {
         result.profile=LIS_FEA_PROFILE_MFAMG;
         result.reason=LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
-        result.options=
+        result.options=LIS_FEA_OPTIONS(
             "-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 "
             "-fgcrodr_projected_relative 1 -p mfamg "
             "-mfamg_contact_aware 0 -mfamg_block_size 1 "
-            "-mfamg_fine_agg_factor 4 -mfamg_vcycle_smooth_steps 1 -scale none";
+            "-mfamg_fine_agg_factor 4 -mfamg_vcycle_smooth_steps 1 -scale none");
     }
 #endif
     *decision=result;
@@ -176,6 +197,7 @@ lis_solver_set_option_replace(
     solver->mfamg_smoothed_aggregation = fresh->mfamg_smoothed_aggregation;
     solver->projected_maxiter = fresh->projected_maxiter;
     solver->mfamg_sa_refresh = fresh->mfamg_sa_refresh;
+    solver->mfamg_sa_fp32 = fresh->mfamg_sa_fp32;
     solver->mfamg_deep_sibling_merge = fresh->mfamg_deep_sibling_merge;
     solver->mfamg_contact_aware = fresh->mfamg_contact_aware;
     solver->ilut_rcm = fresh->ilut_rcm;
@@ -193,6 +215,10 @@ lis_solver_set_option_replace(
     solver->ilutp_threshold = fresh->ilutp_threshold;
     solver->ilutp_full = fresh->ilutp_full;
     solver->ilutp_full_limit = fresh->ilutp_full_limit;
+    solver->ilutp_symbolic = fresh->ilutp_symbolic;
+    solver->ilutp_md = fresh->ilutp_md;
+    solver->ilutp_reuse = fresh->ilutp_reuse;
+    solver->mfamg_terminal_spai = fresh->mfamg_terminal_spai;
     solver->ilut_equil = fresh->ilut_equil;
 
     /* GCRO-DR configuration is stored outside options[] / params[]. */
@@ -304,6 +330,11 @@ lis_solver_set_option_replace_if_changed(
         different = LIS_TRUE;
     if(!different && solver->mfamg_smoothed_aggregation!=fresh->mfamg_smoothed_aggregation)
         different = LIS_TRUE;
+    if(!different && (solver->mfamg_sa_refresh!=fresh->mfamg_sa_refresh ||
+                      solver->mfamg_sa_fp32!=fresh->mfamg_sa_fp32 ||
+                      solver->mfamg_terminal_spai!=fresh->mfamg_terminal_spai ||
+                      solver->projected_maxiter!=fresh->projected_maxiter))
+        different = LIS_TRUE;
     if(!different && solver->mfamg_deep_sibling_merge!=fresh->mfamg_deep_sibling_merge)
         different = LIS_TRUE;
     if(!different && solver->mfamg_galerkin_cache_mib!=fresh->mfamg_galerkin_cache_mib)
@@ -320,6 +351,9 @@ lis_solver_set_option_replace_if_changed(
                       solver->ilutp_threshold!=fresh->ilutp_threshold ||
                       solver->ilutp_full!=fresh->ilutp_full ||
                       solver->ilutp_full_limit!=fresh->ilutp_full_limit ||
+                      solver->ilutp_symbolic!=fresh->ilutp_symbolic ||
+                      solver->ilutp_md!=fresh->ilutp_md ||
+                      solver->ilutp_reuse!=fresh->ilutp_reuse ||
                       solver->ilut_equil!=fresh->ilut_equil))
         different = LIS_TRUE;
 

@@ -31,7 +31,7 @@ typedef struct {
     int sparse_passes, star_core, star_leaves;
     const int *star_core_rows,*star_leaf_rows,*star_partner;
     const double *star_d_inv,*star_d_cross,*star_f,*star_g;
-    const lis_mfamg_sa *sa; /* replaces every other field when set */
+    lis_mfamg_sa *sa; /* replaces every other field when set */
     int sa_is_operator; /* its finest matrix equals the system matrix */
 } lis_opencl_mfamg_view;
 #endif

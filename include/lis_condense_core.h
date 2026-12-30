@@ -1,4 +1,7 @@
-/* Optional serial double-precision static condensation core for LIS.
+/* Optional double-precision static condensation core for LIS.
+ * With OpenMP, large numeric builds use the current OpenMP team limit.
+ * Conflicting blocks retain their serial order. Small and highly coupled
+ * block sets, nested calls and unavailable parallel scratch use serial blocks.
  * No dependency on LIS, SuperLU, BLAS, LAPACK or other numerical libraries.
  * All sparse rows must contain strictly ascending, unique column indices.
  */
@@ -47,6 +50,24 @@ typedef enum {
 
 typedef struct lis_sc_plan lis_sc_plan;
 
+/* Finds unknowns that can be eliminated without fill, from the sparsity pattern only:
+ * element-internal ones such as incompatible modes, bubble functions or a
+ * discontinuous pressure with its own diagonal entries. A block is a set of
+ * min_size..max_size equations with the same pattern, whose elimination adds no entry
+ * to the remaining matrix. (For an unsymmetric pattern lis_sc_build may still store
+ * explicit zeros.) Blocks are not coupled to each other. An isolated set with no other
+ * neighbour is not reported.
+ * The meaning of the unknowns is not known: a node that belongs to a single element
+ * has the pattern of the internal unknowns of that element and is put in their block.
+ * Without such unknowns it is a block of its own, which min_size can exclude.
+ * All equations with the same pattern are one candidate; one that is too large or
+ * would cause fill is left out as a whole, not reduced.
+ * Caller-owned output: *nblocks, block_ptr[n+1] and block_dof[n], in ascending order,
+ * as lis_sc_blocks expects them. On error nothing is written. The values must be
+ * finite but are not used otherwise: a singular block is reported by lis_sc_build. */
+lis_sc_status lis_sc_find_blocks(const lis_sc_csr *a, size_t min_size, size_t max_size,
+                                 size_t *nblocks, size_t *block_ptr, size_t *block_dof);
+
 #ifdef LIS_TEST_OOM
 /* Opt-in --enable-oom-tests builds only: deterministic allocation faults. */
 void lis_sc_test_fail_after(long allocation_index);
@@ -56,6 +77,10 @@ void lis_sc_test_fail_after(long allocation_index);
  * FULL and NUMERIC return non-NULL *candidate on success.
  * REUSE_ALL returns NULL on success if the full operator and metadata match;
  * this means the base is reusable and must remain alive.
+ * The first NUMERIC update may cache Kuq and Schur CSR positions for
+ * subsequent updates. A map may use 64 MiB or as much as the entries of the
+ * condensed matrix, whichever is larger. Compile the core with
+ * LIS_SC_SCATTER_MAX_BYTES=0 to disable this optional cache.
  * On error *candidate is always NULL and base remains valid.
  */
 lis_sc_status lis_sc_stage(lis_sc_plan **candidate, const lis_sc_plan *base,

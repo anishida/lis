@@ -375,10 +375,14 @@ int main(int argc, char *argv[])
     }
 
     /*
-     * CASE 5: GCRO-DR currently supports only the default convergence
-     * condition.  A non-default condition must be rejected cleanly.
+     * CASE 5: GCRO-DR tests 2-norms relative to r0 or b.
+     * The 1-norm condition must be rejected cleanly.
      */
     err=lis_solver_set_option("-conv_cond nrm2_b",solver);
+    if( !err ) err=solve_once(comm,solver,m,n,&resid);
+    if( err )
+        failed |= fail_case(comm,"conv-cond-rhs","nrm2_b failed");
+    err=lis_solver_set_option("-conv_cond nrm1_b",solver);
     if( err )
     {
         failed |= fail_case(comm,"conv-cond-guard","option parse failed");
@@ -390,7 +394,7 @@ int main(int argc, char *argv[])
             failed |= fail_case(comm,"conv-cond-guard","unsupported condition was not rejected");
         else
             lis_printf(comm,
-                "CASE %-20s : PASS non-default condition rejected\n",
+                "CASE %-20s : PASS nrm1_b rejected\n",
                 "conv-cond-guard");
     }
 

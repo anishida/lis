@@ -9,6 +9,12 @@
 extern "C" {
 #endif
 typedef struct lis_sc_lis_session lis_sc_lis_session;
+/* Finds element-internal unknowns in the pattern, see lis_sc_find_blocks: blocks of
+ * min_size..max_size equations whose elimination adds no entry to the rest of A.
+ * block_ptr[n+1] and block_dof[n] are caller-owned and fit the functions below.
+ * *nblocks may be 0. On error nothing is written. */
+lis_sc_status lis_sc_lis_find_blocks(LIS_MATRIX A,LIS_INT min_size,LIS_INT max_size,
+                                     LIS_INT *nblocks,LIS_INT *block_ptr,LIS_INT *block_dof);
 /* Creates a fully owned condensed matrix. Outputs allocated session on success only. */
 lis_sc_status lis_sc_lis_create(LIS_MATRIX A,LIS_INT nblocks,
                                  const LIS_INT *block_ptr,const LIS_INT *block_dof,

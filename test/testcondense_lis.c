@@ -216,6 +216,60 @@ done:
     return failed;
 }
 
+/* Bar elements with two internal unknowns each: find them, eliminate them, solve. */
+static int check_find_blocks(void){
+    enum { E=40, NODES=E+1, TOTAL=NODES+2*E };
+    static const double ke[4][4]={{8,1,-2,-2},{1,8,-2,-2},{-2,-2,9,1},{-2,-2,1,9}};
+    LIS_INT nb=-1,bp[TOTAL+1],bd[TOTAL],i,j,e,status=-1;
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,g=NULL,u=NULL;
+    LIS_SOLVER solver=NULL;
+    lis_sc_lis_session *sc=NULL;
+    double rr=1.0;
+    int failed=1;
+#define NEED(c) do{if(!(c)){fprintf(stderr,"FIND_BLOCKS line %d: %s\n",__LINE__,#c);goto done;}}while(0)
+    NEED(!lis_matrix_create(LIS_COMM_WORLD,&a) && !lis_matrix_set_size(a,0,TOTAL));
+    /* Element e: nodes 3e and 3e+3, internal 3e+1 and 3e+2. */
+    for(e=0;e<E;e++){
+        LIS_INT dof[4]={3*e,3*e+3,3*e+1,3*e+2};
+        for(i=3;i>=0;i--)for(j=0;j<4;j++)
+            NEED(!lis_matrix_set_value(LIS_ADD_VALUE,dof[i],dof[j],(LIS_SCALAR)ke[i][j],a));
+    }
+    NEED(!lis_matrix_set_type(a,LIS_MATRIX_CSR) && !lis_matrix_assemble(a));
+    NEED(lis_sc_lis_find_blocks(a,0,4,&nb,bp,bd)==LIS_SC_BAD_ARGUMENT && nb==-1);
+    NEED(lis_sc_lis_find_blocks(a,2,1,&nb,bp,bd)==LIS_SC_BAD_ARGUMENT);
+    NEED(lis_sc_lis_find_blocks(a,2,4,NULL,bp,bd)==LIS_SC_BAD_ARGUMENT);
+    NEED(lis_sc_lis_find_blocks(NULL,2,4,&nb,bp,bd)==LIS_SC_BAD_ARGUMENT);
+    NEED(lis_sc_lis_find_blocks(a,4,8,&nb,bp,bd)==LIS_SC_OK && nb==0 && bp[0]==0);
+    /* The end nodes belong to one element and join its block. */
+    NEED(lis_sc_lis_find_blocks(a,2,4,&nb,bp,bd)==LIS_SC_OK && nb==E && bp[nb]==2*E+2);
+    for(e=1;e<E-1;e++)NEED(bp[e+1]-bp[e]==2 && bd[bp[e]]==3*e+1 && bd[bp[e]+1]==3*e+2);
+    NEED(lis_sc_lis_create(a,nb,bp,bd,1e-12,&sc)==LIS_SC_OK);
+    NEED(lis_sc_lis_matrix(sc)->n==NODES-2);
+    NEED(lis_sc_lis_matrix(sc)->nnz==3*(NODES-2)-2);
+    NEED(!lis_vector_duplicate(a,&b) && !lis_vector_duplicate(a,&x) && !lis_vector_duplicate(a,&truth));
+    NEED(!lis_vector_duplicate(lis_sc_lis_matrix(sc),&g) && !lis_vector_duplicate(lis_sc_lis_matrix(sc),&u));
+    for(i=0;i<TOTAL;i++)NEED(!lis_vector_set_value(LIS_INS_VALUE,i,(LIS_SCALAR)(1+i%5),truth));
+    NEED(!lis_matvec(a,truth,b) && lis_sc_lis_rhs(sc,b,g)==LIS_SC_OK);
+    NEED(!lis_solver_create(&solver) && !lis_solver_set_option("-i cg -p jacobi -tol 1e-12 -print none",solver));
+    NEED(!lis_solve(lis_sc_lis_matrix(sc),g,u,solver) && !lis_solver_get_status(solver,&status) && !status);
+    NEED(lis_sc_lis_reconstruct(sc,u,b,x)==LIS_SC_OK);
+    NEED(lis_sc_lis_residual(sc,b,x,&rr)==LIS_SC_OK && rr<1e-10);
+    puts("LIS find blocks PASS");
+    failed=0;
+#undef NEED
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(g)lis_vector_destroy(g);
+    if(u)lis_vector_destroy(u);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(truth)lis_vector_destroy(truth);
+    lis_sc_lis_destroy(sc);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
 static int check_managed_session(void){
     LIS_MATRIX a=NULL,next=NULL,old_s=NULL;
     LIS_VECTOR exact=NULL,b=NULL,x=NULL,r=NULL,kernel=NULL;
@@ -1282,6 +1336,49 @@ static int check_native_adaptive_mfamg(void)
        lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
        lis_solver_get_sequence_precon_age(solver,&age) || age!=0)goto done;
     puts("NATIVE_ADAPTIVE_MFAMG age bound, budget retry and disable PASS");
+    /* A certified slow solve is accepted once. The next matrix change
+     * refreshes values. Another slow solve then requests new aggregation. */
+    if(lis_solver_set_sequence_precon_refresh_policy(solver,
+            LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK) ||
+       lis_solve_sequence(a,b,x,solver)!=LIS_ERR_ILL_ARG ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,3,1))goto done;
+    for(step=0;step<4;step++){
+        LIS_MFAMG_FEEDBACK *f;
+        double eta;
+        if(step){
+            for(i=0;i<a->n;i++)for(k=a->ptr[i];k<a->ptr[i+1];k++)
+                if(a->index[k]==i)a->value[k]+=0.01;
+            if(lis_matrix_mark_values_changed(a))goto done;
+        }
+        if(lis_solver_set_eisenstat_walker(solver,1,0,0,1e-12,step?1e-10:1e-8,&eta) ||
+           lis_matvec(a,truth,b) || lis_vector_set_all(0,x) ||
+           lis_solve_sequence(a,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+           solver->sequence_diag_attempts!=1 || solver->sequence_diag_retries!=0 ||
+           solver->sequence_precon_age!=(step==1) ||
+           lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>eta)goto done;
+        f=lis_precon_mfamg_feedback(solver->sequence_precon);
+        if(!f || !(f->iterations_per_decade>0) ||
+           f->next!=(step==1?LIS_MFAMG_REFRESH:step==2?LIS_MFAMG_REBUILD:LIS_MFAMG_KEEP) ||
+           f->refreshed!=(step==2))goto done;
+        printf("MFAMG feedback step=%d age=%d next=%d iter=%d residual=%.3e PASS\n",
+               (int)step,(int)solver->sequence_precon_age,(int)f->next,
+               (int)solver->iter,(double)(rn/bn));
+    }
+    /* Do not accept an uncertified stale result. Force a very small Krylov
+     * limit, seed a fresh hierarchy from an exact guess, then change A. */
+    if(lis_solver_set_option("-maxiter 1",solver) ||
+       lis_vector_copy(truth,x) || lis_solve_sequence(a,b,x,solver) ||
+       solver->retcode!=LIS_SUCCESS || solver->sequence_precon_age)goto done;
+    a->value[0]+=0.01;
+    if(lis_matrix_mark_values_changed(a) || lis_matvec(a,truth,b) ||
+       lis_vector_set_all(0,x) || lis_solve_sequence(a,b,x,solver) ||
+       solver->retcode==LIS_SUCCESS || solver->sequence_diag_attempts!=2 ||
+       solver->sequence_diag_precon_rebuilds!=1 ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,0,0) || solver->sequence_precon ||
+       solver->sequence_precon_refresh_policy!=LIS_SEQUENCE_PRECON_REFRESH_SAFE)goto done;
+    puts("MFAMG feedback bounded recovery and disable PASS");
     failed=0;
 done:
     if(failed)fprintf(stderr,"NATIVE_ADAPTIVE_MFAMG FAIL\n");
@@ -1307,6 +1404,7 @@ int main(int argc,char **argv){
     status=check_native_kkt();
     if(!status && sizeof(LIS_SCALAR)==8)status=check_native_kkt_input_guards();
     if(!status)status=check_native_adaptive_mfamg();
+    if(!status)status=check_find_blocks();
     if(!status)status=run(argc,argv);
 #endif
     lis_finalize();

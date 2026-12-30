@@ -638,6 +638,56 @@ static int check_fea_profile_selection(void)
                   LIS_SUCCESS && policy==LIS_RHS_POLICY_PROJECT);
         FEA_CHECK(lis_solver_check_nullspace_configuration(solver,&issues)==
                   LIS_SUCCESS && issues==0);
+        /* AUTO_V3 differs only with six modes. */
+        for(k=0;k<4;k++)
+        {
+            LIS_FEA_PROFILE_DECISION v2;
+            in.contact=k<2?LIS_FEA_CONTACT_NONE:LIS_FEA_CONTACT_FRICTIONLESS;
+            in.partition_count=in.n;
+            in.basis_count=k&1?5:6;
+            in.requested=LIS_FEA_PROFILE_AUTO_V2;
+            FEA_CHECK(lis_fea_select_profile(&in,&v2)==LIS_SUCCESS &&
+                      v2.profile!=LIS_FEA_PROFILE_MFAMG_SA);
+            in.requested=LIS_FEA_PROFILE_AUTO_V3;
+            FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                      strcmp(out.reason,v2.reason)==0);
+            if(k&1) FEA_CHECK(out.profile==v2.profile && out.options==v2.options);
+            else FEA_CHECK(v2.profile==(k?LIS_FEA_PROFILE_CA_MFAMG:LIS_FEA_PROFILE_MFAMG) &&
+                           out.profile==LIS_FEA_PROFILE_MFAMG_SA);
+            if(!(k&1)) FEA_CHECK(lis_solver_set_option_replace(out.options,solver)==
+                      LIS_SUCCESS && solver->mfamg_smoothed_aggregation==2 &&
+                      solver->mfamg_block_size==3 && solver->mfamg_contact_aware==0);
+        }
+        /* AUTO_V4: the same candidates, tolerance relative to b, up to 16
+         * modes, and the local refresh for a solid without contact. */
+        for(k=0;k<10;k++)
+        {
+            static const LIS_INT basis[5]={5,6,7,16,17};
+            LIS_FEA_PROFILE_DECISION v3;
+            int sa=k%5>0 && k%5<4;
+            in.contact=k<5?LIS_FEA_CONTACT_NONE:LIS_FEA_CONTACT_FRICTIONLESS;
+            in.partition_count=in.n;
+            in.basis_count=basis[k%5];
+            in.requested=LIS_FEA_PROFILE_AUTO_V3;
+            FEA_CHECK(lis_fea_select_profile(&in,&v3)==LIS_SUCCESS);
+            in.requested=LIS_FEA_PROFILE_AUTO_V4;
+            FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                      strcmp(out.reason,v3.reason)==0 &&
+                      (out.profile==LIS_FEA_PROFILE_MFAMG_SA)==sa &&
+                      (sa || out.profile==v3.profile));
+            FEA_CHECK(lis_solver_set_option_replace(out.options,solver)==LIS_SUCCESS &&
+                      solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B &&
+                      solver->mfamg_sa_refresh==(sa && k<5?2:1));
+            FEA_CHECK(!strncmp(out.options,v3.options,strlen(v3.options)) || (sa && k%5!=1));
+            FEA_CHECK(lis_solver_set_option_replace(v3.options,solver)==LIS_SUCCESS &&
+                      solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+                      solver->mfamg_sa_refresh==1);
+        }
+        in.symmetric_psd=0;
+        FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                  out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_OPERATOR_CLASS)==0);
+        in.symmetric_psd=1;
+        in.requested=LIS_FEA_PROFILE_AUTO_V2;
         in.contact=LIS_FEA_CONTACT_NONE;
         in.partition_count=0;
         in.basis_count=0;
@@ -652,6 +702,9 @@ static int check_fea_profile_selection(void)
     out.profile=-77;
     out.reason="sentinel";
     out.options="sentinel";
+    in.requested=LIS_FEA_PROFILE_AUTO_V4+1;
+    FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
+              out.profile==-77);
     in.requested=-1;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
               out.profile==-77 && strcmp(out.reason,"sentinel")==0 &&
@@ -711,6 +764,36 @@ done:
 #undef FEA_CHECK
     return failed;
 }
+
+#define CHECK(e) do { if(!(e)) { failures++; \
+    fprintf(stderr,"%d: %s\n",__LINE__,#e); } } while(0)
+/* Options stored outside options[]/params[] must survive a replacement. */
+static int check_replaced_extra_options(void)
+{
+    int failures=0;
+    static const char text[]="-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 "
+        "-ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1";
+    static const char *const single[]={"-ilutp_symbolic 1","-ilutp_md 2","-ilutp_reuse 1",
+        "-mfamg_terminal_spai 1","-mfamg_sa_refresh 0","-mfamg_sa_fp32 1","-projected_maxiter 7"};
+    LIS_SOLVER s=NULL;
+    LIS_INT changed;
+    size_t i;
+    if(lis_solver_create(&s))return 1;
+    CHECK(!lis_solver_set_option_replace(text,s));
+    CHECK(s->ilutp_symbolic==1 && s->ilutp_md==2 && s->ilutp_reuse==1);
+    CHECK(!lis_solver_set_option_replace_if_changed(text,s,&changed) && !changed);
+    CHECK(!lis_solver_set_option_replace("-mfamg_terminal_spai 1",s));
+    CHECK(s->mfamg_terminal_spai==1 && s->ilutp_symbolic==0);
+    for(i=0;i<sizeof(single)/sizeof(single[0]);i++)
+    {
+        CHECK(!lis_solver_set_option_replace("",s));
+        CHECK(!lis_solver_set_option_replace_if_changed(single[i],s,&changed) && changed);
+        CHECK(!lis_solver_set_option_replace_if_changed(single[i],s,&changed) && !changed);
+    }
+    lis_solver_destroy(s);
+    return failures!=0;
+}
+#undef CHECK
 
 int main(int argc, char **argv)
 {
@@ -1119,6 +1202,7 @@ int main(int argc, char **argv)
 
     failed |= check_fgcrodr_profile_settings();
     failed |= check_ilut_ras_profile();
+    failed |= check_replaced_extra_options();
     failed |= check_fea_profile_selection();
 
     if(x) lis_vector_destroy(x);

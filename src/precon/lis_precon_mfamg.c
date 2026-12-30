@@ -48,6 +48,9 @@ static void mfamg_spai_tracked_free(void *p)
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_MFAMG_SMOOTHED_AGGREGATION 1
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
+void lis_opencl_mfamg_sa_forget(unsigned long long id);
+#endif
 #include "lis_mfamg_sa.h"
 #include "lis_mfamg_sa.inc"
 #endif
@@ -191,6 +194,7 @@ static void lis_mfamg_galerkin_work_free(struct LIS_MFAMG_GALERKIN_WORK *w)
 
 struct LIS_MFAMG_STRUCT
 {
+    LIS_MFAMG_FEEDBACK feedback;
     LIS_INT nlevels;
     LIS_INT half_mode;
     LIS_INT level_capacity;
@@ -661,6 +665,9 @@ lis_mfamg_state_free(
         lis_free(state->coarse_x);
 
 #ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
+    if(state->sa && state->sa->device_id) lis_opencl_mfamg_sa_forget(state->sa->device_id);
+#endif
     lis_mfamg_sa_free(state->sa);
 #endif
 
@@ -14118,6 +14125,7 @@ static unsigned long long lis_mfamg_sa_key(LIS_SOLVER solver,LIS_MATRIX A)
 #define LIS_SA_MIX(v) (h=(h^(unsigned long long)(v))*1099511628211ULL,h^=h>>32)
     LIS_SA_MIX(A->n);LIS_SA_MIX(bs);LIS_SA_MIX(m);
     LIS_SA_MIX(solver->mfamg_smoothed_aggregation);LIS_SA_MIX(node!=NULL);
+    LIS_SA_MIX(solver->mfamg_sa_fp32);
     for(q=0;q<m;q++)
     {
         const LIS_SCALAR *v=lis_solver_amg_basis_vectors(solver)[q]->value;
@@ -14145,11 +14153,28 @@ static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
     if(lis_mfamg_sa_key(solver,A)!=h->key) return 0;
     if(!h->first_iter) h->first_iter=iter>0?iter:1;
     else if(iter>h->first_iter+h->first_iter/2+3) return 0;
-    if(!lis_mfamg_sa_refresh(h,A->ptr,A->index,A->value)) return 0;
+    if(solver->mfamg_sa_refresh==2) {
+        if(!lis_mfamg_sa_refresh_mode(h,A->ptr,A->index,A->value,1)) return 0;
+    } else if(!lis_mfamg_sa_refresh(h,A->ptr,A->index,A->value)) return 0;
+    lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
     ++h->refreshes;
     return 1;
 }
 #endif
+
+LIS_INT lis_precon_mfamg_sa_local_rows(LIS_PRECON precon)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    if(precon && precon->mfamg && precon->mfamg->sa && precon->mfamg->sa->refreshes)
+        return precon->mfamg->sa->local_rows;
+#endif
+    return -1;
+}
+
+LIS_MFAMG_FEEDBACK *lis_precon_mfamg_feedback(LIS_PRECON precon)
+{
+    return precon && precon->mfamg ? &precon->mfamg->feedback : NULL;
+}
 
 /* Refreshes since the last full setup, -1 without smoothed aggregation. */
 LIS_INT lis_precon_mfamg_sa_refreshes(LIS_PRECON precon)
@@ -14527,6 +14552,7 @@ lis_precon_create_mfamg_impl(
             return LIS_BREAKDOWN;
         }
         state->sa->key=lis_mfamg_sa_key(solver,A);
+        lis_mfamg_sa_single_policy(state->sa,(int)solver->mfamg_sa_fp32);
         precon->A=A;
         precon->is_copy=LIS_FALSE;
         precon->mfamg=state;
@@ -16455,6 +16481,7 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
     if(s->sa) {
         memset(v,0,sizeof(*v));
         v->nlevels=s->sa->nlevels;v->sa=s->sa;
+        s->sa->sequence=solver->precon==solver->sequence_precon;
         /* A reused hierarchy may belong to earlier matrix values. */
         if(solver->A && solver->A->matrix_type==LIS_MATRIX_CSR && !solver->A->is_splited)
             v->sa_is_operator=s->sa->pos==NULL && lis_sa_matches_csr(&s->sa->level[0].A,solver->A->n,

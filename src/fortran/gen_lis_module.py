@@ -42,7 +42,8 @@ SKIP = re.compile(r"""^(lis_printf|lis_free2|lis_debug_trace_func|lis_date
 
 # Bound privately as c_<name>; the public wrapper is in the template
 WRAPPED = """lis_vector_duplicate lis_vector_destroy lis_vector_get_range
-lis_vector_set_external lis_matrix_destroy lis_matrix_get_range
+lis_vector_is_null lis_vector_set_external
+lis_matrix_destroy lis_matrix_get_range
 lis_matrix_set_blocksize lis_matrix_malloc_csr lis_matrix_set_csr
 lis_matrix_set_csr_external lis_matrix_set_csr_values_external
 lis_solver_destroy lis_esolver_destroy lis_solver_get_solvername
@@ -56,6 +57,8 @@ OPTIONAL = {"policy", "action", "policy_A", "policy_B", "precon_policy",
             "partition", "reports", "reference_xyz",
             ("lis_matrix_get_user_row", "cols"),
             ("lis_matrix_get_user_row", "vals"),
+            ("lis_matrix_find_node_groups", "node"),
+            ("lis_solver_set_mfamg_node_map", "node"),
             ("lis_matrix_set_blocksize", "row"),
             ("lis_matrix_set_blocksize", "col"),
             ("lis_solver_classify_nullspace_candidates", "groups"),
@@ -71,7 +74,8 @@ ARRAYS = {"solution", "eigenvector", "eigenvectors", "eigenvalues",
           "residuals", "dst", "reports",
           ("lis_matrix_get_user_row", "cols"),
           ("lis_matrix_get_user_row", "vals"),
-          ("lis_matrix_connected_components", "labels")}
+          ("lis_matrix_connected_components", "labels"),
+          ("lis_matrix_find_node_groups", "group")}
 ARRAY_FN_SCALARS = {"value", "qriter", "qrerr"}
 
 TYPES = {"LIS_INT": "INTEGER(LIS_INT)", "LIS_UNSIGNED_INT": "INTEGER(LIS_INT)",
@@ -309,8 +313,8 @@ def main():
             public.append(f"PUBLIC :: {fn}")
 
     handles = "\n\n".join(
-        f"TYPE, BIND(C), PUBLIC :: {n}\n  TYPE(C_PTR) :: ptr = C_NULL_PTR\n"
-        f"END TYPE {n}" for n in HANDLES)
+        f"TYPE, BIND(C), PUBLIC :: {n}\n  PRIVATE\n"
+        f"  TYPE(C_PTR) :: ptr = C_NULL_PTR\nEND TYPE {n}" for n in HANDLES)
     parts = {"CONSTANTS": const, "HANDLES": handles,
              "STRUCTS": structs(STRUCTS, vals),
              "INTERFACES": "\n".join(public) + "\n\nINTERFACE\n" +

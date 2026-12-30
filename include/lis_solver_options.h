@@ -21,6 +21,8 @@ extern "C"
  */
 #define LIS_FEA_PROFILE_OFF                  0
 #define LIS_FEA_PROFILE_AUTO_V2              1
+#define LIS_FEA_PROFILE_AUTO_V3              2
+#define LIS_FEA_PROFILE_AUTO_V4              3
 
 #define LIS_FEA_ANALYSIS_UNKNOWN             0
 #define LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE 1
@@ -34,6 +36,7 @@ extern "C"
 #define LIS_FEA_PROFILE_KEEP                 0
 #define LIS_FEA_PROFILE_MFAMG                1
 #define LIS_FEA_PROFILE_CA_MFAMG              2
+#define LIS_FEA_PROFILE_MFAMG_SA              3
 
 /* Stable reason strings for this API version. */
 #define LIS_FEA_REASON_OFF                         "off"
@@ -87,6 +90,24 @@ typedef struct
  * before solving. In particular, PSD does not imply invertibility: the
  * host must validate exact/left nullspaces and RHS compatibility for a
  * singular tangent. No predictor, RHS policy, fallback or refresh is applied.
+ *
+ * AUTO_V3 decides like AUTO_V2 with one exception: with basis_count equal to 6
+ * it returns MFAMG_SA, CG with smoothed-aggregation MFAMG, without contact and
+ * with frictionless contact. It finds stiff contact springs in the matrix and
+ * needs no partition; partition_count is not evaluated then. By requesting AUTO_V3 the caller states that the equations are
+ * displacements of a solid, up to three per mesh node, that the six vectors
+ * are its rigid body modes, and that the tangent is positive definite, not
+ * only semidefinite. Bind the modes and the node map, for instance with
+ * lis_solver_prepare_amg_rigid_body_basis(). An indefinite tangent is
+ * reported as LIS_BREAKDOWN; the AUTO_V2 candidate remains available then.
+ *
+ * AUTO_V4 decides like AUTO_V3 with these differences:
+ * - Every candidate has -conv_cond nrm2_b: the tolerance is relative to b, so
+ *   a good initial guess saves iterations. From zero nothing changes.
+ * - MFAMG_SA is returned for 6 to 16 vectors, for instance the rigid body and
+ *   bending modes of lis_solver_prepare_amg_curved_shell_basis().
+ * - Without contact MFAMG_SA has -mfamg_sa_refresh 2: when few rows of the
+ *   tangent change, only the affected part of the hierarchy is recomputed.
  */
 extern LIS_INT lis_fea_select_profile(
     const LIS_FEA_PROFILE_INPUT *input,

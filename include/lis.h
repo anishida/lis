@@ -83,7 +83,7 @@ extern "C" {
 #endif
 
 /**************************************/
-#define LIS_VERSION	"2.2.1"
+#define LIS_VERSION	"2.2.2"
 /**************************************/
 #include <stdio.h>
 #ifdef USE_COMPLEX
@@ -363,6 +363,9 @@ extern "C" {
 #define LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN 1
 #define LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC 2
 #define LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP 3
+/* With AUTO + positive MFAMG age and budget, refresh on the next value
+ * change instead of repeating an already certified expensive solve. */
+#define LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK 4
 
 #define LIS_MATRIX_ASSEMBLING 0
 #define LIS_MATRIX_CSR 1
@@ -1261,6 +1264,8 @@ struct LIS_SOLVER_STRUCT
     LIS_INT mfamg_node_map_n, mfamg_node_map_block;
     LIS_INT projected_maxiter; /* -1 automatic, 0 off */
     LIS_INT mfamg_sa_refresh; /* keep aggregates when only values change */
+    LIS_INT mfamg_sa_fp32, sequence_precon_mfamg_sa_fp32; /* binary32 values in the native cycle, -1 automatic */
+    LIS_UNSIGNED_INT sequence_solved_value_generation; /* of A, with sequence_true_residual_valid */
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
@@ -1882,6 +1887,13 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_solver_get_sequence_precon_max_age(LIS_SOLVER solver, LIS_INT *max_age);
 	extern LIS_INT lis_solver_get_sequence_precon_age(LIS_SOLVER solver, LIS_INT *age);
         extern LIS_INT lis_solver_get_rhistory(LIS_SOLVER solver, LIS_VECTOR v);
+    /* Set RHS-relative L2 tolerance for this Newton correction. Pass (0,0)
+     * for the first step, then the previous accepted norm and forcing term.
+     * Select the solver and initial guess first. The settings persist.
+     * See doc/inexact-newton.md. */
+    extern LIS_INT lis_solver_set_eisenstat_walker(
+        LIS_SOLVER solver, double fnorm, double previous_norm, double previous_eta,
+        double eta_min, double eta_max, double *eta);
 	extern LIS_INT lis_solver_set_option(char *text, LIS_SOLVER solver);
 	extern LIS_INT lis_solver_set_optionC(LIS_SOLVER solver);
 /*NEH support for extended "solve_kernel" workflow*/

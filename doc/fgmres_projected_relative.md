@@ -2,7 +2,7 @@
 
 FGMRES's Arnoldi/Givens least-squares estimate,
 `abs(s[i+1])`, is an **absolute** residual 2-norm. The LIS
-convergence condition `nrm2_r` (the only currently supported FGMRES condition) uses a **relative** tolerance.
+convergence condition `nrm2_r` (the default) uses a **relative** tolerance.
 
 The projected estimate is only a candidate for convergence. LIS already
 recomputes the explicit physical residual `b - A*x` before accepting a
@@ -20,9 +20,9 @@ Therefore multiply the absolute projected estimate by `solver->bnrm`
 before monitoring, convergence-candidate selection, or the no-improvement
 heuristic.
 
-**Note:** FGMRES currently rejects `-conv_cond nrm2_b` and `nrm1_b`
-at solver setup (`Option conv_cond is not implemented for solver FGMRES`).
-This PR intentionally does not add support for those modes.
+**Note:** With `-conv_cond nrm2_b` the denominator is `||b||_2` instead, in
+the default precision. FGMRES rejects `nrm1_b`, and `nrm2_b` in extended
+precision, at solver setup.
 
 The least-squares coefficients in `s[]` **must not be rescaled**; doing
 so would change back-substitution and the computed solution.
@@ -45,7 +45,7 @@ There is no claim of general performance or nonlinear-contact improvement.
 `test/testfgmresprojected.c` checks a two-equation diagonal system with:
 
 - RHS scales `1e4` and `1e-2`;
-- the supported `nrm2_r` condition;
+- the `nrm2_r` and `nrm2_b` conditions;
 - zero and nonzero initial guesses (`-initx_zeros false`);
 - an independent calculation of the *first* Arnoldi/Givens relative
   projected residual, verified using the public solver monitor callback;

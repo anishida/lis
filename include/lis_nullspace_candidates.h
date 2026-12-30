@@ -167,6 +167,74 @@ LIS_INT lis_solver_prepare_amg_rigid_body_basis(
     const double *reference_xyz,LIS_REAL relative_tolerance,
     LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
 
+/* Displacement solids with unit or scaled normals[3*node_count] and
+ * signed offsets[node_count] from the midsurface. TX, TY, TZ or EXCLUDED.
+ * Six rigid and six quadratic candidates. Preserve the existing node map. */
+LIS_INT lis_solver_prepare_amg_curved_shell_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *normals,const double *offsets,
+    const double *reference_xyz,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
+
+/* Choose the smallest true residual. choice: 0 current x, 1 zero,
+ * 2 previous, 3 twice previous minus older. Use distinct history vectors.
+ * Solve with -conv_cond nrm2_b: the default test is relative to the initial
+ * residual, so a better guess would only tighten it. */
+LIS_INT lis_solver_predict_newton(
+    LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_VECTOR previous,
+    LIS_VECTOR older,LIS_INT *choice);
+
+/* After a certified GCRO-DR sequence solve, promote independent physical
+ * directions to an explicit basis with at most max_modes (1..16) columns. */
+LIS_INT lis_solver_recycle_mfamg_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,LIS_INT max_modes,LIS_REAL relative_tolerance,
+    LIS_INT *added);
+
+/* Calibrate on two assembled serial CSR tangents with identical pattern.
+ * Times private probes with CG, GMRES, FGMRES or GCRO-DR. The current setup is kept unless another
+ * one takes at least 20 % less time. On success install the chosen prefix
+ * (min_modes or full), degree (1..max_degree) and refresh policy (0..2). */
+LIS_INT lis_solver_tune_mfamg(
+    LIS_MATRIX first,LIS_MATRIX second,LIS_VECTOR b,LIS_SOLVER solver,
+    LIS_INT min_modes,LIS_INT max_degree,LIS_INT *modes,LIS_INT *degree,LIS_INT *refresh);
+
+/* Flat shell modeled with displacement-only solid elements. Same geometry
+ * layout as above, with TX, TY, TZ or EXCLUDED only. normal[3] must be finite
+ * and nonzero. Choose reference_xyz on the midsurface (NULL means zero).
+ * Adds three quadratic bending fields to the six rigid candidates and filters
+ * dependent modes. Preserves the caller's node map, including paired faces.
+ * Single process. No change to solver options or exact nullspace. */
+LIS_INT lis_solver_prepare_amg_shell_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,
+    const double *reference_xyz,const double *normal,LIS_REAL relative_tolerance,
+    LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
+
+/* Call after lis_solve_sequence and before changing A or the solution.
+ * For unscaled smoothed-aggregation MFAMG, append at most one independent
+ * correction after a certified solve above iteration_budget. max_modes
+ * includes the original basis and must be in [1,16]. A successful addition
+ * resets the sequence cache and per-call diagnostics. Read these first.
+ * No change to solver options, node labels or exact nullspace. */
+LIS_INT lis_solver_enrich_mfamg_basis(
+    LIS_MATRIX A,LIS_SOLVER solver,LIS_VECTOR correction,
+    LIS_INT iteration_budget,LIS_INT max_modes,LIS_REAL relative_tolerance);
+
+/* Try one previously certified correction in a serial MFAMG solve with CG,
+ * GMRES, FGMRES, GCRO-DR or FGCRO-DR.
+ * Requires 1..15 explicit columns. Zero disables either cost limit.
+ * A slow certified solve keeps x and restores the original basis. Numerical
+ * failure retries once from the original x. Check API and solver status. */
+#define LIS_MFAMG_TRIAL_SKIPPED  0
+#define LIS_MFAMG_TRIAL_ACCEPTED 1
+#define LIS_MFAMG_TRIAL_RESTORED 2
+#define LIS_MFAMG_TRIAL_RETRIED  3
+LIS_INT lis_solve_sequence_mfamg_trial(
+    LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_SOLVER solver,
+    LIS_VECTOR snapshot,LIS_REAL relative_tolerance,LIS_INT iteration_limit,
+    double seconds_limit,LIS_INT *outcome);
+
 /* Return the dimension of the exact right-nullspace currently bound. */
 LIS_INT lis_solver_get_nullspace_dim(
     LIS_SOLVER solver,

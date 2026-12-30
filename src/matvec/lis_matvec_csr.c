@@ -78,6 +78,19 @@ typedef struct lis_opencl_scope {
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
 
 /* Called by lis_finalize after the application has stopped its solves. */
+/* Accepted solves of this thread that took over the MFAMG hierarchy of an
+ * earlier one, unchanged and with new values. For tests. */
+static _Thread_local int lis_opencl_mfamg_kept_solves[2];
+void lis_opencl_mfamg_kept(int *unchanged,int *written)
+{ *unchanged=lis_opencl_mfamg_kept_solves[0];*written=lis_opencl_mfamg_kept_solves[1]; }
+void lis_opencl_mfamg_sa_forget(unsigned long long id)
+{
+#ifdef LIS_CL_CONTEXT_CACHE
+    lis_opencl_idle_forget_sa(id);
+#else
+    (void)id;
+#endif
+}
 void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); lis_opencl_fp32_finalize_cache(); }
 #ifndef USE_MPI
 /* Private per-thread witness for the strict integration test. Increment
@@ -226,6 +239,8 @@ void lis_opencl_solve_end(void *token)
     if (lis_opencl_suspended || !scope || scope != lis_opencl_current_scope) return;
     lis_opencl_current_scope = scope->previous;
     lis_opencl_report_spmv(&scope->state);
+    if(scope->state.profile.accepted && scope->state.amg.sa_kept)
+        ++lis_opencl_mfamg_kept_solves[scope->state.amg.sa_kept-1];
     lis_opencl_state_destroy(&scope->state);
 #ifndef USE_MPI
     lis_opencl_multi_destroy(&scope->multi);
@@ -244,27 +259,36 @@ extern int lis_opencl_mfamg_export(LIS_SOLVER,lis_opencl_mfamg_view *);
 extern int lis_opencl_mfamg_ilutp_children(LIS_SOLVER,LIS_SOLVER *,LIS_SOLVER *);
 extern int lis_opencl_half_ilu_export(LIS_PRECON,uint16_t ***,uint16_t ***,
                                       const int16_t **,const int16_t **);
-static int lis_opencl_krylov_requested(int method)
+/* With LIS_OPENCL=1 CG and FGMRES with smoothed-aggregation MFAMG run on the
+ * device without further switches. LIS_OPENCL=auto keeps its own rules. */
+static int lis_opencl_sa_default(LIS_SOLVER solver,int method)
+{
+    return solver && (method==0 || method==3) && solver->mfamg_smoothed_aggregation &&
+        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG && !lis_opencl_performance_auto();
+}
+static int lis_opencl_krylov_requested(LIS_SOLVER solver,int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
         method == 1 ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_GMRES");
     /* FP64 multi-device remains generic SpMV. FP32/mixed has its own
      * resident multi-device adapter and must pass independent certification. */
-    return lis_opencl_requested() && (enabled?!strcmp(enabled,"1"):lis_opencl_performance_auto()) &&
+    return lis_opencl_requested() && (enabled?!strcmp(enabled,"1"):
+        lis_opencl_performance_auto() || lis_opencl_sa_default(solver,method)) &&
         (!getenv("LIS_OPENCL_DEVICES") ||
          (lis_opencl_current_scope && lis_opencl_current_scope->precision>0));
 }
 
 /* Keep native initial/final certification and rejected trials on CPU. */
-static void lis_opencl_krylov_prepare(int method)
+static void lis_opencl_krylov_prepare(LIS_SOLVER solver,int method)
 {
-    if (lis_opencl_current_scope && lis_opencl_krylov_requested(method))
+    if (lis_opencl_current_scope && lis_opencl_krylov_requested(solver,method))
         lis_opencl_current_scope->cpu_only_spmv = 1;
 }
 
-void lis_opencl_cg_prepare(void) { lis_opencl_krylov_prepare(0); }
-void lis_opencl_bicgstab_prepare(void) { lis_opencl_krylov_prepare(1); }
-void lis_opencl_gmres_prepare(void) { lis_opencl_krylov_prepare(2); }
+void lis_opencl_cg_prepare(LIS_SOLVER solver) { lis_opencl_krylov_prepare(solver,0); }
+void lis_opencl_bicgstab_prepare(void) { lis_opencl_krylov_prepare(NULL,1); }
+void lis_opencl_gmres_prepare(LIS_SOLVER solver)
+{ lis_opencl_krylov_prepare(solver,solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES?3:2); }
 
 /* Opt-in measured rejection for serial, unpermuted FP64 ILU/ILUT.
  * Measure comparable triangular apply + SpMV + norm on both devices.
@@ -416,13 +440,13 @@ static const char *lis_opencl_block_spd_rejection(LIS_MATRIX A,const double *d)
 /* Called only after the native initial-residual helper succeeded. */
 /* MFAMG consumes the near-nullspace as its interpolation basis and no outer
  * two-level correction is built for it, so the exported hierarchy is the whole
- * preconditioner.  The device V-cycle is opt-in because on a small GPU it is
- * several times slower than the CPU one.  Any other owner of a near-nullspace
+ * preconditioner.  The device V-cycle is opt-in, except with smoothed
+ * aggregation, because on a small GPU it is several times slower than the CPU one.  Any other owner of a near-nullspace
  * stays on the CPU. */
-static int lis_opencl_near_nullspace_requested(void)
+static int lis_opencl_near_nullspace_requested(LIS_SOLVER solver)
 {
     const char *e=getenv("LIS_OPENCL_MFAMG_NEAR_NULLSPACE");
-    return e && !strcmp(e,"1");
+    return e?!strcmp(e,"1"):lis_opencl_sa_default(solver,0);
 }
 
 static int lis_opencl_near_nullspace_blocks(LIS_SOLVER solver)
@@ -430,7 +454,7 @@ static int lis_opencl_near_nullspace_blocks(LIS_SOLVER solver)
     return solver->near_nullspace_dim &&
         (solver->near_nullspace_balanced ||
          solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
-         !lis_opencl_near_nullspace_requested());
+         !lis_opencl_near_nullspace_requested(solver));
 }
 
 /* Why a requested resident Krylov trial cannot take this solve, or NULL. */
@@ -478,7 +502,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
      * the ordinary trial can publish its accepted residual history. */
     int basis_output=basis_explicit && solver->rhistory && (output==LIS_PRINT_OUT || output==LIS_PRINT_ALL);
     if(auto_precon && !strcmp(auto_precon,"0"))auto_precon=NULL;
-    if (!lis_opencl_krylov_requested(method) || !lis_opencl_current_scope) return 0;
+    if (!lis_opencl_krylov_requested(solver,method) || !lis_opencl_current_scope) return 0;
     {
         const char *why=lis_opencl_krylov_blocker(solver,r,method,basis_output);
         if(why) {
@@ -1197,7 +1221,8 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
        solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
        solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE ||
        solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
-       solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
+       (solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R &&
+        solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_B) ||
        solver->monitor || solver->convergence || solver->nullspace_dim ||
        solver->left_nullspace_dim || lis_opencl_near_nullspace_blocks(solver) ||
        solver->precision!=LIS_PRECISION_DOUBLE ||
@@ -1293,7 +1318,8 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
        solver->options[LIS_OPTIONS_ADDS] || solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
        solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE ||
        solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
-       solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
+       (solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R &&
+        solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_B) ||
        solver->monitor || solver->convergence || solver->nullspace_dim ||
        solver->left_nullspace_dim || lis_opencl_near_nullspace_blocks(solver) ||
        solver->precision!=LIS_PRECISION_DOUBLE || A->matrix_type!=LIS_MATRIX_CSR ||
@@ -1428,9 +1454,9 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
     return 1;
 }
-void lis_opencl_cg_prepare(void) { lis_opencl_mpi_prepare(0); }
+void lis_opencl_cg_prepare(LIS_SOLVER solver) { (void)solver;lis_opencl_mpi_prepare(0); }
 void lis_opencl_bicgstab_prepare(void) { lis_opencl_mpi_prepare(1); }
-void lis_opencl_gmres_prepare(void) { lis_opencl_mpi_prepare(2); }
+void lis_opencl_gmres_prepare(LIS_SOLVER solver) { (void)solver;lis_opencl_mpi_prepare(2); }
 int lis_opencl_try_cg(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,0); }
 int lis_opencl_try_bicgstab(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,1); }
 int lis_opencl_try_gmres(LIS_SOLVER s,LIS_VECTOR r,int flexible) { return lis_opencl_try_mpi_krylov(s,r,flexible?3:2); }
@@ -1472,7 +1498,8 @@ static int lis_opencl_try_mpi_recycle(LIS_SOLVER solver,LIS_VECTOR r,lis_opencl_
        precon==solver->precon->precon_type && (precon==LIS_PRECON_TYPE_NONE || precon==LIS_PRECON_TYPE_JACOBI) &&
        !solver->options[LIS_OPTIONS_ADDS] && solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
        solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE && !solver->options[LIS_OPTIONS_MAXITER_NO_IMP] &&
-       solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+       (solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R ||
+        solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B) &&
        !solver->monitor && !solver->convergence && !solver->nullspace_dim &&
        !solver->left_nullspace_dim && !solver->near_nullspace_dim && solver->precision==LIS_PRECISION_DOUBLE &&
        A->matrix_type==LIS_MATRIX_CSR && !A->is_splited && A->np>=A->n &&

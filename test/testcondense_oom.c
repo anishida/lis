@@ -80,6 +80,20 @@ int main(void){
     CHECK(lis_sc_build(&ref,&A,&blocks,LIS_SC_FULL,1e-13)==LIS_SC_OK);
     CHECK(equal_matrix(lis_sc_matrix(slot),lis_sc_matrix(ref)));
     lis_sc_free(ref);lis_sc_free(slot);
+    {
+        size_t nb=77,out_ptr[5]={9,9,9,9,9},out_dof[4]={9,9,9,9};
+        long failure;
+        lis_sc_status st=LIS_SC_OUT_OF_MEMORY;
+        for(failure=0;failure<20;failure++){
+            lis_sc_test_fail_after(failure);
+            st=lis_sc_find_blocks(&A,1,4,&nb,out_ptr,out_dof);
+            lis_sc_test_fail_after(-1);
+            if(st==LIS_SC_OK)break;
+            CHECK(st==LIS_SC_OUT_OF_MEMORY);
+            CHECK(nb==77 && out_ptr[0]==9 && out_dof[0]==9);
+        }
+        CHECK(st==LIS_SC_OK && failure==5 && nb!=77);
+    }
     printf("condensation allocator faults: %d assertions, 0 failures\n",checked);
     return 0;
 }

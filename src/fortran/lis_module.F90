@@ -303,6 +303,8 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
   & LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
   & LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP = 3
+INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
+  & LIS_SEQUENCE_PRECON_REFRESH_MFAMG_FEEDBACK = 4
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MATRIX_ASSEMBLING = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MATRIX_CSR = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MATRIX_CSC = 2
@@ -458,6 +460,10 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_TZ = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RX = 3
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RY = 4
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_AMG_DOF_RZ = 5
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_SKIPPED = 0
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_ACCEPTED = 1
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_RESTORED = 2
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_RETRIED = 3
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_ESOLVER_SELECT_ASCENDING_REAL = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_ESOLVER_SELECT_POSITIVE_REAL = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_SOLVER_CAP_FLEXIBLE_PRECON = 1
@@ -474,6 +480,8 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
   & LIS_NULLSPACE_CONFIG_NEAR_PRECISION = 16
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_OFF = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_AUTO_V2 = 1
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_AUTO_V3 = 2
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_AUTO_V4 = 3
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_ANALYSIS_UNKNOWN = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC ::&
   & LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE = 1
@@ -485,68 +493,84 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_CONTACT_OTHER = 3
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_KEEP = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_MFAMG = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_CA_MFAMG = 2
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_FEA_PROFILE_MFAMG_SA = 3
 
 !----------------------------------------------------------------------------
 !                                                             Opaque handles
 !----------------------------------------------------------------------------
 
 TYPE, BIND(C), PUBLIC :: LIS_VECTOR
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_VECTOR
 
 TYPE, BIND(C), PUBLIC :: LIS_MATRIX
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_MATRIX
 
 TYPE, BIND(C), PUBLIC :: LIS_PRECON
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_PRECON
 
 TYPE, BIND(C), PUBLIC :: LIS_SOLVER
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_SOLVER
 
 TYPE, BIND(C), PUBLIC :: LIS_ESOLVER
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_ESOLVER
 
 TYPE, BIND(C), PUBLIC :: LIS_CSR_AFFINE
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_CSR_AFFINE
 
 TYPE, BIND(C), PUBLIC :: LIS_STRUCTURAL_REUSE
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_STRUCTURAL_REUSE
 
 TYPE, BIND(C), PUBLIC :: LIS_GESOLVE_MATRIX_SESSION
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_GESOLVE_MATRIX_SESSION
 
 TYPE, BIND(C), PUBLIC :: LIS_MATRIX_CSR_CACHE
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_MATRIX_CSR_CACHE
 
 TYPE, BIND(C), PUBLIC :: LIS_MATRIX_AUTO_SESSION
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_MATRIX_AUTO_SESSION
 
 TYPE, BIND(C), PUBLIC :: LIS_MATRIX_AFFINE2_SESSION
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_MATRIX_AFFINE2_SESSION
 
 TYPE, BIND(C), PUBLIC :: LIS_SPLIT_AUTO_SESSION
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_SPLIT_AUTO_SESSION
 
 TYPE, BIND(C), PUBLIC :: LIS_SPARSE_REAL64_VIEW
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_SPARSE_REAL64_VIEW
 
 TYPE, BIND(C), PUBLIC :: LIS_SPARSE_AUTO_SESSION
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_SPARSE_AUTO_SESSION
 
 TYPE, BIND(C), PUBLIC :: LIS_FEA_AP_SESSION
+  PRIVATE
   TYPE(C_PTR) :: ptr = C_NULL_PTR
 END TYPE LIS_FEA_AP_SESSION
 
@@ -950,6 +974,7 @@ END INTERFACE
 PUBLIC :: lis_initialize
 PUBLIC :: lis_vector_create, lis_vector_duplicate, lis_vector_destroy
 PUBLIC :: lis_vector_get_range, lis_vector_set_external
+PUBLIC :: lis_vector_is_null, lis_matrix_is_null, lis_solver_is_null
 PUBLIC :: lis_matrix_create, lis_matrix_destroy, lis_matrix_get_range
 PUBLIC :: lis_matrix_set_blocksize, lis_matrix_import_csr
 PUBLIC :: lis_matrix_set_csr, lis_matrix_set_csr_values_external
@@ -999,7 +1024,6 @@ PUBLIC :: lis_vector_unset
 PUBLIC :: lis_vector_print
 PUBLIC :: lis_vector_scatter
 PUBLIC :: lis_vector_gather
-PUBLIC :: lis_vector_is_null
 PUBLIC :: lis_vector_swap
 PUBLIC :: lis_vector_copy
 PUBLIC :: lis_vector_axpy
@@ -1144,6 +1168,7 @@ PUBLIC :: lis_solver_set_sequence_mfamg_adaptive
 PUBLIC :: lis_solver_get_sequence_precon_max_age
 PUBLIC :: lis_solver_get_sequence_precon_age
 PUBLIC :: lis_solver_get_rhistory
+PUBLIC :: lis_solver_set_eisenstat_walker
 PUBLIC :: lis_solver_set_option
 PUBLIC :: lis_solver_set_optionC
 PUBLIC :: lis_solver_set_matrix
@@ -1227,6 +1252,7 @@ PUBLIC :: CHKERR
 PUBLIC :: lis_memory_set_payload_limit
 PUBLIC :: lis_memory_get_payload_stats
 PUBLIC :: lis_matrix_connected_components
+PUBLIC :: lis_matrix_find_node_groups
 PUBLIC :: lis_matrix_diagnose_singularity_v1
 PUBLIC :: lis_matrix_materialize_csr_owned
 PUBLIC :: lis_matrix_materialize_csr_cached
@@ -1325,6 +1351,13 @@ PUBLIC :: lis_solver_classify_component_nullspace_candidates
 PUBLIC :: lis_solver_prepare_amg_coarse_basis
 PUBLIC :: lis_solver_prepare_amg_coarse_basis_ex
 PUBLIC :: lis_solver_prepare_amg_rigid_body_basis
+PUBLIC :: lis_solver_prepare_amg_curved_shell_basis
+PUBLIC :: lis_solver_predict_newton
+PUBLIC :: lis_solver_recycle_mfamg_basis
+PUBLIC :: lis_solver_tune_mfamg
+PUBLIC :: lis_solver_prepare_amg_shell_basis
+PUBLIC :: lis_solver_enrich_mfamg_basis
+PUBLIC :: lis_solve_sequence_mfamg_trial
 PUBLIC :: lis_solver_get_nullspace_dim
 PUBLIC :: lis_solver_copy_nullspace_vector
 PUBLIC :: lis_solver_build_nullspace_lift
@@ -1626,12 +1659,12 @@ INTERFACE
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_vector_gather
 
-  FUNCTION lis_vector_is_null(v) &
+  FUNCTION c_lis_vector_is_null(v) &
     RESULT(ans) BIND(C, NAME="lis_vector_is_null")
     IMPORT
     TYPE(LIS_VECTOR), VALUE :: v
     INTEGER(LIS_INT) :: ans
-  END FUNCTION lis_vector_is_null
+  END FUNCTION c_lis_vector_is_null
 
   FUNCTION lis_vector_swap(vsrc, vdst) &
     RESULT(ans) BIND(C, NAME="lis_vector_swap")
@@ -3130,6 +3163,20 @@ INTERFACE
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_get_rhistory
 
+  FUNCTION lis_solver_set_eisenstat_walker(solver, fnorm, previous_norm, &
+      previous_eta, eta_min, eta_max, eta) &
+    RESULT(ans) BIND(C, NAME="lis_solver_set_eisenstat_walker")
+    IMPORT
+    TYPE(LIS_SOLVER), VALUE :: solver
+    REAL(C_DOUBLE), VALUE :: fnorm
+    REAL(C_DOUBLE), VALUE :: previous_norm
+    REAL(C_DOUBLE), VALUE :: previous_eta
+    REAL(C_DOUBLE), VALUE :: eta_min
+    REAL(C_DOUBLE), VALUE :: eta_max
+    REAL(C_DOUBLE), INTENT(OUT) :: eta
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_set_eisenstat_walker
+
   FUNCTION c_lis_solver_set_option(text, solver) &
     RESULT(ans) BIND(C, NAME="lis_solver_set_option")
     IMPORT
@@ -4002,6 +4049,18 @@ INTERFACE
     INTEGER(LIS_INT), INTENT(OUT) :: component_count
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_matrix_connected_components
+
+  FUNCTION lis_matrix_find_node_groups(A, block, node, max_size, group, size) &
+    RESULT(ans) BIND(C, NAME="lis_matrix_find_node_groups")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    INTEGER(LIS_INT), VALUE :: block
+    INTEGER(LIS_INT), OPTIONAL, INTENT(IN) :: node(*)
+    INTEGER(LIS_INT), VALUE :: max_size
+    INTEGER(LIS_INT), INTENT(INOUT) :: group(*)
+    INTEGER(LIS_INT), INTENT(OUT) :: size
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_matrix_find_node_groups
 
   FUNCTION lis_matrix_diagnose_singularity_v1(A, graph_drop, exact_tol, &
       near_tol, small_tol, labels, flags, components, report) &
@@ -5006,6 +5065,112 @@ INTERFACE
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_prepare_amg_rigid_body_basis
 
+  FUNCTION lis_solver_prepare_amg_curved_shell_basis(A, solver, node_count, &
+      xyz, equation_node, dof_class, normals, offsets, reference_xyz, &
+      relative_tolerance, diagnostics) &
+    RESULT(ans) BIND(C, NAME="lis_solver_prepare_amg_curved_shell_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(C_INT64_T), VALUE :: node_count
+    REAL(C_DOUBLE), INTENT(IN) :: xyz(*)
+    INTEGER(C_INT64_T), INTENT(IN) :: equation_node(*)
+    INTEGER(C_INT32_T), INTENT(IN) :: dof_class(*)
+    REAL(C_DOUBLE), INTENT(IN) :: normals(*)
+    REAL(C_DOUBLE), INTENT(IN) :: offsets(*)
+    REAL(C_DOUBLE), OPTIONAL, INTENT(IN) :: reference_xyz(*)
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_prepare_amg_curved_shell_basis
+
+  FUNCTION lis_solver_predict_newton(A, b, x, previous, older, choice) &
+    RESULT(ans) BIND(C, NAME="lis_solver_predict_newton")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_VECTOR), VALUE :: b
+    TYPE(LIS_VECTOR), VALUE :: x
+    TYPE(LIS_VECTOR), VALUE :: previous
+    TYPE(LIS_VECTOR), VALUE :: older
+    INTEGER(LIS_INT), INTENT(OUT) :: choice
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_predict_newton
+
+  FUNCTION lis_solver_recycle_mfamg_basis(A, solver, max_modes, &
+      relative_tolerance, added) &
+    RESULT(ans) BIND(C, NAME="lis_solver_recycle_mfamg_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), VALUE :: max_modes
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    INTEGER(LIS_INT), INTENT(OUT) :: added
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_recycle_mfamg_basis
+
+  FUNCTION lis_solver_tune_mfamg(first, second, b, solver, min_modes, &
+      max_degree, modes, degree, refresh) &
+    RESULT(ans) BIND(C, NAME="lis_solver_tune_mfamg")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: first
+    TYPE(LIS_MATRIX), VALUE :: second
+    TYPE(LIS_VECTOR), VALUE :: b
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), VALUE :: min_modes
+    INTEGER(LIS_INT), VALUE :: max_degree
+    INTEGER(LIS_INT), INTENT(OUT) :: modes
+    INTEGER(LIS_INT), INTENT(OUT) :: degree
+    INTEGER(LIS_INT), INTENT(OUT) :: refresh
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_tune_mfamg
+
+  FUNCTION lis_solver_prepare_amg_shell_basis(A, solver, node_count, xyz, &
+      equation_node, dof_class, reference_xyz, normal, relative_tolerance, &
+      diagnostics) &
+    RESULT(ans) BIND(C, NAME="lis_solver_prepare_amg_shell_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(C_INT64_T), VALUE :: node_count
+    REAL(C_DOUBLE), INTENT(IN) :: xyz(*)
+    INTEGER(C_INT64_T), INTENT(IN) :: equation_node(*)
+    INTEGER(C_INT32_T), INTENT(IN) :: dof_class(*)
+    REAL(C_DOUBLE), OPTIONAL, INTENT(IN) :: reference_xyz(*)
+    REAL(C_DOUBLE), INTENT(IN) :: normal(*)
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    TYPE(LIS_AMG_BASIS_DIAGNOSTICS), INTENT(OUT) :: diagnostics
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_prepare_amg_shell_basis
+
+  FUNCTION lis_solver_enrich_mfamg_basis(A, solver, correction, &
+      iteration_budget, max_modes, relative_tolerance) &
+    RESULT(ans) BIND(C, NAME="lis_solver_enrich_mfamg_basis")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    TYPE(LIS_VECTOR), VALUE :: correction
+    INTEGER(LIS_INT), VALUE :: iteration_budget
+    INTEGER(LIS_INT), VALUE :: max_modes
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_enrich_mfamg_basis
+
+  FUNCTION lis_solve_sequence_mfamg_trial(A, b, x, solver, snapshot, &
+      relative_tolerance, iteration_limit, seconds_limit, outcome) &
+    RESULT(ans) BIND(C, NAME="lis_solve_sequence_mfamg_trial")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_VECTOR), VALUE :: b
+    TYPE(LIS_VECTOR), VALUE :: x
+    TYPE(LIS_SOLVER), VALUE :: solver
+    TYPE(LIS_VECTOR), VALUE :: snapshot
+    REAL(LIS_REAL), VALUE :: relative_tolerance
+    INTEGER(LIS_INT), VALUE :: iteration_limit
+    REAL(C_DOUBLE), VALUE :: seconds_limit
+    INTEGER(LIS_INT), INTENT(OUT) :: outcome
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solve_sequence_mfamg_trial
+
   FUNCTION lis_solver_get_nullspace_dim(solver, nvec) &
     RESULT(ans) BIND(C, NAME="lis_solver_get_nullspace_dim")
     IMPORT
@@ -5533,6 +5698,15 @@ FUNCTION lis_vector_destroy(vec) RESULT(ierr)
   vec%ptr = C_NULL_PTR
 END FUNCTION lis_vector_destroy
 
+!> LIS_TRUE if v is not created, is destroyed, or has no size yet
+FUNCTION lis_vector_is_null(v) RESULT(ans)
+  TYPE(LIS_VECTOR), INTENT(IN) :: v
+  INTEGER(LIS_INT) :: ans
+
+  ans = LIS_TRUE
+  IF (C_ASSOCIATED(v%ptr)) ans = c_lis_vector_is_null(v)
+END FUNCTION lis_vector_is_null
+
 !> 1-based; the local rows are is, ..., ie-1
 FUNCTION lis_vector_get_range(v, is, ie) RESULT(ierr)
   TYPE(LIS_VECTOR), INTENT(IN) :: v
@@ -5573,6 +5747,15 @@ FUNCTION lis_matrix_destroy(A) RESULT(ierr)
   IF (C_ASSOCIATED(A%ptr)) ierr = c_lis_matrix_destroy(A)
   A%ptr = C_NULL_PTR
 END FUNCTION lis_matrix_destroy
+
+!> LIS_TRUE if A is not created or is destroyed. Not in the C API.
+FUNCTION lis_matrix_is_null(A) RESULT(ans)
+  TYPE(LIS_MATRIX), INTENT(IN) :: A
+  INTEGER(LIS_INT) :: ans
+
+  ans = LIS_TRUE
+  IF (C_ASSOCIATED(A%ptr)) ans = LIS_FALSE
+END FUNCTION lis_matrix_is_null
 
 !> 1-based; the local rows are is, ..., ie-1
 FUNCTION lis_matrix_get_range(A, is, ie) RESULT(ierr)
@@ -5788,6 +5971,15 @@ FUNCTION lis_solver_destroy(solver) RESULT(ierr)
   IF (C_ASSOCIATED(solver%ptr)) ierr = c_lis_solver_destroy(solver)
   solver%ptr = C_NULL_PTR
 END FUNCTION lis_solver_destroy
+
+!> LIS_TRUE if solver is not created or is destroyed. Not in the C API.
+FUNCTION lis_solver_is_null(solver) RESULT(ans)
+  TYPE(LIS_SOLVER), INTENT(IN) :: solver
+  INTEGER(LIS_INT) :: ans
+
+  ans = LIS_TRUE
+  IF (C_ASSOCIATED(solver%ptr)) ans = LIS_FALSE
+END FUNCTION lis_solver_is_null
 
 FUNCTION lis_esolver_destroy(esolver) RESULT(ierr)
   TYPE(LIS_ESOLVER), INTENT(INOUT) :: esolver

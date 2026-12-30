@@ -89,11 +89,14 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     bytes=(size_t)n*sizeof(cl_double);
     candidate=malloc(bytes);
     if (!candidate) goto done;
-    for (i=0;i<3;++i)
-        if (!lis_opencl_reserve(s,i,sizes[i])) goto done;
-    if (!lis_opencl_upload_matrix(s,0,ptr) ||
-        !lis_opencl_upload_matrix(s,1,idx) ||
-        !lis_opencl_upload_matrix(s,2,val)) goto done;
+    s->amg.sa_scale=bnrm;
+    if(spmv_tune || !lis_opencl_sa_serves(s,n)) {
+        for (i=0;i<3;++i)
+            if (!lis_opencl_reserve(s,i,sizes[i])) goto done;
+        if (!lis_opencl_upload_matrix(s,0,ptr) ||
+            !lis_opencl_upload_matrix(s,1,idx) ||
+            !lis_opencl_upload_matrix(s,2,val)) goto done;
+    }
     for (i=0;i<count;++i) {
         v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
         if (err!=CL_SUCCESS || !v[i]) goto done;
