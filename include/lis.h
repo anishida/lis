@@ -1911,6 +1911,19 @@ extern LIS_INT lis_vector_export_real64_tolerant(
         extern LIS_INT lis_solve_sequence_block(
             LIS_MATRIX A, LIS_INT nrhs, LIS_VECTOR b[], LIS_VECTOR x[],
             LIS_SOLVER solver, LIS_INT *iterations, LIS_REAL relative_residual[]);
+        /* Linear buckling: the smallest positive factors with (K+factor*G)x=0,
+         * ascending. K: SPD stiffness; G: symmetric geometric stiffness of the
+         * reference load, any sign. G=-M gives the squares of the lowest natural
+         * frequencies. solver holds the options and near-nullspace for K, with
+         * -p mfamg -mfamg_smoothed_aggregation. x: start vectors or zero, on
+         * return K-orthonormal modes. residual: estimated relative error of the
+         * modes in the energy norm. Statuses as for lis_solve().
+         * See doc/buckling.md. */
+        #define LIS_BUCKLING_MAX_MODES 12
+        extern LIS_INT lis_gesolve_buckling(
+            LIS_MATRIX K, LIS_MATRIX G, LIS_INT nmodes, LIS_VECTOR x[], LIS_SOLVER solver,
+            LIS_INT maxiter, LIS_REAL tol, LIS_SCALAR factor[], LIS_REAL residual[],
+            LIS_INT *iterations);
         /* Unpreconditioned block CG for real SPD systems. All diagnostics
          * are caller-owned; scalar_steps and relative_residual have nrhs entries.
          * A rejected opt-in OpenCL trial leaves the original iterate and full

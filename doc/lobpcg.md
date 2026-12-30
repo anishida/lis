@@ -96,8 +96,8 @@ Workspace contains at most 11*nmodes+1 vectors and small dense
 arrays. No allocations are introduced inside the new iteration
 itself beyond any existing matrix/vector helpers. No new dependency,
 scalar eigensolver dispatch change or struct ABI change. MPI,
-complex, generalized indefinite mass/buckling pencils and extended
-precision are outside the initial scope. No performance guarantee.
+complex, an indefinite B and extended precision are outside the initial
+scope. For buckling see `buckling.md`. No performance guarantee.
 
 The native projected-eigen regression adds a 24-row generalized
 tridiagonal pencil with nonidentity mass and analytic eigenvalues,

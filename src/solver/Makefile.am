@@ -22,7 +22,7 @@ lis_solver_qmr.c \
 lis_solver_sor.c      
 
 
-EXTRA_DIST = lis_solve_sequence_block.inc lis_solve_block_kernel.inc
+EXTRA_DIST = lis_solve_sequence_block.inc lis_solve_block_kernel.inc lis_solve_modes.inc lis_solve_modes_kernel.inc
 
 AM_CFLAGS = -I$(top_srcdir)/include
 CLEANFILES = *.il

@@ -53,12 +53,13 @@ typedef struct {
     else lis_sb_##name##_16 args; } while(0)
 
 /* From the Gram matrix of p the matrix a with orthonormal p*a, by Cholesky with
- * pivoting of the scaled columns. Dependent columns are dropped; returns how many
- * are left, in front. a is w x w, unused columns are zero. */
-static int lis_sb_basis(int w,const double *gram,double *a)
+ * pivoting of the scaled columns. Columns that depend on others up to a squared
+ * sine of drop are left out; returns how many remain, in front. a is w x w, unused columns are zero. */
+#define LIS_SB_DIM (3*LIS_SB_MAX)
+static int lis_sb_basis(int w,const double *gram,double *a,double drop)
 {
-    double g[LIS_SB_MAX*LIS_SB_MAX],d[LIS_SB_MAX],l[LIS_SB_MAX*LIS_SB_MAX]={0};
-    int at[LIS_SB_MAX],i,j,k,m;
+    double g[LIS_SB_DIM*LIS_SB_DIM],d[LIS_SB_DIM],l[LIS_SB_DIM*LIS_SB_DIM]={0};
+    int at[LIS_SB_DIM],i,j,k,m;
     memset(a,0,(size_t)w*w*sizeof(double));
     for(i=0;i<w;++i) { at[i]=i;d[i]=gram[i*w+i]>0?1/sqrt(gram[i*w+i]):0; }
     for(i=0;i<w;++i) for(j=0;j<w;++j) g[i*w+j]=.5*(gram[i*w+j]+gram[j*w+i])*d[i]*d[j];
@@ -70,7 +71,7 @@ static int lis_sb_basis(int w,const double *gram,double *a)
             for(k=0;k<m;++k) s-=l[at[i]*w+k]*l[at[i]*w+k];
             if(s>best) { best=s;b=i; }
         }
-        if(b<0 || !(best>1e-11)) break;
+        if(b<0 || !(best>drop)) break;
         k=at[m];at[m]=at[b];at[b]=k;
         l[at[m]*w+m]=sqrt(best);
         for(i=m+1;i<w;++i) {
@@ -161,7 +162,7 @@ static LIS_INT lis_sb_run(lis_sb *t,void *precon,double tol,LIS_INT maxiter,
             }
             LIS_SB_CALL(t,extend,(t,first?NULL:a));
             first=0;
-            m=lis_sb_basis(w,t->sum,a);
+            m=lis_sb_basis(w,t->sum,a,1e-11);
             if(!m) { status=LIS_BREAKDOWN;break; }
             LIS_SB_CALL(t,rotate,(t,a));
             LIS_SB_CALL(t,direction,(t));
