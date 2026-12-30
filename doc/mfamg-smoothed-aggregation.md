@@ -94,7 +94,9 @@ relative residual 1e-8, median of three runs, setup included:
 The groups are also kept whole in the coarsening: a wall is aggregated like a
 surface, by the couplings between the sums over its groups, and the inverses of
 the groups smooth the interpolation. A refresh with new values may split groups but
-not join others, because the pattern of the interpolation is kept. The products
+not join others, because the pattern of the interpolation is kept. The temporary
+quotient matrix is allocated for its counted pattern, not for the full number
+of fine-grid blocks. The products
 with the blocks of 3, 6 and 12 unknowns on the coarse levels are unrolled.
 
 Cylinders of quadratic bricks with reduced integration (20 nodes, 2x2x2 points)
