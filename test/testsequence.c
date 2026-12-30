@@ -11,6 +11,7 @@
 
 #include <stdio.h>
 #include <math.h>
+#include <string.h>
 
 static int create_count = 0;
 static int destroy_count = 0;
