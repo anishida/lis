@@ -1,3 +1,63 @@
+# Several right-hand sides for one matrix
+
+## With multigrid: lis_solve_sequence_block
+
+Load cases, such as weight, pressure, temperature and wind on a pipe, share the
+stiffness matrix. This call solves them together, with the options, the
+near-nullspace and the persistent preconditioner of `lis_solve_sequence`:
+
+```c
+LIS_INT iterations, status;
+LIS_REAL residual[6];
+lis_solver_set_option("-i cg -p mfamg -mfamg_block_size 3 "
+                      "-mfamg_smoothed_aggregation 2 -tol 1e-8", solver);
+lis_solver_set_near_nullspace(solver, 6, modes);
+err = lis_solve_sequence_block(A, 6, b, x, solver, &iterations, residual);
+lis_solver_get_status(solver, &status);
+```
+
+`x` holds the initial guesses; one that is worse than zero is replaced by zero. Every
+column has to reach `||b-Ax|| <= tol*||b||`, or `||Ax|| <= tol` for b=0,
+whatever `-conv_cond` says. The residuals are computed from A. As with `lis_solve`,
+the return value reports errors and the solver status convergence. `iterations`
+is the largest count of any column.
+
+The block method needs CG, MFAMG with smoothed aggregation, unscaled real FP64 CSR
+in one process, 32-bit indices and the default refresh policy. The matrix must be
+symmetric positive definite. Other settings are solved one after another with
+`lis_solve_sequence`, so the call may always be used; the tolerance then has the
+meaning set by `-conv_cond`. More than 16 columns are solved in groups of 16. The
+block method runs on the CPU, also with OpenCL enabled.
+
+It is the breakdown-free block CG of Ji and Li (BIT 57, 2017): search directions
+are orthogonalized in every step and dependent ones are dropped. Equal, zero and
+linearly dependent right-hand sides or very different load magnitudes need no
+special care. The gain comes from one pass over the matrix and the hierarchy for
+all columns; with multigrid the iteration count hardly falls. Vectors are
+stored for 2, 4, 8, 12 or 16 columns, so 5 or 6 cost nearly as much as 8. Memory: 5
+vectors per column, and 4 in the precision of the cycle.
+
+Generated cylinders of 20-node bricks, degree 2, six rigid body modes, 1e-8,
+`-projected_maxiter 0`, 2 threads, one run each. Different loads (pressure, weight,
+lateral, thermal, torsion and variations); times include one setup and are compared
+with one call of `lis_solve_sequence` per load, which reuses the hierarchy.
+
+| model | loads | one by one | together |
+|---|---|---|---|
+| R/t 1, 6 elements through the wall, n=41472 | 4 | 121 it, 2.0 s | 31 it, 1.1 s |
+| | 12 | 353 it, 4.9 s | 30 it, 1.9 s |
+| R/t 50, 2 elements, n=67584 | 2 | 250 it, 4.5 s | 121 it, 3.6 s |
+| | 4 | 383 it, 9.2 s | 130 it, 4.2 s |
+| | 8 | 867 it, 17.4 s | 137 it, 7.4 s |
+| | 12 | 1267 it, 28.5 s | 135 it, 10.1 s |
+| R/t 50, 1 element, n=96768 | 6 | 673 it, 14.3 s | 116 it, 8.1 s |
+
+"One by one" counts the iterations of all loads. A thermal load of a long, slender
+pipe stopped near 1e-7 in both ways (7.5e-8 and up to 2.1e-7), the limit of
+its conditioning.
+
+Regression: `test/testsequenceblock.c`.
+
 # Native block conjugate gradient (CG)
 
 This typed, opt-in API solves several systems with the same real SPD

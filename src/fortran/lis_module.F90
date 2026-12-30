@@ -1192,6 +1192,7 @@ PUBLIC :: lis_solver_set_option
 PUBLIC :: lis_solver_set_optionC
 PUBLIC :: lis_solver_set_matrix
 PUBLIC :: lis_solve
+PUBLIC :: lis_solve_sequence_block
 PUBLIC :: lis_solve_block_cg
 PUBLIC :: lis_solve_block_pcg_diag
 PUBLIC :: lis_solve_block_fgmres
@@ -3241,6 +3242,20 @@ INTERFACE
     TYPE(LIS_SOLVER), VALUE :: solver
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solve
+
+  FUNCTION lis_solve_sequence_block(A, nrhs, b, x, solver, iterations, &
+      relative_residual) &
+    RESULT(ans) BIND(C, NAME="lis_solve_sequence_block")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    INTEGER(LIS_INT), VALUE :: nrhs
+    TYPE(LIS_VECTOR), INTENT(IN) :: b(*)
+    TYPE(LIS_VECTOR), INTENT(IN) :: x(*)
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(LIS_INT), INTENT(OUT) :: iterations
+    REAL(LIS_REAL), INTENT(INOUT) :: relative_residual(*)
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solve_sequence_block
 
   FUNCTION lis_solve_block_cg(A, nrhs, b, x, maxiter, tol, block_steps, &
       scalar_steps, relative_residual) &
