@@ -147,6 +147,7 @@ extern void lis_precon_operator_row_source_destroy(
 	extern LIS_INT lis_precon_mfamg_sa_local_rows(LIS_PRECON precon);
 	/* Internal: cycles for w interleaved vectors, w 2, 4, 8, 12 or 16. */
 	extern LIS_INT lis_precon_mfamg_block_create(LIS_PRECON precon,LIS_INT n,LIS_INT w,void **block);
+	extern LIS_INT lis_precon_mfamg_block_upgrade(void **block);
 	extern void lis_precon_mfamg_block_apply(void *block,const LIS_SCALAR *b,LIS_SCALAR *x);
 	extern void lis_precon_mfamg_block_free(void *block);
 	/* Internal: smoothed aggregation for the leading block of a system. */

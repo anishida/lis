@@ -142,11 +142,13 @@ done:
 static int cycles(const char *more,double springs,double tol)
 {
     static const int width[]={2,4,8,12,16};
-    problem q;
+    problem q,ref={0};
     double *in=NULL,*out=NULL;
     void *block=NULL;
     int i,j,k,ok=0;
     CHECK(problem_new(&q,springs,0,more) && solve(&q,1,60,"cycle"));
+    if(!more && springs==1e4)
+        CHECK(problem_new(&ref,springs,0,"-mfamg_sa_fp32 0") && solve(&ref,1,60,"FP64 reference"));
     in=malloc(16*N*sizeof(double));out=malloc(16*N*sizeof(double));
     CHECK(in && out);
     for(k=0;k<5;++k) {
@@ -162,13 +164,30 @@ static int cycles(const char *more,double springs,double tol)
             for(i=0;i<N;++i) { gap=fmax(gap,fabs(out[i*w+j]-q.x[0]->value[i]));size=fmax(size,fabs(q.x[0]->value[i])); }
             CHECK(gap<=tol*size);
         }
+        if(!more && springs==1e4) {
+            CHECK(lis_precon_mfamg_block_upgrade(&block)==LIS_SUCCESS);
+            lis_precon_mfamg_block_apply(block,in,out);
+            for(j=0;j<w;++j) {
+                double gap=0,size=0;
+                for(i=0;i<N;++i) ref.r->value[i]=in[i*w+j];
+                ref.s->precon=ref.s->sequence_precon;
+                CHECK(!lis_psolve(ref.s,ref.r,ref.x[0]));
+                for(i=0;i<N;++i) {
+                    CHECK(isfinite(out[i*w+j]));
+                    gap=fmax(gap,fabs(out[i*w+j]-ref.x[0]->value[i]));
+                    size=fmax(size,fabs(ref.x[0]->value[i]));
+                }
+                CHECK(gap<=1e-9*size);
+            }
+            CHECK(lis_precon_mfamg_block_upgrade(&block)==LIS_ERR_NOT_IMPLEMENTED);
+        } else CHECK(lis_precon_mfamg_block_upgrade(&block)==LIS_ERR_NOT_IMPLEMENTED);
         lis_precon_mfamg_block_free(block);block=NULL;
     }
     CHECK(lis_precon_mfamg_block_create(q.s->sequence_precon,N,3,&block)==LIS_ERR_NOT_IMPLEMENTED);
     ok=1;
 done:
     lis_precon_mfamg_block_free(block);free(in);free(out);
-    problem_free(&q);
+    problem_free(&q);problem_free(&ref);
     return ok;
 }
 /* Extreme load magnitudes and a one-column tail must keep the block
@@ -289,7 +308,9 @@ int main(int argc,char **argv)
     ok=solves("-i gmres -p ilut",0);        /* one after another */
 #ifndef _LONG__LONG
     ok&=solves(NULL,0) & solves("-mfamg_sa_fp32 0 -mfamg_smoothed_aggregation 3",0) & solves(NULL,1e4);
-    ok&=cycles("-mfamg_sa_fp32 0",0,1e-12) & cycles("-mfamg_sa_fp32 1",0,2e-5) & cycles(NULL,1e4,1e-9);
+    ok&=cycles("-mfamg_sa_fp32 0",0,1e-12) & cycles("-mfamg_sa_fp32 1",0,2e-5) &
+        cycles("-mfamg_sa_fp32 0",1e4,1e-9);
+    ok&=cycles(NULL,1e4,2e-3);
     ok&=indefinite() & extreme_loads() & invalid_columns();
 #ifdef _OPENMP
     if(omp_get_max_threads()>1) ok&=reduced_team();

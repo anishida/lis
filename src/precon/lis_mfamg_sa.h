@@ -24,6 +24,7 @@ typedef struct {
     int *at;               /* level node -> zone node, -1 outside */
     int *ptr,*idx;         /* columns of L below the diagonal */
     double *val,*dinv,*w;  /* blocks of L, inverse blocks of D, work vector */
+    double stiff;          /* largest coupling over the softest stiffness of its node */
 } lis_sa_zone;
 /* Small groups of tightly coupled nodes, such as those through a thin wall,
  * and the explicit inverses of their submatrices. */
@@ -61,6 +62,7 @@ typedef struct {
     double *inv;           /* its explicit inverse, row-major */
     lis_sa_values_s *single; /* binary32 copy for the native cycle, or NULL */
     float *inv_s;          /* inv in binary32, with single */
+    int rounding;          /* the method tolerates binary32 with a contact zone */
     int want_single;       /* make the copy when the native cycle first runs */
     int sequence;          /* belongs to lis_solve_sequence(): worth keeping on a device */
     double complexity;

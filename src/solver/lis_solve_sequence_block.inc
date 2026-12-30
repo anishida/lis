@@ -120,13 +120,13 @@ static void lis_sb_solve(int w,int m,const double *h,double *c)
     for(i=m*w;i<w*w;++i) c[i]=0;
 }
 
-static LIS_INT lis_sb_run(lis_sb *t,void *precon,double tol,LIS_INT maxiter,
+static LIS_INT lis_sb_run(lis_sb *t,void **precon,double tol,LIS_INT maxiter,
     LIS_INT *iterations,LIS_REAL rel[])
 {
     const int w=t->w;
     double a[LIS_SB_MAX*LIS_SB_MAX],h[LIS_SB_MAX*LIS_SB_MAX],goal=tol;
     LIS_INT i,status=LIS_MAXITER;
-    int e,m,done,restarts=0;
+    int e,m,done,restarts=0,upgraded=0;
     *iterations=0;
     for(e=0;e<t->nrhs;++e) rel[e]=NAN;
     /* Scale each RHS by a power of two. This avoids overflow/underflow
@@ -183,10 +183,16 @@ static LIS_INT lis_sb_run(lis_sb *t,void *precon,double tol,LIS_INT maxiter,
         }
         if(!isfinite(worst)) return LIS_BREAKDOWN;
         if(worst<=tol) return LIS_SUCCESS;
-        if(*iterations>=maxiter || status==LIS_BREAKDOWN) return status;
-        if(restarts++>3) return LIS_BREAKDOWN;      /* beyond the attainable accuracy */
+        if(*iterations>=maxiter) return status;
+        if(status==LIS_BREAKDOWN || restarts++>3) {
+            /* Mixed contact cycles can reach a rounding floor. Restart once
+             * with FP64, from the certified residual and remaining budget. */
+            if(upgraded || lis_precon_mfamg_block_upgrade(precon)!=LIS_SUCCESS)
+                return LIS_BREAKDOWN;
+            upgraded=1;restarts=1;status=LIS_MAXITER;goal=tol;
+        }
         for(;;) {
-            lis_precon_mfamg_block_apply(precon,t->r,t->z);
+            lis_precon_mfamg_block_apply(*precon,t->r,t->z);
             if(!first) {
                 LIS_SB_CALL(t,couple,(t));
                 lis_sb_solve(w,m,h,t->sum);
@@ -277,7 +283,7 @@ static LIS_INT lis_sb_solve_columns(LIS_MATRIX A,LIS_INT nrhs,LIS_VECTOR b[],LIS
             t.x[k]=e<nrhs?x[e]->value[i]:0;
             t.r[k]=t.z[k]=t.p[k]=t.q[k]=0;
         }
-        solver->retcode=lis_sb_run(&t,cycle,fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]),
+        solver->retcode=lis_sb_run(&t,&cycle,fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]),
             solver->options[LIS_OPTIONS_MAXITER],iterations,rel);
         /* Only publish a group after its RHS inputs have been checked.
          * Power-of-two scaling is exact except at the ends of FP64. If a

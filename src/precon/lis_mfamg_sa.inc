@@ -628,6 +628,15 @@ static void lis_sa_zone_setup(const lis_mfamg_sa *h,lis_sa_level *l)
     for(i=0,k=0;i<n;++i) if(!z->at[i]) { z->at[i]=k;list[k++]=i; }
     z->n=m;
     z->node=lis_sa_malloc((size_t)m*sizeof(int));z->ptr=lis_sa_malloc(((size_t)m+1)*sizeof(int));
+    for(i=0;i<m;++i) for(k=A->ptr[list[i]];k<A->ptr[list[i]+1];++k) {
+        const double *v=A->val+(size_t)k*s2;
+        double s=0;
+        int e;
+        for(e=0;e<s2;++e) s+=v[e]*v[e];
+        s=sqrt(s)/soft[list[i]];
+        if(!isfinite(s)) z->stiff=HUGE_VAL;
+        else if(s>z->stiff) z->stiff=s;
+    }
     if(!z->node || !z->ptr || !lis_sa_zone_order(A,z,list,A->ptr[n])) goto done;
     z->val=lis_sa_malloc((size_t)z->ptr[m]*s2*sizeof(double));
     z->dinv=lis_sa_malloc((size_t)m*s2*sizeof(double));z->w=lis_sa_malloc((size_t)m*bs*sizeof(double));
@@ -1376,8 +1385,12 @@ static void lis_mfamg_sa_single_policy(lis_mfamg_sa *h,int fp32)
 }
 /* Binary32 copy of the values for the cycle; the patterns are shared. Setup and
  * refresh stay in FP64. Without memory, or with values far outside the range of
- * binary32, there is no copy and the cycle uses FP64. So it does with a contact
- * zone: residuals along stiff springs cancel, and rounding cost iterations. */
+ * binary32, there is no copy and the cycle uses FP64. So it does with very stiff
+ * contact springs: residuals along them cancel to about eps*stiffness, and above
+ * the limit CG can stop converging. Methods that rely on an exactly linear
+ * preconditioner, such as GMRES, suffer earlier. The factors of the zone stay in
+ * FP64. */
+#define LIS_SA_SINGLE_STIFF 1e5
 static void lis_mfamg_sa_single_free(lis_mfamg_sa *h)
 {
     int k;
@@ -1412,7 +1425,7 @@ static void lis_mfamg_sa_single_setup(lis_mfamg_sa *h)
 {
     int k,ok;
     lis_mfamg_sa_single_free(h);
-    if(h->level[0].zone) return;
+    if(h->level[0].zone && (!h->rounding || !(h->level[0].zone->stiff<=LIS_SA_SINGLE_STIFF))) return;
     h->single=lis_sa_malloc((size_t)h->nlevels*sizeof(*h->single));
     if(!h->single) return;
     memset(h->single,0,(size_t)h->nlevels*sizeof(*h->single));
@@ -1525,7 +1538,7 @@ static void lis_mfamg_sa_block_free(lis_sa_block *t)
     if(!t) return;
     lis_sa_free(t->store);lis_sa_free(t->zone);lis_free(t);
 }
-static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w)
+static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w,int force_double)
 {
     lis_sa_block *t=lis_sa_malloc(sizeof(*t));
     const lis_sa_zone *z=h->level[0].zone;
@@ -1534,7 +1547,7 @@ static lis_sa_block *lis_mfamg_sa_block_create(lis_mfamg_sa *h,int w)
     if(!t) return NULL;
     memset(t,0,sizeof(*t));
     if(h->want_single) { h->want_single=0;lis_mfamg_sa_single_setup(h); }
-    t->h=h;t->w=w;t->single=h->single!=NULL;
+    t->h=h;t->w=w;t->single=!force_double && h->single!=NULL;
     size=t->single?sizeof(float):sizeof(double);
     for(k=0;k<h->nlevels;++k) {
         size_t rows=(size_t)h->level[k].A.nr,cols=(size_t)h->level[k].A.br*w;

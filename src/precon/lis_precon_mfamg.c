@@ -14100,6 +14100,12 @@ lis_precon_mfamg_get_half_storage_info(
 }
 
 #ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+/* Flexible methods and CG with empirically bounded contact-rounding error. */
+static int lis_mfamg_sa_rounding(LIS_SOLVER solver)
+{
+    const LIS_INT m=solver->options[LIS_OPTIONS_SOLVER];
+    return m==LIS_SOLVER_CG || m==LIS_SOLVER_FGMRES || m==LIS_SOLVER_FGCRODR;
+}
 static LIS_INT lis_mfamg_sa_supported(LIS_SOLVER solver,LIS_MATRIX A)
 {
     return A->nprocs==1 && A->matrix_type==LIS_MATRIX_CSR && !A->is_splited &&
@@ -14156,6 +14162,7 @@ static LIS_INT lis_mfamg_sa_update(LIS_SOLVER solver,lis_mfamg_sa *h)
     if(solver->mfamg_sa_refresh==2) {
         if(!lis_mfamg_sa_refresh_mode(h,A->ptr,A->index,A->value,1)) return 0;
     } else if(!lis_mfamg_sa_refresh(h,A->ptr,A->index,A->value)) return 0;
+    h->rounding=lis_mfamg_sa_rounding(solver);
     lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
     ++h->refreshes;
     return 1;
@@ -14226,6 +14233,7 @@ LIS_INT lis_mfamg_sa_part_create(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr,
         if(h==NULL) return why?LIS_BREAKDOWN:LIS_OUT_OF_MEMORY;
         h->key=key;
         h->local_rows=-1;
+        h->rounding=lis_mfamg_sa_rounding(solver);
         lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
         *part=h;
         return LIS_SUCCESS;
@@ -14258,6 +14266,7 @@ LIS_INT lis_mfamg_sa_part_refresh(LIS_SOLVER solver,LIS_INT n,const LIS_INT *ptr
     }
     if(!lis_mfamg_sa_refresh_mode(h,ptr,index,value,solver->mfamg_sa_refresh==2))
         return 0;
+    h->rounding=lis_mfamg_sa_rounding(solver);
     lis_mfamg_sa_single_policy(h,(int)solver->mfamg_sa_fp32);
     ++h->refreshes;
     return 1;
@@ -14314,11 +14323,28 @@ LIS_INT lis_precon_mfamg_block_create(LIS_PRECON precon,LIS_INT n,LIS_INT w,void
     if(precon && precon->mfamg && precon->mfamg->sa && precon->mfamg->sa->n==n &&
        (w==2 || w==4 || w==8 || w==12 || w==16))
     {
-        *block=lis_mfamg_sa_block_create(precon->mfamg->sa,w);
+        *block=lis_mfamg_sa_block_create(precon->mfamg->sa,w,0);
         return *block?LIS_SUCCESS:LIS_OUT_OF_MEMORY;
     }
 #else
     (void)precon;(void)n;(void)w;
+#endif
+    return LIS_ERR_NOT_IMPLEMENTED;
+}
+/* Replace a mixed-precision contact cycle without changing the saved hierarchy. */
+LIS_INT lis_precon_mfamg_block_upgrade(void **block)
+{
+#ifdef LIS_MFAMG_SMOOTHED_AGGREGATION
+    lis_sa_block *old,*next;
+    if(block && (old=*block) && old->single && old->h->level[0].zone) {
+        next=lis_mfamg_sa_block_create(old->h,old->w,1);
+        if(!next) return LIS_OUT_OF_MEMORY;
+        lis_mfamg_sa_block_free(old);
+        *block=next;
+        return LIS_SUCCESS;
+    }
+#else
+    (void)block;
 #endif
     return LIS_ERR_NOT_IMPLEMENTED;
 }
@@ -14729,6 +14755,7 @@ lis_precon_create_mfamg_impl(
             return LIS_BREAKDOWN;
         }
         state->sa->key=lis_mfamg_sa_key(solver,A);
+        state->sa->rounding=lis_mfamg_sa_rounding(solver);
         lis_mfamg_sa_single_policy(state->sa,(int)solver->mfamg_sa_fp32);
         precon->A=A;
         precon->is_copy=LIS_FALSE;

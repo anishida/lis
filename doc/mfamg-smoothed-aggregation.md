@@ -94,9 +94,7 @@ relative residual 1e-8, median of three runs, setup included:
 The groups are also kept whole in the coarsening: a wall is aggregated like a
 surface, by the couplings between the sums over its groups, and the inverses of
 the groups smooth the interpolation. A refresh with new values may split groups but
-not join others, because the pattern of the interpolation is kept. The temporary
-quotient matrix is allocated for its counted pattern, not for the full number
-of fine-grid blocks. The products
+not join others, because the pattern of the interpolation is kept. The products
 with the blocks of 3, 6 and 12 unknowns on the coarse levels are unrolled.
 
 Cylinders of quadratic bricks with reduced integration (20 nodes, 2x2x2 points)
@@ -539,9 +537,15 @@ default, `-mfamg_sa_fp32 -1`, makes the copies when the CPU runs its first
 cycle, so not for a solve on the device; `1` makes them at once, and `0` keeps
 the cycle in FP64. The copies come on top of the FP64 values, so they save time
 but no memory. The cycle stays in FP64 when
-stiff contact springs were found, when values are far outside the range of
-binary32, or when there is no memory for the copies. The device has its own
-settings, described below.
+contact springs exceed the stiffness-ratio threshold (1e5), the solver is not
+eligible for mixed contact cycles, values are far outside the range of
+binary32, or there is no memory for the copies. For CPU block CG with mixed
+contact cycles, a finite true residual above tolerance after numerical
+breakdown or exhausted residual restarts triggers at most one FP64 cycle
+upgrade, using the existing FP64 hierarchy, current iterate and remaining
+iteration budget. If the upgrade is unavailable or cannot be allocated, the
+solver reports breakdown. The scalar solver does not use this recovery;
+use `-mfamg_sa_fp32 0` if needed. The device has its own settings, described below.
 
 Hex8, 2 threads, relative residual 1e-8, setup included, one machine, median of
 three runs. The iteration counts are the same in both precisions.
