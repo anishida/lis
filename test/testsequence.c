@@ -572,9 +572,9 @@ static int check_retry_target(void)
                (int)full,(int)limit,(int)iter,(int)status,(double)(rn/begin));
         RT_CHECK(s->sequence_diag_first_retcode == LIS_MAXITER && s->sequence_diag_attempts > 1);
         RT_CHECK(status == LIS_SUCCESS && (double)rn <= 1e-6*(1+1e-10)*(double)begin);
-        /* Relative to the start, or to b where the sequence certifies that. */
-        RT_CHECK(fabs((double)resid-(double)rn/(double)begin) <= 1e-9 ||
-                 fabs((double)resid-(double)rn/(double)bn) <= 1e-9);
+        /* A retry must report the original caller-relative norm, not the
+         * new start norm or (for a warm start) the larger RHS norm. */
+        RT_CHECK(fabs((double)resid-(double)rn/(double)begin) <= 1e-9);
         RT_CHECK((double)s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN] == 1e-6);
         lis_solver_destroy(s); s = NULL;
     }
