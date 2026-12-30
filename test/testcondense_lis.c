@@ -286,8 +286,12 @@ static int check_managed_session(void){
     if(lis_sc_solver_session_create(a,NB,bp,qd,1e-13,&session)!=LIS_SC_OK)
         goto done;
     solver=lis_sc_solver_session_get_solver(session);
+    /* The managed session certifies the full residual relative to its RHS.
+     * Use the same norm for reduced solves, including an already-converged
+     * warm start after a REUSE_ALL update. NRM2_R would require a further
+     * relative reduction of the near-roundoff residual. */
     if(!solver || lis_solver_set_option(
-        "-i fgmres -p none -scale none -print none -maxiter 500 -restart 120 -tol 1e-9 -initx_zeros false",solver))
+        "-i fgmres -p none -scale none -print none -maxiter 500 -restart 120 -tol 1e-9 -initx_zeros false -conv_cond nrm2_b",solver))
         goto done;
     old_s=lis_sc_lis_matrix(lis_sc_solver_session_get_condensation(session));
     /* Deliberately accept the zero initial reduced iterate at a very loose
@@ -1410,3 +1414,4 @@ int main(int argc,char **argv){
     lis_finalize();
     return status;
 }
+
