@@ -66,6 +66,20 @@ stiffness is relative to the diagonal of the material.
 | 100 | 350 it, 10.6 s | 64 it, 3.3 s | 37 it, 1.8 s |
 | 10000 | not converged in 3000 | 350 it, 20.3 s | 42 it, 2.6 s |
 
+With CG, FGMRES and FGCRO-DR the rest of the cycle runs in binary32 as without
+contact, up to a spring stiffness
+of 1e5 relative to the softest stiffness of its nodes; the factors stay in FP64.
+Above, and with methods such as GMRES that need an exactly linear preconditioner,
+the whole cycle uses FP64: with 4.5e6 the binary32 cycle did not converge.
+Two plates with bolts and node-to-node penalty contact, quadratic bricks, 1e-8,
+2 threads, one run each:
+
+| model | FP64 cycle | now |
+|---|---|---|
+| 6 bolts, stiffness 450, n=76353 | 143 it, 9.7 s | 143 it, 6.8 s |
+| 4 bolts, stiffness 4500, n=51191 | 136 it, 7.4 s | 136 it, 5.4 s |
+| 4 bolts, finer, n=232903 | 235 it, 68.5 s | 235 it, 49.8 s |
+
 The device does not have this smoother: such a system is solved on the CPU.
 Real contact models have not been measured.
 

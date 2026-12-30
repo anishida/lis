@@ -340,6 +340,65 @@ done:
     return ok;
 }
 
+/* Bolt preload: the faces of two blocks move apart by a prescribed mean value, one
+ * constraint per bolt with an entry for every node of both faces. */
+static int preload(void)
+{
+    enum { M=12,H=5,BOLTS=2,NODES=2*M*M*H,NP=3*NODES,N=NP+BOLTS };
+    const double unit=4,gap[BOLTS]={.01,.03};       /* unit: stiffness for the constraints */
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR z[3]={NULL,NULL,NULL},b=NULL,x=NULL,r=NULL;
+    LIS_INT status;
+    LIS_REAL rn,bn;
+    int g,i,j,k,d,e,ok=0;
+    CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,N));
+#define ADD(r,c,v) CHECK(!lis_matrix_set_value(LIS_ADD_VALUE,r,c,v,A))
+    for(g=0;g<2;g++) for(i=0;i<M;i++) for(j=0;j<M;j++) for(k=0;k<H;k++) for(d=0;d<3;d++) {
+        const int step[3]={M*H,H,1},at[3]={i,j,k},size[3]={M,M,H};
+        const int row=3*(((g*M+i)*M+j)*H+k)+d;
+        for(e=0;e<3;e++) if(at[e]+1<size[e]) {
+            const int col=row+3*step[e];
+            const double v=1+.2*((d+e)%3);
+            ADD(row,row,v);ADD(col,col,v);ADD(row,col,-v);ADD(col,row,-v);
+        }
+        if(k==H-1) ADD(row,row,1.);                 /* the far faces are held */
+    }
+    for(k=0;k<BOLTS;k++) {
+        for(g=0;g<2;g++) for(i=k*M/2;i<(k+1)*M/2;i++) for(j=0;j<M;j++) {
+            const int c=3*(((g*M+i)*M+j)*H)+2;
+            const double w=(g?1:-1)*unit*(1+.5*(j%2))/(M*M/2);
+            ADD(NP+k,c,w);ADD(c,NP+k,w);
+        }
+        ADD(NP+k,NP+k,0.);
+    }
+#undef ADD
+    CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A) && modes(A,NP,z));
+    CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&r));
+    for(k=0;k<BOLTS;k++) b->value[NP+k]=unit*gap[k];
+    CHECK((s=solver_new(NP,z,NULL))!=NULL && !lis_solve(A,b,x,s));
+    CHECK(!lis_solver_get_status(s,&status) && status==0);
+    CHECK(!lis_matvec(A,x,r) && !lis_vector_xpay(b,-1.,r));
+    CHECK(!lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn<=1.01e-8*bn);
+    printf("preload: iterations %d, multipliers %g %g\n",(int)s->iter,x->value[NP],x->value[NP+1]);
+    CHECK(s->iter<=30);
+    for(g=0;g<2;g++) {              /* the supports of a block carry all bolts */
+        double support=0,bolts=0;
+        for(i=0;i<M*M;i++) support+=x->value[3*((g*M*M+i)*H+H-1)+2];
+        for(k=0;k<BOLTS;k++) bolts+=(g?1:-1)*unit*1.25*x->value[NP+k];
+        CHECK(fabs(bolts)>0 && fabs(support+bolts)<=1e-6*fabs(bolts));
+    }
+    ok=1;
+done:
+    if(s)lis_solver_destroy(s);
+    for(i=0;i<3;i++) if(z[i])lis_vector_destroy(z[i]);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(r)lis_vector_destroy(r);
+    if(A)lis_matrix_destroy(A);
+    return ok;
+}
+
 int main(int argc,char **argv)
 {
     int coarse_grid=0,fine=0,unit=0,stiff=0,ok;
@@ -349,7 +408,7 @@ int main(int argc,char **argv)
     /* The residual of scaled constraints is measured in other units, so the
      * count may differ, but it must not grow with the size or the scale. */
     if(fine>coarse_grid+5 || unit>2*fine || fine>40) { fprintf(stderr,"FAIL: too many iterations\n");ok=0; }
-    ok&=operator_properties() & refusals() & cap_and_residuals() & refresh_sequence();
+    ok&=operator_properties() & refusals() & cap_and_residuals() & refresh_sequence() & preload();
     lis_finalize();
     return !ok;
 }

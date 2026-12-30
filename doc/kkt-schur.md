@@ -261,3 +261,31 @@ included. Generated matrices, not taken from an application.
 "Not converged" means 1500 iterations. For the point ties mode 2 takes 1424
 iterations and 12.9 s. The incompressible case still depends on the mesh
 size: point smoothing does not resolve the volumetric penalty well.
+
+## Bolt preload
+
+A pre-tension section cuts the shank and prescribes the mean displacement between the
+two faces: one constraint per bolt with an entry for every node of both faces.
+
+- While the bolt force is prescribed, no constraint is needed: apply the force to
+  the two faces.
+- When the bolt is locked, eliminate one unknown per bolt and use CG, or keep the
+  constraint and use mode 3. Elimination adds a dense block for the nodes of the
+  section, which costs little up to some hundred nodes. The multiplier is the bolt
+  force, up to the scaling of the constraint.
+- Multiply the constraint and its right-hand side by a stiffness, about Young's
+  modulus times the element size. With a constraint in units of length, forces and
+  gaps are not comparable in the residual norm: mode 3 needed 1225 iterations
+  instead of 143 on the first model below.
+- The section must hold in the tangential directions, e.g. by using the same
+  unknowns on both faces.
+
+Two plates with bolts and penalty contact, quadratic bricks, 1e-8, 2 threads, one run each,
+smoothed aggregation in both cases:
+
+| model | entries per constraint | eliminated, CG | mode 3, FGMRES(100) |
+|---|---|---|---|
+| 6 bolts, n=76359 | 42 | 143 it, 6.8 s | 143 it, 7.9 s |
+| 4 bolts, n=232907 | 130 | 235 it, 49.8 s | 175 it, 42.8 s |
+
+Most of the time goes into the contact between the plates, not into the bolts.
