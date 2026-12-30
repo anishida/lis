@@ -18,6 +18,8 @@
 #define LIS_FEA_SA_OPTIONS \
     "-i cg -p mfamg -mfamg_contact_aware 0 -mfamg_block_size 3 " \
     "-mfamg_smoothed_aggregation 2 -scale none"
+#define LIS_FEA_STRUCTURE(analysis) ((analysis)==LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE || \
+    (analysis)==LIS_FEA_ANALYSIS_LINEAR_STRUCTURE)
 #define LIS_FEA_OPTIONS(text) (v4?text " -conv_cond nrm2_b":text)
 
 /* Conservative experimental policy; selection alone never mutates a solver. */
@@ -26,13 +28,14 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
                        LIS_FEA_PROFILE_DECISION *decision)
 {
     LIS_FEA_PROFILE_DECISION result;
+    const char *no_contact;
     int v4;
     if(input==NULL || decision==NULL ||
        input->struct_size!=sizeof(*input) ||
        input->requested<LIS_FEA_PROFILE_OFF ||
        input->requested>LIS_FEA_PROFILE_AUTO_V5 ||
        input->analysis<LIS_FEA_ANALYSIS_UNKNOWN ||
-       input->analysis>LIS_FEA_ANALYSIS_OTHER ||
+       input->analysis>LIS_FEA_ANALYSIS_LINEAR_STRUCTURE ||
        input->contact<LIS_FEA_CONTACT_UNKNOWN ||
        input->contact>LIS_FEA_CONTACT_OTHER ||
        input->n<0 || input->basis_count<0 || input->partition_count<0 ||
@@ -45,12 +48,14 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     result.profile=LIS_FEA_PROFILE_KEEP;
     result.options=NULL;
     v4=input->requested>=LIS_FEA_PROFILE_AUTO_V4;
-    (void)v4;
+    no_contact=input->analysis==LIS_FEA_ANALYSIS_LINEAR_STRUCTURE?
+        LIS_FEA_REASON_LINEAR_NO_CONTACT:LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
+    (void)v4;(void)no_contact;
     if(input->requested==LIS_FEA_PROFILE_OFF)
         result.reason=LIS_FEA_REASON_OFF;
     else if(input->explicit_options)
         result.reason=LIS_FEA_REASON_EXPLICIT_OPTIONS;
-    else if(input->analysis!=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE)
+    else if(!LIS_FEA_STRUCTURE(input->analysis))
         result.reason=LIS_FEA_REASON_ANALYSIS;
     else if(input->contact!=LIS_FEA_CONTACT_NONE &&
             input->contact!=LIS_FEA_CONTACT_FRICTIONLESS)
@@ -75,7 +80,7 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     {
         result.profile=LIS_FEA_PROFILE_MFAMG_SA;
         result.reason=input->contact==LIS_FEA_CONTACT_FRICTIONLESS?
-            LIS_FEA_REASON_FRICTIONLESS_CONTACT:LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
+            LIS_FEA_REASON_FRICTIONLESS_CONTACT:no_contact;
         result.options=
             /* With contact a full refresh follows the springs better. */
             v4 && input->contact==LIS_FEA_CONTACT_NONE?
@@ -98,7 +103,7 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     else
     {
         result.profile=LIS_FEA_PROFILE_MFAMG;
-        result.reason=LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
+        result.reason=no_contact;
         result.options=LIS_FEA_OPTIONS(
             "-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 "
             "-fgcrodr_projected_relative 1 -p mfamg "
@@ -142,7 +147,7 @@ LIS_INT lis_fea_select_profile_v5(const LIS_FEA_PROFILE_INPUT_V5 *input,
     else if(c->requested==LIS_FEA_PROFILE_OFF)result.reason=LIS_FEA_REASON_OFF;
     else if(c->explicit_options)result.reason=LIS_FEA_REASON_EXPLICIT_OPTIONS;
     else if(c->requested!=LIS_FEA_PROFILE_AUTO_V5)result.reason=LIS_FEA_REASON_KKT_PROFILE;
-    else if(c->analysis!=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE)result.reason=LIS_FEA_REASON_ANALYSIS;
+    else if(!LIS_FEA_STRUCTURE(c->analysis))result.reason=LIS_FEA_REASON_ANALYSIS;
     else if(c->contact!=LIS_FEA_CONTACT_NONE && c->contact!=LIS_FEA_CONTACT_FRICTIONLESS)
         result.reason=LIS_FEA_REASON_CONTACT_CLASS;
     else if(!input->kkt_compatible)result.reason=LIS_FEA_REASON_KKT_OPERATOR;

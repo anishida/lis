@@ -683,6 +683,21 @@ static int check_fea_profile_selection(void)
                       solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
                       solver->mfamg_sa_refresh==1);
         }
+        /* A linear analysis gets the same candidates. */
+        for(k=0;k<16;k++)
+        {
+            LIS_FEA_PROFILE_DECISION nonlinear;
+            in.requested=LIS_FEA_PROFILE_AUTO_V2+k/4;
+            in.contact=k&1?LIS_FEA_CONTACT_FRICTIONLESS:LIS_FEA_CONTACT_NONE;
+            in.basis_count=k&2?6:5;
+            FEA_CHECK(lis_fea_select_profile(&in,&nonlinear)==LIS_SUCCESS);
+            in.analysis=LIS_FEA_ANALYSIS_LINEAR_STRUCTURE;
+            FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
+                      out.profile==nonlinear.profile && out.options==nonlinear.options &&
+                      strcmp(out.reason,k&1?LIS_FEA_REASON_FRICTIONLESS_CONTACT:
+                             LIS_FEA_REASON_LINEAR_NO_CONTACT)==0);
+            in.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+        }
         in.symmetric_psd=0;
         FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_SUCCESS &&
                   out.options==NULL && strcmp(out.reason,LIS_FEA_REASON_OPERATOR_CLASS)==0);
@@ -730,7 +745,7 @@ static int check_fea_profile_selection(void)
               strcmp(out.options,"sentinel")==0); \
     in.field=0; } while(0)
     FEA_INVALID(analysis,-1);
-    FEA_INVALID(analysis,LIS_FEA_ANALYSIS_OTHER+1);
+    FEA_INVALID(analysis,LIS_FEA_ANALYSIS_LINEAR_STRUCTURE+1);
     FEA_INVALID(contact,-1);
     FEA_INVALID(contact,LIS_FEA_CONTACT_OTHER+1);
     FEA_INVALID(explicit_options,2);
@@ -842,6 +857,11 @@ static int check_fea_profile_v5(void)
              s->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B &&
              s->kkt_primal==90 && s->kkt_triangular==3 && s->kkt_max_nnz==12345 &&
              s->mfamg_sa_refresh==1 && s->mfamg_block_size==3);
+    in.common.analysis=LIS_FEA_ANALYSIS_LINEAR_STRUCTURE;
+    { LIS_FEA_PROFILE_DECISION_V5 linear;
+      V5_CHECK(!lis_fea_select_profile_v5(&in,&linear) && linear.profile==out.profile &&
+               !strcmp(linear.options,out.options)); }
+    in.common.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
     V5_CHECK(!lis_solver_set_option_replace_if_changed(out.options,s,&changed) && !changed);
     in.kkt_max_nnz=23456;
     V5_CHECK(!lis_fea_select_profile_v5(&in,&out) &&

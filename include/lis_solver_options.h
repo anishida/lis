@@ -28,6 +28,7 @@ extern "C"
 #define LIS_FEA_ANALYSIS_UNKNOWN             0
 #define LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE 1
 #define LIS_FEA_ANALYSIS_OTHER               2
+#define LIS_FEA_ANALYSIS_LINEAR_STRUCTURE    3
 
 #define LIS_FEA_CONTACT_UNKNOWN              0
 #define LIS_FEA_CONTACT_NONE                 1
@@ -53,6 +54,7 @@ extern "C"
 #define LIS_FEA_REASON_CONTACT_PARTITION           "contact-partition"
 #define LIS_FEA_REASON_FRICTIONLESS_CONTACT        "frictionless-contact"
 #define LIS_FEA_REASON_NONLINEAR_NO_CONTACT        "nonlinear-no-contact"
+#define LIS_FEA_REASON_LINEAR_NO_CONTACT           "linear-no-contact"
 #define LIS_FEA_REASON_KKT_OPERATOR                 "kkt-operator"
 #define LIS_FEA_REASON_KKT_PROFILE                  "kkt-profile"
 #define LIS_FEA_REASON_KKT_AMG                      "symmetric-kkt-amg"
@@ -113,6 +115,11 @@ typedef struct
  *   bending modes of lis_solver_prepare_amg_curved_shell_basis().
  * - Without contact MFAMG_SA has -mfamg_sa_refresh 2: when few rows of the
  *   tangent change, only the affected part of the hierarchy is recomputed.
+ *
+ * LINEAR_STRUCTURE, a linear static analysis, gets the candidates of
+ * NONLINEAR_STRUCTURE from every version; without contact the reason is
+ * LINEAR_NO_CONTACT. MFAMG_SA also suits lis_solve_sequence_block(), which
+ * solves several load cases together.
  */
 extern LIS_INT lis_fea_select_profile(
     const LIS_FEA_PROFILE_INPUT *input,
