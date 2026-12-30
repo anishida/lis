@@ -347,6 +347,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_contact_partition_n = 0;
 	solver->sequence_precon_mfamg_contact_aware = 0;
 	solver->kkt_primal = solver->kkt_triangular = 0;
+    solver->kkt_max_nnz = solver->sequence_precon_kkt_max_nnz = 0;
 	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
 	solver->sequence_precon_mfamg_block_size = 1;
 	solver->sequence_precon_mfamg_fine_agg_factor = 0;
@@ -3083,7 +3084,8 @@ static LIS_INT lis_solver_sequence_precon_config_matches(
 	}
 
 	if(solver->sequence_precon_kkt_primal!=solver->kkt_primal ||
-	   solver->sequence_precon_kkt_triangular!=solver->kkt_triangular)
+	   solver->sequence_precon_kkt_triangular!=solver->kkt_triangular ||
+       solver->sequence_precon_kkt_max_nnz!=solver->kkt_max_nnz)
 		return LIS_FALSE;
 
     if(!lis_solver_ilutp_memory_equal(&solver->ilutp_memory,
@@ -3148,6 +3150,7 @@ static void lis_solver_sequence_precon_snapshot(
 		solver->mfamg_contact_aware;
 	solver->sequence_precon_kkt_primal=solver->kkt_primal;
 	solver->sequence_precon_kkt_triangular=solver->kkt_triangular;
+    solver->sequence_precon_kkt_max_nnz=solver->kkt_max_nnz;
 	solver->sequence_precon_mfamg_block_size=solver->mfamg_block_size;
 	solver->sequence_precon_mfamg_fine_agg_factor=solver->mfamg_fine_agg_factor;
 	solver->sequence_precon_mfamg_vcycle_smooth_steps=solver->mfamg_vcycle_smooth_steps;
@@ -3208,6 +3211,7 @@ LIS_INT lis_solver_sequence_precon_destroy(LIS_SOLVER solver)
 	solver->sequence_precon_is_scaled = LIS_FALSE;
 	solver->sequence_precon_type = LIS_PRECON_TYPE_NONE;
 	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
+    solver->sequence_precon_kkt_max_nnz = 0;
 	solver->sequence_precon_age = 0;
 	solver->sequence_precon_half_mode =
 		LIS_PRECON_HALF_OFF;
@@ -4134,6 +4138,48 @@ LIS_INT lis_solver_compute_true_residual(
 	return LIS_SUCCESS;
 }
 
+/* Diagnostic only: a mixed-unit global norm can hide a large residual in
+ * either block. Return absolute norms (also meaningful for a zero block RHS).
+ * The caller chooses physical tolerances; never change Krylov convergence. */
+#undef __FUNC__
+#define __FUNC__ "lis_solver_compute_kkt_residuals"
+LIS_INT lis_solver_compute_kkt_residuals(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_INT np,LIS_REAL residual[2],LIS_REAL rhs[2])
+{
+#if defined(USE_MPI) || defined(USE_COMPLEX) || defined(_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)A;(void)b;(void)x;(void)np;(void)residual;(void)rhs;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR r=NULL;
+    LIS_INT i,err;
+    double rn[2]={0,0},bn[2]={0,0};
+    if(!A || !b || !x || !residual || !rhs || residual==rhs ||
+       np<=0 || np>=A->n || A->status<=LIS_MATRIX_ASSEMBLING ||
+       A->gn!=A->n || A->nprocs!=1 || A->matrix_type!=LIS_MATRIX_CSR ||
+       A->is_scaled || A->is_splited || b->is_scaled || x->is_scaled ||
+       b->n!=A->n || x->n!=A->n || !b->value || !x->value ||
+       b->precision!=LIS_PRECISION_DEFAULT || x->precision!=LIS_PRECISION_DEFAULT)
+        return LIS_ERR_ILL_ARG;
+    err=lis_vector_duplicate(A,&r);
+    if(err)return err;
+    err=lis_matvec(A,x,r);
+    if(!err)
+        for(i=0;i<A->n;i++) {
+            int block=i>=np;
+            double f=b->value[i],v=f-r->value[i];
+            if(!isfinite(f) || !isfinite(v)) {err=LIS_BREAKDOWN;break;}
+            rn[block]=hypot(rn[block],v);
+            bn[block]=hypot(bn[block],f);
+        }
+    lis_vector_destroy(r);
+    if(err)return err;
+    if(!isfinite(rn[0]) || !isfinite(rn[1]) || !isfinite(bn[0]) || !isfinite(bn[1]))
+        return LIS_BREAKDOWN;
+    residual[0]=rn[0];residual[1]=rn[1];rhs[0]=bn[0];rhs[1]=bn[1];
+    return LIS_SUCCESS;
+#endif
+}
+
 /*
  * Residual norms and certified residual metrics are LIS_REAL even when
  * LIS_SCALAR is complex.  Do not use the scalar fabs macro for these
@@ -4195,6 +4241,33 @@ static double lis_mfamg_feedback_slow(const LIS_MFAMG_FEEDBACK *f,double decades
     return 1.5*f->iterations_per_decade*decades+3;
 }
 
+/* Keep the original NRM2_R target across native CSR recovery attempts.
+ * Do not reinterpret custom convergence, scaled systems, adaptive policies
+ * or solver-specific residual norms. */
+static LIS_INT lis_sequence_native_retry_target(LIS_SOLVER s,LIS_MATRIX A,LIS_MATRIX P)
+{
+    LIS_INT method=s->options[LIS_OPTIONS_SOLVER],conv=s->options[LIS_OPTIONS_CONV_COND];
+    return sizeof(LIS_REAL)==sizeof(double) && A && A==P && A->matrix_type==LIS_MATRIX_CSR && !A->is_scaled && !A->is_splited &&
+        !s->setup && !s->convergence && !s->monitor && !s->nullspace_dim && !s->near_nullspace_dim &&
+        !s->options[LIS_OPTIONS_ADDS] && s->precon_half_mode==LIS_PRECON_HALF_OFF &&
+        s->sequence_precon_refresh_policy==LIS_SEQUENCE_PRECON_REFRESH_SAFE &&
+        s->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI &&
+        s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+        s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
+        (conv==LIS_CONV_COND_NRM2_R || conv==LIS_CONV_COND_NRM2_B) &&
+        (method==LIS_SOLVER_CG || method==LIS_SOLVER_BICGSTAB ||
+         method==LIS_SOLVER_FGMRES || method==LIS_SOLVER_GMRES ||
+         method==LIS_SOLVER_GCRODR || method==LIS_SOLVER_FGCRODR);
+}
+
+static LIS_REAL lis_sequence_original_norm(LIS_SOLVER s)
+{
+    if(s->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+       s->sequence_diag_initial_warm_start_kept)
+        return s->sequence_diag_initial_residual;
+    return s->sequence_diag_rhs_norm;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_solver_sequence_attempt"
 static LIS_INT lis_solver_sequence_attempt(
@@ -4212,6 +4285,7 @@ static LIS_INT lis_solver_sequence_attempt(
 	LIS_REAL rhs_norm;
 	LIS_REAL final_residual;
 	LIS_REAL final_rhs_norm;
+    LIS_SCALAR saved_tol;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -4271,6 +4345,17 @@ static LIS_INT lis_solver_sequence_attempt(
 	solver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		keep_warm_start ? LIS_FALSE : LIS_TRUE;
 
+    saved_tol=solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
+    if(solver->sequence_diag_attempts>1 && solver->sequence_diag_initial_residual_valid &&
+       lis_sequence_native_retry_target(solver,A,precon_A) &&
+       solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R)
+    {
+        LIS_REAL orig=lis_sequence_original_norm(solver);
+        LIS_REAL now=keep_warm_start?initial_residual:rhs_norm;
+        double target=(double)lis_solver_real_abs(orig)*(double)fabs(saved_tol);
+        if(now>0 && isfinite((double)now) && target>0 && isfinite(target))
+            solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=(LIS_SCALAR)fmin(0.5,0.999*target/now);
+    }
     saved_maxiter=solver->options[LIS_OPTIONS_MAXITER];
     run_cap=saved_maxiter;
     if(remaining) {
@@ -4320,6 +4405,7 @@ static LIS_INT lis_solver_sequence_attempt(
 
 	solver->options[LIS_OPTIONS_INITGUESS_ZEROS] =
 		saved_initguess_zeros;
+    solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]=saved_tol;
 
 	if( err )
 	{
@@ -4360,6 +4446,28 @@ static LIS_INT
 lis_solver_sequence_retryable(LIS_SOLVER solver)
 {
 	if( solver==NULL ) return LIS_FALSE;
+
+    if(solver->sequence_diag_initial_residual_valid && solver->sequence_true_residual_valid &&
+       lis_sequence_native_retry_target(solver,solver->A,solver->sequence_precon_matrix))
+    {
+        LIS_REAL norm=lis_sequence_original_norm(solver),res=solver->sequence_true_residual;
+        LIS_REAL rel=norm>0?res/norm:res;
+        if(isfinite((double)norm) && norm>=0 && isfinite((double)res) && isfinite((double)rel) &&
+           rel<=fabs(solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]))
+        {
+            if(solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
+               solver->retcode==LIS_BREAKDOWN) {
+                solver->retcode=LIS_SUCCESS;solver->resid=rel;
+                return LIS_FALSE;
+            }
+        }
+        else if(solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
+                solver->retcode==LIS_BREAKDOWN) {
+            solver->retcode=isfinite((double)norm) && isfinite((double)res) &&
+                isfinite((double)rel)?LIS_MAXITER:LIS_BREAKDOWN;
+            return LIS_TRUE;
+        }
+    }
 
 	/*
 	 * A certified physical residual takes precedence over a solver-specific status.
@@ -4975,10 +5083,12 @@ static LIS_INT lis_solve_sequence_impl(
 
     /* Apply the same physical-residual acceptance rule on the last
      * recovery attempt as on the preceding attempts. Restrict this
-     * additional certification to the native paired CSR profiles: shell
-     * and application preconditioner error codes may overlap numerical
+     * additional certification to the native unscaled Jacobi retry and
+     * existing paired CSR profiles: shell and application error codes may overlap numerical
      * nonconvergence codes. No further recovery is started here. */
-    if( !err && !solver->setup && A!=precon_A &&
+    if(!err && lis_sequence_native_retry_target(solver,A,precon_A))
+        (void)lis_solver_sequence_retryable(solver);
+    else if( !err && !solver->setup && A!=precon_A &&
         A->matrix_type==LIS_MATRIX_CSR &&
         precon_A->matrix_type==LIS_MATRIX_CSR &&
         (nsolver==LIS_SOLVER_GMRES || nsolver==LIS_SOLVER_FGMRES) &&
@@ -5771,6 +5881,7 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
 	if( solver->near_nullspace_dim>0 &&
 	    precon_type!=LIS_PRECON_TYPE_MFAMG &&
 	    precon_type!=LIS_PRECON_TYPE_MFAMG_ILUTP &&
+	    !(precon_type==LIS_PRECON_TYPE_KKT && solver->kkt_triangular==3) &&
 	    !(precon_type==LIS_PRECON_TYPE_HYBRID &&
 	      solver->options[LIS_OPTIONS_PPRECON]==
 	          LIS_PRECON_TYPE_MFAMG) )
@@ -6858,6 +6969,20 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 		else solver->ilutp_reuse=enabled;
 		return LIS_SUCCESS;
 	}
+    if(strcmp(arg1,"-kkt_max_nnz")==0)
+    {
+        char *end=NULL;
+        unsigned long long parsed,maxval =
+            sizeof(LIS_INT)==4 ? INT32_MAX : INT64_MAX;
+        if(!arg2 || arg2[0]<'0' || arg2[0]>'9')
+            return LIS_ERR_ILL_ARG;
+        errno=0;
+        parsed=strtoull(arg2,&end,10);
+        if(errno==ERANGE || end==arg2 || *end!='\0' || parsed>maxval)
+            return LIS_ERR_ILL_ARG;
+        solver->kkt_max_nnz=(LIS_INT)parsed;
+        return LIS_SUCCESS;
+    }
     if(strcmp(arg1,"-kkt_primal")==0)
     {
         char *end=NULL;
@@ -6880,9 +7005,9 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
     }
     if(strcmp(arg1,"-kkt_triangular")==0)
     {
-        if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1") && strcmp(arg2,"2")))
+        if(!arg2 || arg2[0]<'0' || arg2[0]>'3' || arg2[1])
         {
-            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_triangular expects 0, 1 or 2");
+            LIS_SETERR(LIS_ERR_ILL_ARG,"-kkt_triangular expects 0 to 3");
             return LIS_ERR_ILL_ARG;
         }
         solver->kkt_triangular=(LIS_INT)(arg2[0]-'0');

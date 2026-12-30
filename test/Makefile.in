@@ -171,18 +171,18 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserbicgsafe$(EXEEXT) testuserminreserrors$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
-	testfeanewton$(EXEEXT) testmfamgfineagg$(EXEEXT) \
-	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
+	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
+	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -828,6 +828,9 @@ am_testjacobiuser_OBJECTS = testjacobiuser.$(OBJEXT)
 testjacobiuser_OBJECTS = $(am_testjacobiuser_OBJECTS)
 testjacobiuser_LDADD = $(LDADD)
 testjacobiuser_DEPENDENCIES =
+am_testkkt_OBJECTS = testkkt.$(OBJEXT)
+testkkt_OBJECTS = $(am_testkkt_OBJECTS)
+testkkt_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testkrylovrobust_OBJECTS = testkrylovrobust.$(OBJEXT)
 testkrylovrobust_OBJECTS = $(am_testkrylovrobust_OBJECTS)
 testkrylovrobust_LDADD = $(LDADD)
@@ -1317,7 +1320,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testilucbsrsmoke.Po ./$(DEPDIR)/testilupivot.Po \
 	./$(DEPDIR)/testilutequil.Po ./$(DEPDIR)/testilutp.Po \
 	./$(DEPDIR)/testilutras.Po ./$(DEPDIR)/testjacobiuser.Po \
-	./$(DEPDIR)/testkrylovrobust.Po \
+	./$(DEPDIR)/testkkt.Po ./$(DEPDIR)/testkrylovrobust.Po \
 	./$(DEPDIR)/testmatrixautosession.Po \
 	./$(DEPDIR)/testmatrixformats.Po \
 	./$(DEPDIR)/testmatrixgeneration.Po \
@@ -1493,9 +1496,10 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
 	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
 	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
-	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
-	$(testmatrixformats_SOURCES) $(testmatrixgeneration_SOURCES) \
-	$(testmatrixgraph_SOURCES) $(testmatrixmaterialize_SOURCES) \
+	$(testkkt_SOURCES) $(testkrylovrobust_SOURCES) \
+	$(testmatrixautosession_SOURCES) $(testmatrixformats_SOURCES) \
+	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
+	$(testmatrixmaterialize_SOURCES) \
 	$(testmatrixmaterializeomp_SOURCES) \
 	$(testmatrixoperatorlifecycle_SOURCES) \
 	$(testmatrixoperatormpi_SOURCES) \
@@ -1616,9 +1620,10 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
 	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
 	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
-	$(testkrylovrobust_SOURCES) $(testmatrixautosession_SOURCES) \
-	$(testmatrixformats_SOURCES) $(testmatrixgeneration_SOURCES) \
-	$(testmatrixgraph_SOURCES) $(testmatrixmaterialize_SOURCES) \
+	$(testkkt_SOURCES) $(testkrylovrobust_SOURCES) \
+	$(testmatrixautosession_SOURCES) $(testmatrixformats_SOURCES) \
+	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
+	$(testmatrixmaterialize_SOURCES) \
 	$(testmatrixmaterializeomp_SOURCES) \
 	$(testmatrixoperatorlifecycle_SOURCES) \
 	$(testmatrixoperatormpi_SOURCES) \
@@ -2310,19 +2315,19 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
-	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
-	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testkkt$(EXEEXT) testmfamgfineagg$(EXEEXT) \
+	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
+	testca_mfamg_profiles.sh testcondense_differential.sh \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -2380,6 +2385,8 @@ testmfamgsmoothed_SOURCES = testmfamgsmoothed.c
 testmfamgsmoothed_LDADD = $(LDADD) -lm
 testfeanewton_SOURCES = testfeanewton.c
 testfeanewton_LDADD = $(LDADD) -lm
+testkkt_SOURCES = testkkt.c
+testkkt_LDADD = $(LDADD) -lm
 testmfamgfineagg_SOURCES = testmfamgfineagg.c
 testmfamgfineagg_LDADD = $(LDADD) -lm
 testmfamgdeepmerge_SOURCES = testmfamgdeepmerge.c
@@ -3100,6 +3107,10 @@ testjacobiuser$(EXEEXT): $(testjacobiuser_OBJECTS) $(testjacobiuser_DEPENDENCIES
 	@rm -f testjacobiuser$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testjacobiuser_OBJECTS) $(testjacobiuser_LDADD) $(LIBS)
 
+testkkt$(EXEEXT): $(testkkt_OBJECTS) $(testkkt_DEPENDENCIES) $(EXTRA_testkkt_DEPENDENCIES) 
+	@rm -f testkkt$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testkkt_OBJECTS) $(testkkt_LDADD) $(LIBS)
+
 testkrylovrobust$(EXEEXT): $(testkrylovrobust_OBJECTS) $(testkrylovrobust_DEPENDENCIES) $(EXTRA_testkrylovrobust_DEPENDENCIES) 
 	@rm -f testkrylovrobust$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testkrylovrobust_OBJECTS) $(testkrylovrobust_LDADD) $(LIBS)
@@ -3619,6 +3630,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutp.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutras.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testjacobiuser.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkkt.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkrylovrobust.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixautosession.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixformats.Po@am__quote@ # am--include-marker
@@ -4927,6 +4939,13 @@ testfeanewton.log: testfeanewton$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testkkt.log: testkkt$(EXEEXT)
+	@p='testkkt$(EXEEXT)'; \
+	b='testkkt'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testmfamgfineagg.log: testmfamgfineagg$(EXEEXT)
 	@p='testmfamgfineagg$(EXEEXT)'; \
 	b='testmfamgfineagg'; \
@@ -5374,6 +5393,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testilutp.Po
 	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
+	-rm -f ./$(DEPDIR)/testkkt.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
 	-rm -f ./$(DEPDIR)/testmatrixautosession.Po
 	-rm -f ./$(DEPDIR)/testmatrixformats.Po
@@ -5625,6 +5645,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testilutp.Po
 	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
+	-rm -f ./$(DEPDIR)/testkkt.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
 	-rm -f ./$(DEPDIR)/testmatrixautosession.Po
 	-rm -f ./$(DEPDIR)/testmatrixformats.Po

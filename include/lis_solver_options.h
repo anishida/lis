@@ -23,6 +23,7 @@ extern "C"
 #define LIS_FEA_PROFILE_AUTO_V2              1
 #define LIS_FEA_PROFILE_AUTO_V3              2
 #define LIS_FEA_PROFILE_AUTO_V4              3
+#define LIS_FEA_PROFILE_AUTO_V5              4
 
 #define LIS_FEA_ANALYSIS_UNKNOWN             0
 #define LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE 1
@@ -37,6 +38,7 @@ extern "C"
 #define LIS_FEA_PROFILE_MFAMG                1
 #define LIS_FEA_PROFILE_CA_MFAMG              2
 #define LIS_FEA_PROFILE_MFAMG_SA              3
+#define LIS_FEA_PROFILE_KKT_AMG               4
 
 /* Stable reason strings for this API version. */
 #define LIS_FEA_REASON_OFF                         "off"
@@ -51,6 +53,9 @@ extern "C"
 #define LIS_FEA_REASON_CONTACT_PARTITION           "contact-partition"
 #define LIS_FEA_REASON_FRICTIONLESS_CONTACT        "frictionless-contact"
 #define LIS_FEA_REASON_NONLINEAR_NO_CONTACT        "nonlinear-no-contact"
+#define LIS_FEA_REASON_KKT_OPERATOR                 "kkt-operator"
+#define LIS_FEA_REASON_KKT_PROFILE                  "kkt-profile"
+#define LIS_FEA_REASON_KKT_AMG                      "symmetric-kkt-amg"
 
 typedef struct
 {
@@ -112,6 +117,45 @@ typedef struct
 extern LIS_INT lis_fea_select_profile(
     const LIS_FEA_PROFILE_INPUT *input,
     LIS_FEA_PROFILE_DECISION *decision);
+
+/* V5 extends, rather than enlarges, the old ABI. The old selector treats
+ * AUTO_V5 like AUTO_V4; only this entry point can select KKT AMG.
+ * Initialize both size fields. kkt_primal=0 delegates to the old policy.
+ * Otherwise the caller explicitly supplies a contiguous primal split
+ * and confirms the mode-3 assumptions: symmetric [K G^T; G -C],
+ * positive K diagonal, PSD K, nonnegative C diagonal, positive Schur
+ * weights, and constraints eliminating every K null mode. Never infer
+ * these properties from matrix shape, contact labels or symmetry alone.
+ * The basis has whole-system length and zero multiplier entries.
+ *
+ * Set kkt_block_size=0 for scalar aggregation (or a supplied node map),
+ * or explicitly 1..16; kkt_max_nnz=0 disables the optional fill cap.
+ * The result owns its complete option text; an empty string means KEEP.
+ * No allocation, mutable static buffer, CPU/GPU selection or solver
+ * configuration is performed. Invalid input leaves the result unchanged.
+ * The host must bind the actual basis and choose AUTO sequence policy
+ * to obtain numerical refresh. Keep separate physical residual checks. */
+#define LIS_FEA_PROFILE_OPTIONS_CAPACITY 512
+typedef struct
+{
+    size_t struct_size;
+    LIS_FEA_PROFILE_INPUT common;
+    LIS_INT kkt_primal;
+    LIS_INT kkt_compatible;       /* caller-confirmed mode-3 assumptions, 0/1 */
+    LIS_INT kkt_block_size;       /* 0 selects scalar/node-map default */
+    LIS_INT kkt_max_nnz;
+} LIS_FEA_PROFILE_INPUT_V5;
+
+typedef struct
+{
+    LIS_INT profile;
+    const char *reason;           /* immutable diagnostic string */
+    char options[LIS_FEA_PROFILE_OPTIONS_CAPACITY];
+} LIS_FEA_PROFILE_DECISION_V5;
+
+extern LIS_INT lis_fea_select_profile_v5(
+    const LIS_FEA_PROFILE_INPUT_V5 *input,
+    LIS_FEA_PROFILE_DECISION_V5 *decision);
 
 /*
  * Replace the complete text-configurable solver option profile.

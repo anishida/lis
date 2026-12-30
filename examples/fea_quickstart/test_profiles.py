@@ -48,6 +48,8 @@ class Profiles(unittest.TestCase):
         (p/"partition.txt").write_text("\n".join(str(i//32) for i in range(n))+"\n")
         cls.kkt = matrix(p/"kkt.mtx",4,[(0,0,4),(1,1,5),(1,0,-1),
                          (2,0,1),(2,1,-1),(2,2,-0.5),(3,1,1),(3,3,-0.4)])
+        cls.primal_geo = str(p/"primal_geo.txt")
+        (p/"primal_geo.txt").write_text("2 1\n0 0 0 1\n")
         cls.general = matrix(p/"general.mtx",4,[(0,0,4),(0,1,-0.5),(1,0,-1),
                              (1,1,5),(2,2,6),(2,3,0.3),(3,2,-0.8),(3,3,7)],False)
         cls.stiffness = matrix(p/"stiffness.mtx",4,[(i,i,d) for i,d in enumerate([4,10,18,28])])
@@ -102,6 +104,8 @@ class Profiles(unittest.TestCase):
             cases[profile] = (self.kkt,(),1)
         for profile in ("saddle-point","saddle-point-small"):
             cases[profile] = (self.kkt,("2",),1)
+        cases["saddle-point-amg"] = (self.kkt,("2",self.primal_geo),1)
+        cases["saddle-point-amg-sequence"] = (self.kkt,("2",self.primal_geo),3)
         for profile in ("sequence-jacobi","dynamic-implicit-sequence","sequence-recycle","sequence-amg",
                         "sequence-symbolic","sequence-symbolic-adaptive"):
             cases[profile] = (self.chain,(),3)
@@ -122,6 +126,17 @@ class Profiles(unittest.TestCase):
                     if profile in ("spd-amg","sequence-amg"):
                         self.assertEqual(row["rank"],"1")
                 print(f"PROFILE PASS {profile} rows={count}",flush=True)
+
+    def test_kkt_amg_profile_guards(self):
+        for profile in ("saddle-point-amg","saddle-point-amg-sequence"):
+            self.invoke("fea_bench",self.kkt,profile,"2",expected=2)
+            self.invoke("fea_bench",self.kkt,profile,"4",self.primal_geo,expected=2)
+            self.invoke("fea_bench",self.kkt,profile,"2",self.geo,expected=2)
+            self.invoke("fea_bench",self.kkt,profile,"2",self.primal_geo,
+                        env={"LIS_OPENCL":"auto"},expected=2,
+                        diagnostic="backend-or-layout")
+            self.invoke("fea_bench",self.general,profile,"2",self.primal_geo,
+                        expected=None)
 
     def test_all_typed(self):
         names = self.invoke("fea_typed","--list").splitlines()

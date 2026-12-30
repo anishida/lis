@@ -54,6 +54,8 @@ static const struct profile profiles[]={
     {"sequence-symbolic-adaptive", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU_ADAPTIVE},
     {"saddle-point", "-i fgmres -p kkt -kkt_triangular 1", 0,0,COLD},
     {"saddle-point-small", "-i fgmres -p kkt -kkt_triangular 2", 0,0,COLD},
+    {"saddle-point-amg", NULL, 1,0,COLD},
+    {"saddle-point-amg-sequence", NULL, 1,0,SEQUENCE_SAFE},
     /* NULL option text is resolved by the native opt-in FEA policy. */
     {"sequence-mfamg-recycle", NULL, 1,0,SEQUENCE_SAFE},
     {"contact-camfamg", NULL, 1,0,SEQUENCE_SAFE}
@@ -138,6 +140,12 @@ static int contact_profile(const struct profile *p)
     return !strcmp(p->name,"contact-camfamg");
 }
 
+static int kkt_amg_profile(const struct profile *p)
+{
+    return !strcmp(p->name,"saddle-point-amg") ||
+           !strcmp(p->name,"saddle-point-amg-sequence");
+}
+
 /* Matrix Market input need not arrive in sorted CSR order. Symbolic
  * ordering requires strictly increasing column indices. Canonicalize
  * only the driver's owned input, before setup or any reuse snapshot.
@@ -212,14 +220,18 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
     const char *base_options=p->options;
     LIS_FEA_PROFILE_INPUT input={0};
     LIS_FEA_PROFILE_DECISION decision;
+    LIS_FEA_PROFILE_INPUT_V5 input_v5={0};
+    LIS_FEA_PROFILE_DECISION_V5 decision_v5;
+    const int kkt_amg=kkt_amg_profile(p);
+    const char *basis_geo=kkt_amg?partition:geo;
     int written;
     if(sizeof(LIS_SCALAR)!=sizeof(double)){
         fprintf(stderr,"real-double build required\n");return 2;
     }
-    if(p->basis && !geo){
+    if(p->basis && !basis_geo){
         fprintf(stderr,"profile %s requires a geometry map\n",p->name);return 2;
     }
-    if(contact_profile(p)!=!!partition){
+    if(!kkt_amg && contact_profile(p)!=!!partition){
         fprintf(stderr,"contact-camfamg requires geometry and partition labels; other profiles do not accept labels\n");return 2;
     }
     if(split_profile){
@@ -251,7 +263,35 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
     }
     TRY(lis_vector_set_all(0,x));
     TRY(lis_solver_create(&solver));
-    if(!base_options){
+    if(kkt_amg){
+        /* Here the fifth argument is a geometry map of primal rows only;
+         * the multiplier basis entries are zero-padded below. */
+        if(read_basis(basis_geo,(size_t)split,&q,&rank)||!rank){
+            fprintf(stderr,"invalid or rank-zero primal geometry basis\n");exit_code=2;goto done;
+        }
+        input_v5.struct_size=sizeof(input_v5);
+        input_v5.common.struct_size=sizeof(input_v5.common);
+        input_v5.common.requested=LIS_FEA_PROFILE_AUTO_V5;
+        input_v5.common.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+        /* Use the conservative full numeric refresh, as contact may change. */
+        input_v5.common.contact=LIS_FEA_CONTACT_FRICTIONLESS;
+        input_v5.common.n=n;input_v5.common.basis_count=(LIS_INT)rank;
+        input_v5.common.cpu_serial_fp64_csr=
+            A->status==LIS_MATRIX_CSR && A->matrix_type==LIS_MATRIX_CSR &&
+            !A->is_scaled && !A->is_splited && !A->csr_external &&
+            A->is_destroy && A->ptr && A->index && A->value;
+        input_v5.kkt_primal=(LIS_INT)split;input_v5.kkt_compatible=1;
+        /* The geometry may use arbitrary equation order: scalar aggregation
+         * is safe without inventing consecutive vector blocks or node labels. */
+        input_v5.kkt_block_size=1;
+        TRY(lis_fea_select_profile_v5(&input_v5,&decision_v5));
+        if(decision_v5.profile!=LIS_FEA_PROFILE_KKT_AMG){
+            fprintf(stderr,"native KKT profile unavailable: %s\n",decision_v5.reason);
+            exit_code=2;goto done;
+        }
+        base_options=decision_v5.options;
+    }
+    else if(!base_options){
         /* Explicit selection of one of these two documented profiles is
          * the caller's assertion of the analysis class and PSD tangent.
          * The Matrix Market header is not a PSD certificate. */
@@ -289,7 +329,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
         fprintf(stderr,"profile %s: option text exceeds buffer or formatting failed\n",p->name);
         goto done;
     }
-    if(split_profile){
+    if(split_profile && !kkt_amg){
         size_t len=(size_t)written;
         written=snprintf(options+len,sizeof(options)-len," -kkt_primal %" PRId64,split);
         if(written<0 || (size_t)written>=sizeof(options)-len){
@@ -299,13 +339,14 @@ static int benchmark(const char *path,const struct profile *p,const char *geo,
     }
     TRY(lis_solver_set_option(options,solver));
     if(p->basis){
-        if(!q && (read_basis(geo,(size_t)n,&q,&rank)||!rank)){
+        if(!q && (read_basis(basis_geo,(size_t)(kkt_amg?split:n),&q,&rank)||!rank)){
             fprintf(stderr,"invalid or rank-zero geometry basis\n");goto done;
         }
         for(k=0;k<rank;k++){
             TRY(lis_vector_duplicate(A,&modes[k]));
             for(i=0;i<n;i++)
-                TRY(lis_vector_set_value(LIS_INS_VALUE,i,q[k*(size_t)n+(size_t)i],modes[k]));
+                TRY(lis_vector_set_value(LIS_INS_VALUE,i,kkt_amg && i>=split?0.0:
+                    q[k*(size_t)(kkt_amg?split:n)+(size_t)i],modes[k]));
         }
         if(p->balanced){
             TRY(lis_solver_set_near_nullspace(solver,(LIS_INT)rank,modes));
@@ -399,12 +440,13 @@ int main(int argc,char **argv){
         for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
             printf("%s\t%s%s\n",profiles[j].name,
                    profiles[j].options?profiles[j].options:"[native FEA selector]",
+                   kkt_amg_profile(&profiles[j])?" [primal_count] [primal_geometry]":
                    contact_profile(&profiles[j])?" [geometry] [partition]":
                    profiles[j].basis?" [geometry]":!strncmp(profiles[j].name,"saddle-point",12)?" [primal_count]":"");
         return 0;
     }
     if(argc<3||argc>5){
-        fprintf(stderr,"usage: %s matrix.mtx profile [geometry.txt|primal_count] [partition.txt]\nprofiles:",argv[0]);
+        fprintf(stderr,"usage: %s matrix.mtx profile [geometry.txt|primal_count] [partition.txt|primal_geometry.txt]\nprofiles:",argv[0]);
         for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
             fprintf(stderr," %s",profiles[j].name);
         fputc('\n',stderr);return 2;
