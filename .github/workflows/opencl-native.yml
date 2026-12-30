@@ -413,8 +413,28 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install MPI and software OpenCL runtime for CI only
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin ocl-icd-libopencl1 pocl-opencl-icd
+          set -euo pipefail
+          packages=(libopenmpi-dev openmpi-bin ocl-icd-libopencl1 pocl-opencl-icd)
+          apt_opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          download_packages() {
+            sudo timeout --kill-after=15s 150s apt-get "${apt_opts[@]}" -o APT::Update::Error-Mode=any update &&
+            sudo timeout --kill-after=15s 360s apt-get "${apt_opts[@]}" install -y --download-only --no-install-recommends "${packages[@]}"
+          }
+          # A slow runner mirror can consume the entire job budget. Only
+          # interrupt downloads, never dpkg while it installs packages.
+          if ! download_packages; then
+            echo "::warning::Runner APT mirror timed out or failed; trying the official Ubuntu archive"
+            . /etc/os-release
+            sources=$(mktemp /tmp/lis-ubuntu-sources.XXXXXX.list)
+            printf '%s\n' \
+              "deb https://archive.ubuntu.com/ubuntu/ ${VERSION_CODENAME} main restricted universe multiverse" \
+              "deb https://archive.ubuntu.com/ubuntu/ ${VERSION_CODENAME}-updates main restricted universe multiverse" \
+              "deb https://security.ubuntu.com/ubuntu/ ${VERSION_CODENAME}-security main restricted universe multiverse" > "$sources"
+            chmod 644 "$sources"
+            apt_opts+=(-o Dir::Etc::sourcelist="$sources" -o Dir::Etc::sourceparts=-)
+            download_packages
+          fi
+          sudo apt-get "${apt_opts[@]}" install -y --no-download --no-install-recommends "${packages[@]}"
           ldconfig -p | grep 'libOpenCL.so.1'
           mpirun --version
       - name: Build native MPI local CSR path
