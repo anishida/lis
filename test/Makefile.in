@@ -170,6 +170,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserbicgerrors$(EXEEXT) testuserbicgadjoint$(EXEEXT) \
 	testuserbicgsafe$(EXEEXT) testuserminreserrors$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
+	testavailablememory$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
 	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
 	testsequenceblock$(EXEEXT) testbuckling$(EXEEXT) \
@@ -743,6 +744,9 @@ testfgcrodrtransport_DEPENDENCIES =
 am_testfgmresprojected_OBJECTS = testfgmresprojected.$(OBJEXT)
 testfgmresprojected_OBJECTS = $(am_testfgmresprojected_OBJECTS)
 testfgmresprojected_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testavailablememory_OBJECTS = testavailablememory.$(OBJEXT)
+testavailablememory_OBJECTS = $(am_testavailablememory_OBJECTS)
+testavailablememory_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am__testfortranargs_SOURCES_DIST = testfortranargs.F
 @ENABLE_FORTRAN_TRUE@am_testfortranargs_OBJECTS =  \
 @ENABLE_FORTRAN_TRUE@	testfortranargs.$(OBJEXT)
@@ -1314,6 +1318,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testfgcrodrmaxiter.Po \
 	./$(DEPDIR)/testfgcrodrtransport.Po \
 	./$(DEPDIR)/testfgmresprojected.Po \
+	./$(DEPDIR)/testavailablememory.Po \
 	./$(DEPDIR)/testfrozenilut.Po ./$(DEPDIR)/testgcrodrconfig.Po \
 	./$(DEPDIR)/testgcrodroptions.Po \
 	./$(DEPDIR)/testgcrodrsequence.Po \
@@ -1492,6 +1497,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testfgcrodr_SOURCES) $(testfgcrodrblocked_SOURCES) \
 	$(testfgcrodrintra_SOURCES) $(testfgcrodrmaxiter_SOURCES) \
 	$(testfgcrodrtransport_SOURCES) $(testfgmresprojected_SOURCES) \
+	$(testavailablememory_SOURCES) \
 	$(testfortranargs_SOURCES) $(testfrozenilut_SOURCES) \
 	$(testgcrodrconfig_SOURCES) $(testgcrodroptions_SOURCES) \
 	$(testgcrodrsequence_SOURCES) $(testgesolvepair_SOURCES) \
@@ -1617,6 +1623,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testfgcrodrblocked_SOURCES) $(testfgcrodrintra_SOURCES) \
 	$(testfgcrodrmaxiter_SOURCES) $(testfgcrodrtransport_SOURCES) \
 	$(testfgmresprojected_SOURCES) \
+	$(testavailablememory_SOURCES) \
 	$(am__testfortranargs_SOURCES_DIST) $(testfrozenilut_SOURCES) \
 	$(testgcrodrconfig_SOURCES) $(testgcrodroptions_SOURCES) \
 	$(testgcrodrsequence_SOURCES) $(testgesolvepair_SOURCES) \
@@ -2323,6 +2330,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testuserbicgadjoint$(EXEEXT) testuserbicgsafe$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
+	testavailablememory$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
 	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
 	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
@@ -2389,6 +2397,8 @@ testuserminreserrors_SOURCES = testuserminreserrors.c
 testusercgerrors_SOURCES = testusercgerrors.c
 testfgmresprojected_SOURCES = testfgmresprojected.c
 testfgmresprojected_LDADD = $(LDADD) -lm
+testavailablememory_SOURCES = testavailablememory.c
+testavailablememory_LDADD = $(LDADD) -lm
 testmfamgvcycle_SOURCES = testmfamgvcycle.c
 testmfamgvcycle_LDADD = $(LDADD) -lm
 testmfamgsmoothed_SOURCES = testmfamgsmoothed.c
@@ -3037,6 +3047,10 @@ testfgmresprojected$(EXEEXT): $(testfgmresprojected_OBJECTS) $(testfgmresproject
 	@rm -f testfgmresprojected$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testfgmresprojected_OBJECTS) $(testfgmresprojected_LDADD) $(LIBS)
 
+testavailablememory$(EXEEXT): $(testavailablememory_OBJECTS) $(testavailablememory_DEPENDENCIES) $(EXTRA_testavailablememory_DEPENDENCIES) 
+	@rm -f testavailablememory$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testavailablememory_OBJECTS) $(testavailablememory_LDADD) $(LIBS)
+
 testfortranargs$(EXEEXT): $(testfortranargs_OBJECTS) $(testfortranargs_DEPENDENCIES) $(EXTRA_testfortranargs_DEPENDENCIES) 
 	@rm -f testfortranargs$(EXEEXT)
 	$(AM_V_F77LD)$(F77LINK) $(testfortranargs_OBJECTS) $(testfortranargs_LDADD) $(LIBS)
@@ -3632,6 +3646,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfgcrodrmaxiter.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfgcrodrtransport.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfgmresprojected.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testavailablememory.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfrozenilut.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testgcrodrconfig.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testgcrodroptions.Po@am__quote@ # am--include-marker
@@ -4942,6 +4957,13 @@ testfgmresprojected.log: testfgmresprojected$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testavailablememory.log: testavailablememory$(EXEEXT)
+	@p='testavailablememory$(EXEEXT)'; \
+	b='testavailablememory'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testmfamgvcycle.log: testmfamgvcycle$(EXEEXT)
 	@p='testmfamgvcycle$(EXEEXT)'; \
 	b='testmfamgvcycle'; \
@@ -5411,6 +5433,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testfgcrodrmaxiter.Po
 	-rm -f ./$(DEPDIR)/testfgcrodrtransport.Po
 	-rm -f ./$(DEPDIR)/testfgmresprojected.Po
+	-rm -f ./$(DEPDIR)/testavailablememory.Po
 	-rm -f ./$(DEPDIR)/testfrozenilut.Po
 	-rm -f ./$(DEPDIR)/testgcrodrconfig.Po
 	-rm -f ./$(DEPDIR)/testgcrodroptions.Po
@@ -5665,6 +5688,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testfgcrodrmaxiter.Po
 	-rm -f ./$(DEPDIR)/testfgcrodrtransport.Po
 	-rm -f ./$(DEPDIR)/testfgmresprojected.Po
+	-rm -f ./$(DEPDIR)/testavailablememory.Po
 	-rm -f ./$(DEPDIR)/testfrozenilut.Po
 	-rm -f ./$(DEPDIR)/testgcrodrconfig.Po
 	-rm -f ./$(DEPDIR)/testgcrodroptions.Po

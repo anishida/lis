@@ -107,7 +107,7 @@ CONFIG_CLEAN_VPATH_FILES =
 LTLIBRARIES = $(noinst_LTLIBRARIES)
 libsystem_la_LIBADD =
 am_libsystem_la_OBJECTS = lis_abi.lo lis_error.lo lis_hash.lo \
-	lis_init.lo lis_omp_capacity.lo lis_input.lo lis_input_hb.lo \
+	lis_init.lo lis_omp_capacity.lo lis_available_memory.lo lis_input.lo lis_input_hb.lo \
 	lis_input_mm.lo lis_memory.lo lis_output.lo lis_output_mm.lo \
 	lis_snapshot.lo lis_sort.lo lis_time.lo mt19937ar.lo
 libsystem_la_OBJECTS = $(am_libsystem_la_OBJECTS)
@@ -134,7 +134,7 @@ am__depfiles_remade = ./$(DEPDIR)/lis_abi.Plo \
 	./$(DEPDIR)/lis_error.Plo ./$(DEPDIR)/lis_hash.Plo \
 	./$(DEPDIR)/lis_init.Plo ./$(DEPDIR)/lis_input.Plo \
 	./$(DEPDIR)/lis_input_hb.Plo ./$(DEPDIR)/lis_input_mm.Plo \
-	./$(DEPDIR)/lis_memory.Plo ./$(DEPDIR)/lis_omp_capacity.Plo \
+	./$(DEPDIR)/lis_memory.Plo ./$(DEPDIR)/lis_omp_capacity.Plo ./$(DEPDIR)/lis_available_memory.Plo \
 	./$(DEPDIR)/lis_output.Plo ./$(DEPDIR)/lis_output_mm.Plo \
 	./$(DEPDIR)/lis_snapshot.Plo ./$(DEPDIR)/lis_sort.Plo \
 	./$(DEPDIR)/lis_time.Plo ./$(DEPDIR)/mt19937ar.Plo
@@ -338,7 +338,7 @@ libsystem_la_SOURCES = lis_abi.c \
 lis_error.c \
 lis_hash.c \
 lis_init.c \
-lis_omp_capacity.c \
+lis_omp_capacity.c lis_available_memory.c \
 lis_input.c \
 lis_input_hb.c \
 lis_input_mm.c \
@@ -427,6 +427,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_input_mm.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_memory.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_omp_capacity.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_available_memory.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_output.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_output_mm.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_snapshot.Plo@am__quote@ # am--include-marker
@@ -602,6 +603,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/lis_input_mm.Plo
 	-rm -f ./$(DEPDIR)/lis_memory.Plo
 	-rm -f ./$(DEPDIR)/lis_omp_capacity.Plo
+	-rm -f ./$(DEPDIR)/lis_available_memory.Plo
 	-rm -f ./$(DEPDIR)/lis_output.Plo
 	-rm -f ./$(DEPDIR)/lis_output_mm.Plo
 	-rm -f ./$(DEPDIR)/lis_snapshot.Plo
@@ -662,6 +664,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/lis_input_mm.Plo
 	-rm -f ./$(DEPDIR)/lis_memory.Plo
 	-rm -f ./$(DEPDIR)/lis_omp_capacity.Plo
+	-rm -f ./$(DEPDIR)/lis_available_memory.Plo
 	-rm -f ./$(DEPDIR)/lis_output.Plo
 	-rm -f ./$(DEPDIR)/lis_output_mm.Plo
 	-rm -f ./$(DEPDIR)/lis_snapshot.Plo
