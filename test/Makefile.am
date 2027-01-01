@@ -471,6 +471,12 @@ testmfamgilutp_SOURCES = testmfamgilutp.c
 testmfamgilutp_LDADD = $(LDADD) -lm
 TESTS += testmfamgilutp$(EXEEXT)
 
+# Static condensation with smoothed aggregation, and buckling with it.
+test_PROGRAMS += testcondensedelasticity
+testcondensedelasticity_SOURCES = testcondensedelasticity.c
+testcondensedelasticity_LDADD = $(LDADD) -lm
+TESTS += testcondensedelasticity$(EXEEXT)
+
 # Threaded ILUT and ILUT-RAS block factorization.
 test_PROGRAMS += testilutras
 testilutras_SOURCES = testilutras.c

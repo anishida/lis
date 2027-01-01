@@ -8,6 +8,8 @@ typedef struct {
     int w,threads;
     double *part;
     double *v[3],*k[3],*g[3];   /* x, w, p and their products with K and G */
+    const lis_sc_plan *plan;    /* eliminated unknowns of K, or NULL */
+    double *zq,*rs,*zs;         /* these and the rest, before and after the cycle */
 } lis_sm;
 #define SB_W 4
 #define SB(name) lis_sb_##name##_4
@@ -34,6 +36,15 @@ typedef struct {
     else if((t)->w==8) lis_sb_modes_##name##_8 args; \
     else if((t)->w==12) lis_sb_modes_##name##_12 args; \
     else lis_sb_modes_##name##_16 args; } while(0)
+
+/* z = cycle(r), or block elimination of K with the cycle for the rest. */
+static int lis_sm_precondition(lis_sm *t,void *cycle,const double *r,double *z)
+{
+    if(!t->plan) { lis_precon_mfamg_block_apply(cycle,r,z);return 1; }
+    if(lis_sc_block_forward_internal(t->plan,t->w,r,t->zq,t->rs)!=LIS_SC_OK) return 0;
+    lis_precon_mfamg_block_apply(cycle,t->rs,t->zs);
+    return lis_sc_block_backward_internal(t->plan,t->w,t->zs,t->zq,z)==LIS_SC_OK;
+}
 
 /* Eigenvalues of the symmetric m x m matrix a in descending order, vectors in the
  * columns of v; cyclic Jacobi. Both have rows of ld entries. a is destroyed. */
@@ -165,7 +176,7 @@ certify:
 #endif
         for(i=0;i<t->n;++i) for(j=0;j<w;++j)
             t->k[1][(size_t)i*w+j]=-t->g[0][(size_t)i*w+j]-mu[j]*t->k[0][(size_t)i*w+j];
-        lis_precon_mfamg_block_apply(cycle,t->k[1],t->v[1]);
+        if(!lis_sm_precondition(t,cycle,t->k[1],t->v[1])) return LIS_BREAKDOWN;
         LIS_SM_CALL(t,gram,(t,t->v[1],t->k[1],b));
         for(worst=0,j=0;j<nmodes;++j) {
             double e=b[j*w+j];
@@ -190,7 +201,7 @@ certify:
     }
 }
 
-static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR x[],LIS_SOLVER solver,
+static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,const lis_sc_lis_session *sc,LIS_INT nmodes,LIS_VECTOR x[],LIS_SOLVER solver,
     LIS_INT maxiter,double tol,LIS_SCALAR factor[],LIS_REAL residual[],LIS_INT *iterations,LIS_INT *status)
 {
     lis_sm t;
@@ -201,7 +212,9 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR 
     int j,valid=0,start[LIS_SB_MAX]={0};
     size_t n=(size_t)K->n,size;
     unsigned seed=1;
-    err=lis_solver_sequence_prepare_precon(K,solver,&precon);
+    LIS_MATRIX S=sc?lis_sc_lis_matrix(sc):K;
+    size_t inner=0;
+    err=lis_solver_sequence_prepare_precon(S,solver,&precon);
     if(err) return err;
     memset(&t,0,sizeof(t));
     t.n=K->n;
@@ -215,7 +228,7 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR 
     if(n>SIZE_MAX/sizeof(double)/9/t.w || t.threads<=0 ||
        (size_t)t.threads>SIZE_MAX/sizeof(double)/LIS_SB_PART) return LIS_OUT_OF_MEMORY;
     size=n*t.w;
-    err=lis_precon_mfamg_block_create(precon,K->n,t.w,&cycle);
+    err=lis_precon_mfamg_block_create(precon,S->n,t.w,&cycle);
     if(err) {
         if(err==LIS_ERR_NOT_IMPLEMENTED)
             LIS_SETERR(err,"buckling modes need -p mfamg with -mfamg_smoothed_aggregation\n");
@@ -224,6 +237,13 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR 
     store=lis_malloc(9*size*sizeof(double),"block mode vectors");
     t.part=lis_malloc((size_t)t.threads*LIS_SB_PART*sizeof(double),"block mode sums");
     if(!store || !t.part) { err=LIS_OUT_OF_MEMORY;goto done; }
+    if(sc) {
+        t.plan=lis_sc_plan_internal(sc);
+        inner=lis_sc_internal_dofs(t.plan)*t.w;
+        t.zq=lis_malloc((inner+2*(size_t)S->n*t.w)*sizeof(double),"condensed mode vectors");
+        if(!t.zq) { err=LIS_OUT_OF_MEMORY;goto done; }
+        t.rs=t.zq+inner;t.zs=t.rs+(size_t)S->n*t.w;
+    }
     for(j=0;j<3;++j) { t.v[j]=store+3*j*size;t.k[j]=t.v[j]+size;t.g[j]=t.k[j]+size; }
 #ifdef _OPENMP
 #pragma omp parallel for private(j) schedule(static)
@@ -235,7 +255,7 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR 
         seed=seed*1103515245u+12345u;
         t.k[0][(size_t)i*t.w+j]=(double)((seed>>16)&0x7fff)/16384.-1;
     }
-    lis_precon_mfamg_block_apply(cycle,t.k[0],t.v[0]);
+    if(!lis_sm_precondition(&t,cycle,t.k[0],t.v[0])) { *status=LIS_BREAKDOWN;goto done; }
     memcpy(t.g[1],t.v[0],size*sizeof(double)); /* backup if the warm starts are dependent */
     for(j=0;j<nmodes;++j) if(start[j]) for(i=0;i<K->n;++i) t.v[0][(size_t)i*t.w+j]=x[j]->value[i];
     *status=lis_sm_run(&t,K,G,cycle,nmodes,maxiter,tol,mu,residual,iterations,&valid);
@@ -246,7 +266,7 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR 
     }
 done:
     lis_precon_mfamg_block_free(cycle);
-    lis_free(store);lis_free(t.part);
+    lis_free(store);lis_free(t.part);lis_free(t.zq);
     return err;
 }
 static int lis_sm_matrix_ok(LIS_MATRIX A)
@@ -258,11 +278,11 @@ static int lis_sm_matrix_ok(LIS_MATRIX A)
 
 #undef __FUNC__
 #define __FUNC__ "lis_gesolve_buckling"
-LIS_INT lis_gesolve_buckling(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR x[],LIS_SOLVER solver,
+static LIS_INT lis_sm_gesolve(LIS_MATRIX K,LIS_MATRIX G,const lis_sc_lis_session *sc,LIS_INT nmodes,LIS_VECTOR x[],LIS_SOLVER solver,
     LIS_INT maxiter,LIS_REAL tol,LIS_SCALAR factor[],LIS_REAL residual[],LIS_INT *iterations)
 {
 #ifndef LIS_SB_ELIGIBLE
-    (void)K;(void)G;(void)nmodes;(void)x;(void)solver;(void)maxiter;(void)tol;
+    (void)K;(void)G;(void)sc;(void)nmodes;(void)x;(void)solver;(void)maxiter;(void)tol;
     (void)factor;(void)residual;(void)iterations;
     LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"buckling modes need a serial real FP64 build with 32-bit indices\n");
     return LIS_ERR_NOT_IMPLEMENTED;
@@ -286,7 +306,7 @@ LIS_INT lis_gesolve_buckling(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR
     for(i=0;i<nmodes;++i) {factor[i]=NAN;residual[i]=NAN;}
     err=lis_solver_thread_scope_begin(solver,&threads,&changed);
     if(err) return err;
-    err=lis_sm_solve(K,G,nmodes,x,solver,maxiter,(double)tol,factor,residual,iterations,&status);
+    err=lis_sm_solve(K,G,sc,nmodes,x,solver,maxiter,(double)tol,factor,residual,iterations,&status);
     lis_solver_thread_scope_end(threads,changed);
     solver->retcode=err?err:status;
     if(!err) {
@@ -299,4 +319,26 @@ LIS_INT lis_gesolve_buckling(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR
     }
     return err;
 #endif
+}
+
+LIS_INT lis_gesolve_buckling(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR x[],LIS_SOLVER solver,
+    LIS_INT maxiter,LIS_REAL tol,LIS_SCALAR factor[],LIS_REAL residual[],LIS_INT *iterations)
+{
+    return lis_sm_gesolve(K,G,NULL,nmodes,x,solver,maxiter,tol,factor,residual,iterations);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_gesolve_buckling_condensed"
+LIS_INT lis_gesolve_buckling_condensed(LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR x[],
+    lis_sc_solver_session *session,LIS_INT maxiter,LIS_REAL tol,LIS_SCALAR factor[],LIS_REAL residual[],
+    LIS_INT *iterations)
+{
+    const lis_sc_lis_session *sc=lis_sc_solver_session_get_condensation(session);
+    const lis_sc_plan *plan=lis_sc_plan_internal(sc);
+    if(!K || !plan || K->n<1 || (size_t)K->n!=lis_sc_physical_dofs(plan)+lis_sc_internal_dofs(plan)) {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"the session does not belong to K\n");
+        return LIS_ERR_ILL_ARG;
+    }
+    return lis_sm_gesolve(K,G,sc,nmodes,x,lis_sc_solver_session_get_solver(session),maxiter,tol,
+                          factor,residual,iterations);
 }

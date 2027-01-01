@@ -57,6 +57,9 @@ Keep the two arrays if the session is updated later. `nblocks == 0` is a normal
 result: solve `A` directly. As for the rest of the `lis_sc_lis_*` functions, complex
 and MPI builds return `LIS_SC_UNSUPPORTED`.
 
+For elastic solids and shells `lis_sc_solver_session_create_elastic` does all of this
+and sets up smoothed-aggregation MFAMG, see doc/condensed-elasticity.md.
+
 ## Example
 
 A shell model expanded to 8-node solids with nine incompatible-mode unknowns each:

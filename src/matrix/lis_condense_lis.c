@@ -1,5 +1,7 @@
 #include "lislib.h"
-#include "lis_condense_lis.h"
+#include "lis_condense_internal.h"
+#include "lis_matrix_graph.h"
+#include "lis_nullspace_candidates.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -17,6 +19,7 @@ void lis_sc_lis_destroy(lis_sc_lis_session *s){
     free(s);
 }
 LIS_MATRIX lis_sc_lis_matrix(const lis_sc_lis_session *s){return s?s->S:NULL;}
+const lis_sc_plan *lis_sc_plan_internal(const lis_sc_lis_session *s){return s?s->plan:NULL;}
 
 #if defined(USE_COMPLEX) || defined(_COMPLEX) || defined(USE_MPI)
 /* Do not silently reinterpret complex scalars / distributed ghost indices. */
@@ -544,3 +547,202 @@ lis_sc_status lis_sc_solver_session_get_report_ex(
     memcpy(r,&s->report,report_size<sizeof(*r)?report_size:sizeof(*r));
     return LIS_SC_OK;
 }
+
+/* ---- elastic solids and shells ---- */
+#if defined(USE_COMPLEX) || defined(_COMPLEX) || defined(USE_MPI)
+lis_sc_status lis_sc_solver_session_create_elastic(
+    LIS_MATRIX A,int64_t node_count,const double *xyz,const int64_t *equation_node,
+    const int32_t *dof_class,const char *options,lis_sc_solver_session **out,
+    lis_sc_elastic_info *info){
+    (void)A;(void)node_count;(void)xyz;(void)equation_node;(void)dof_class;(void)options;(void)info;
+    if(out)*out=NULL;
+    return LIS_SC_UNSUPPORTED;
+}
+lis_sc_status lis_sc_solver_session_refresh(lis_sc_solver_session *s,LIS_MATRIX A){
+    (void)s;(void)A;
+    return LIS_SC_UNSUPPORTED;
+}
+#else
+#define SC_NODE_MAX 6           /* unknowns of two joined solid nodes */
+#define SC_PIVOT 1e-12
+
+/* Direction and offset from the middle for the two nodes of every group. Normals of
+ * groups that share an entry of S are turned to the same side. */
+static lis_sc_status sc_shell_director(LIS_MATRIX S,const LIS_INT *group,const LIS_INT *node,
+                                      int64_t node_count,const double *xyz,double *normal,double *offset){
+    const LIS_INT n=S->n;
+    LIS_INT i,k,head=0,tail=0,groups=0;
+    LIS_INT *first,*pair,*start=NULL,*row=NULL,*queue=NULL;
+    double *d=NULL;
+    char *seen=NULL;
+    lis_sc_status st=LIS_SC_OUT_OF_MEMORY;
+    for(i=0;i<n;i++)if(group[i]>=groups)groups=group[i]+1;
+    first=(LIS_INT*)sc_lis_calloc((size_t)groups,sizeof(*first));
+    pair=(LIS_INT*)sc_lis_calloc((size_t)groups,sizeof(*pair));
+    start=(LIS_INT*)sc_lis_calloc((size_t)groups+1,sizeof(*start));
+    row=(LIS_INT*)sc_lis_calloc((size_t)n,sizeof(*row));
+    queue=(LIS_INT*)sc_lis_calloc((size_t)groups,sizeof(*queue));
+    d=(double*)sc_lis_calloc((size_t)groups,3*sizeof(*d));
+    seen=(char*)sc_lis_calloc((size_t)groups,1);
+    if(!first||!pair||!start||!row||!queue||!d||!seen)goto done;
+    for(i=0;i<groups;i++)first[i]=pair[i]=-1;
+    for(i=0;i<node_count;i++)normal[3*(size_t)i+2]=1;    /* a node without a partner */
+    for(i=0;i<n;i++){
+        const LIS_INT g=group[i];
+        start[g+1]++;
+        if(node[i]<0)continue;
+        if(first[g]<0)first[g]=node[i];
+        else if(pair[g]<0 && node[i]!=first[g])pair[g]=node[i];
+    }
+    for(i=0;i<groups;i++)start[i+1]+=start[i];
+    for(i=0;i<n;i++)row[start[group[i]]++]=i;
+    for(i=groups;i>0;i--)start[i]=start[i-1];
+    start[0]=0;
+    for(i=0;i<groups;i++){
+        double length=0;
+        if(pair[i]<0){seen[i]=1;continue;}
+        for(k=0;k<3;k++){
+            d[3*(size_t)i+k]=xyz[3*(size_t)pair[i]+k]-xyz[3*(size_t)first[i]+k];
+            length=hypot(length,d[3*(size_t)i+k]);
+        }
+        if(!(length>0)||!isfinite(length)){seen[i]=1;pair[i]=-1;}
+    }
+    for(i=0;i<groups;i++){
+        if(seen[i])continue;
+        seen[i]=1;queue[tail++]=i;
+        while(head<tail){
+            const LIS_INT g=queue[head++];
+            LIS_INT r,e;
+            for(r=start[g];r<start[g+1];r++)for(e=S->ptr[row[r]];e<S->ptr[row[r]+1];e++){
+                const LIS_INT h=group[S->index[e]];
+                if(seen[h])continue;
+                seen[h]=1;queue[tail++]=h;
+                if(d[3*(size_t)g]*d[3*(size_t)h]+d[3*(size_t)g+1]*d[3*(size_t)h+1]+
+                   d[3*(size_t)g+2]*d[3*(size_t)h+2]<0){
+                    const LIS_INT t=first[h];
+                    first[h]=pair[h];pair[h]=t;
+                    for(k=0;k<3;k++)d[3*(size_t)h+k]=-d[3*(size_t)h+k];
+                }
+            }
+        }
+    }
+    for(i=0;i<groups;i++){
+        double length;
+        if(pair[i]<0)continue;
+        length=hypot(hypot(d[3*(size_t)i],d[3*(size_t)i+1]),d[3*(size_t)i+2]);
+        for(k=0;k<3;k++)normal[3*(size_t)first[i]+k]=normal[3*(size_t)pair[i]+k]=d[3*(size_t)i+k]/length;
+        offset[first[i]]=-.5*length;offset[pair[i]]=.5*length;
+    }
+    st=LIS_SC_OK;
+done:
+    free(first);free(pair);free(start);free(row);free(queue);free(d);free(seen);
+    return st;
+}
+
+static lis_sc_status sc_error(LIS_INT err){
+    return !err?LIS_SC_OK:err==LIS_OUT_OF_MEMORY?LIS_SC_OUT_OF_MEMORY:
+        err==LIS_ERR_ILL_ARG?LIS_SC_BAD_ARGUMENT:LIS_SC_SOLVER_ERROR;
+}
+
+lis_sc_status lis_sc_solver_session_create_elastic(
+    LIS_MATRIX A,int64_t node_count,const double *xyz,const int64_t *equation_node,
+    const int32_t *dof_class,const char *options,lis_sc_solver_session **out,
+    lis_sc_elastic_info *info){
+    lis_sc_elastic_info done={0,0,0,0};
+    LIS_AMG_BASIS_DIAGNOSTICS diag;
+    lis_sc_solver_session *s=NULL;
+    LIS_INT *bptr=NULL,*bdof=NULL,*label=NULL,*node=NULL,*group=NULL,i,n,nr,blocks=0;
+    int64_t *node64=NULL;
+    int32_t *type=NULL;
+    double *normal=NULL,*offset=NULL,center[3]={0,0,0};
+    LIS_MATRIX S;
+    char text[128];
+    size_t k,count=0;
+    lis_sc_status st;
+    if(out)*out=NULL;
+    if(!out||!A||!xyz||!equation_node||!dof_class||node_count<1||node_count>INT32_MAX)return LIS_SC_BAD_ARGUMENT;
+    n=A->n;
+    if(n<1||A->nprocs!=1)return LIS_SC_BAD_ARGUMENT;
+    for(i=0;i<n;i++)
+        if(dof_class[i]!=LIS_AMG_DOF_EXCLUDED &&
+           (dof_class[i]<LIS_AMG_DOF_TX||dof_class[i]>LIS_AMG_DOF_TZ||
+            equation_node[i]<0||equation_node[i]>=node_count))return LIS_SC_BAD_ARGUMENT;
+    bptr=(LIS_INT*)sc_lis_calloc((size_t)n+1,sizeof(*bptr));
+    bdof=(LIS_INT*)sc_lis_calloc((size_t)n,sizeof(*bdof));
+    label=(LIS_INT*)sc_lis_calloc((size_t)n,sizeof(*label));
+    if(!bptr||!bdof||!label){st=LIS_SC_OUT_OF_MEMORY;goto done;}
+    /* from 4: a node that belongs to one element only stays a node */
+    st=lis_sc_lis_find_blocks(A,4,32,&blocks,bptr,bdof);
+    if(st!=LIS_SC_OK)goto done;
+    done.reduced=n;
+    if(!blocks)goto done;       /* nothing to eliminate */
+    st=lis_sc_solver_session_create(A,blocks,bptr,bdof,SC_PIVOT,&s);
+    if(st!=LIS_SC_OK)goto done;
+    S=lis_sc_lis_matrix(s->sc);nr=S->n;
+    done.reduced=nr;done.eliminated=n-nr;
+    node=(LIS_INT*)sc_lis_calloc((size_t)nr,sizeof(*node));
+    group=(LIS_INT*)sc_lis_calloc((size_t)nr,sizeof(*group));
+    node64=(int64_t*)sc_lis_calloc((size_t)nr,sizeof(*node64));
+    type=(int32_t*)sc_lis_calloc((size_t)nr,sizeof(*type));
+    normal=(double*)sc_lis_calloc((size_t)node_count,3*sizeof(*normal));
+    offset=(double*)sc_lis_calloc((size_t)node_count,sizeof(*offset));
+    if(!node||!group||!node64||!type||!normal||!offset){st=LIS_SC_OUT_OF_MEMORY;goto done;}
+    for(i=0;i<n;i++)label[i]=dof_class[i];
+    st=lis_sc_lis_labels(s->sc,label,(size_t)n,node,(size_t)nr);
+    if(st!=LIS_SC_OK)goto done;
+    for(i=0;i<nr;i++)type[i]=(int32_t)node[i];
+    for(i=0;i<n;i++)label[i]=dof_class[i]==LIS_AMG_DOF_EXCLUDED?-1:(LIS_INT)equation_node[i];
+    st=lis_sc_lis_labels(s->sc,label,(size_t)n,node,(size_t)nr);
+    if(st!=LIS_SC_OK)goto done;
+    for(i=0;i<nr;i++){
+        node64[i]=node[i];
+        if(node[i]<0)continue;
+        for(k=0;k<3;k++)center[k]+=xyz[3*(size_t)node[i]+k];
+        count++;
+    }
+    if(!count){st=LIS_SC_BAD_ARGUMENT;goto done;}
+    for(k=0;k<3;k++)center[k]/=(double)count;
+    st=sc_error(lis_matrix_find_node_groups(S,3,node,SC_NODE_MAX,group,&done.node_size));
+    if(st!=LIS_SC_OK)goto done;
+    snprintf(text,sizeof(text),"-i cg -p mfamg -mfamg_smoothed_aggregation 2 -mfamg_block_size %d -conv_cond nrm2_b",(int)done.node_size);
+    st=sc_error(lis_solver_set_option(text,s->solver));
+    if(st==LIS_SC_OK&&options&&*options)st=sc_error(lis_solver_set_option((char*)options,s->solver));
+    if(st!=LIS_SC_OK)goto done;
+    memset(&diag,0,sizeof(diag));
+    if(done.node_size==SC_NODE_MAX){
+        st=sc_shell_director(S,group,node,node_count,xyz,normal,offset);
+        if(st!=LIS_SC_OK)goto done;
+        st=sc_error(lis_solver_prepare_amg_curved_shell_basis(S,s->solver,node_count,xyz,node64,type,
+                                                             normal,offset,center,1e-9,&diag));
+    }else st=sc_error(lis_solver_prepare_amg_rigid_body_basis(S,s->solver,node_count,xyz,node64,type,
+                                                             center,1e-10,&diag));
+    if(st==LIS_SC_OK)st=sc_error(lis_solver_set_mfamg_node_map(s->solver,nr,group));
+    done.modes=diag.accepted_count;
+done:
+    free(bptr);free(bdof);free(label);free(node);free(group);free(node64);free(type);free(normal);free(offset);
+    if(st!=LIS_SC_OK){lis_sc_solver_session_destroy(s);return st;}
+    if(info)*info=done;
+    *out=s;
+    return LIS_SC_OK;
+}
+
+lis_sc_status lis_sc_solver_session_refresh(lis_sc_solver_session *s,LIS_MATRIX A){
+    lis_sc_blocks blocks;
+    LIS_INT *bptr,*bdof;
+    double tol;
+    size_t i,nq;
+    lis_sc_status st=LIS_SC_OUT_OF_MEMORY;
+    if(!s||!s->sc||!A)return LIS_SC_BAD_ARGUMENT;
+    lis_sc_blocks_internal(s->sc->plan,&blocks,&tol);
+    nq=blocks.block_ptr[blocks.nblocks];
+    bptr=(LIS_INT*)sc_lis_calloc(blocks.nblocks+1,sizeof(*bptr));
+    bdof=(LIS_INT*)sc_lis_calloc(nq,sizeof(*bdof));
+    if(bptr&&bdof){
+        for(i=0;i<=blocks.nblocks;i++)bptr[i]=(LIS_INT)blocks.block_ptr[i];
+        for(i=0;i<nq;i++)bdof[i]=(LIS_INT)blocks.block_dof[i];
+        st=lis_sc_solver_session_update(s,A,(LIS_INT)blocks.nblocks,bptr,bdof,tol,LIS_SC_NUMERIC);
+    }
+    free(bptr);free(bdof);
+    return st;
+}
+#endif

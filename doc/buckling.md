@@ -44,6 +44,9 @@ modes, smoothed-aggregation MFAMG. K and G may have different patterns. CPU only
 Symmetry and definiteness are not checked. Like other subspace methods it cannot
 prove that no smaller factor was missed; ask for more modes than needed.
 
+Models with element-internal unknowns, such as incompatible modes, converge far
+better with `lis_gesolve_buckling_condensed`, see doc/condensed-elasticity.md.
+
 The method is LOBPCG for `-G x = mu K x` with factor = 1/mu. Because K is the inner
 product, G need not be definite. Two or more spare vectors speed up the last modes.
 Products and cycles run over 4, 8, 12 or 16 vectors at once (doc/block-cg.md), and
