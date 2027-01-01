@@ -172,6 +172,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
 	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
+	testsplitcolumns$(EXEEXT) \
 	testsequenceblock$(EXEEXT) testbuckling$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
 	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
@@ -835,6 +836,9 @@ testjacobiuser_DEPENDENCIES =
 am_testkkt_OBJECTS = testkkt.$(OBJEXT)
 testkkt_OBJECTS = $(am_testkkt_OBJECTS)
 testkkt_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testsplitcolumns_OBJECTS = testsplitcolumns.$(OBJEXT)
+testsplitcolumns_OBJECTS = $(am_testsplitcolumns_OBJECTS)
+testsplitcolumns_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testkrylovrobust_OBJECTS = testkrylovrobust.$(OBJEXT)
 testkrylovrobust_OBJECTS = $(am_testkrylovrobust_OBJECTS)
 testkrylovrobust_LDADD = $(LDADD)
@@ -1328,6 +1332,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testilutequil.Po ./$(DEPDIR)/testilutp.Po \
 	./$(DEPDIR)/testilutras.Po ./$(DEPDIR)/testjacobiuser.Po \
 	./$(DEPDIR)/testkkt.Po ./$(DEPDIR)/testkrylovrobust.Po \
+	./$(DEPDIR)/testsplitcolumns.Po \
 	./$(DEPDIR)/testmatrixautosession.Po \
 	./$(DEPDIR)/testmatrixformats.Po \
 	./$(DEPDIR)/testmatrixgeneration.Po \
@@ -1504,6 +1509,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
 	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
 	$(testkkt_SOURCES) $(testkrylovrobust_SOURCES) \
+	$(testsplitcolumns_SOURCES) \
 	$(testmatrixautosession_SOURCES) $(testmatrixformats_SOURCES) \
 	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
 	$(testmatrixmaterialize_SOURCES) \
@@ -1629,6 +1635,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
 	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
 	$(testkkt_SOURCES) $(testkrylovrobust_SOURCES) \
+	$(testsplitcolumns_SOURCES) \
 	$(testmatrixautosession_SOURCES) $(testmatrixformats_SOURCES) \
 	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
 	$(testmatrixmaterialize_SOURCES) \
@@ -2325,6 +2332,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
 	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
+	testsplitcolumns$(EXEEXT) \
 	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
 	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
@@ -2397,6 +2405,8 @@ testfeanewton_SOURCES = testfeanewton.c
 testfeanewton_LDADD = $(LDADD) -lm
 testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
+testsplitcolumns_SOURCES = testsplitcolumns.c
+testsplitcolumns_LDADD = $(LDADD) -lm
 testsequenceblock_SOURCES = testsequenceblock.c
 testsequenceblock_LDADD = $(LDADD) -lm
 testbuckling_SOURCES = testbuckling.c
@@ -3129,6 +3139,10 @@ testkkt$(EXEEXT): $(testkkt_OBJECTS) $(testkkt_DEPENDENCIES) $(EXTRA_testkkt_DEP
 	@rm -f testkkt$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testkkt_OBJECTS) $(testkkt_LDADD) $(LIBS)
 
+testsplitcolumns$(EXEEXT): $(testsplitcolumns_OBJECTS) $(testsplitcolumns_DEPENDENCIES) $(EXTRA_testsplitcolumns_DEPENDENCIES) 
+	@rm -f testsplitcolumns$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testsplitcolumns_OBJECTS) $(testsplitcolumns_LDADD) $(LIBS)
+
 testkrylovrobust$(EXEEXT): $(testkrylovrobust_OBJECTS) $(testkrylovrobust_DEPENDENCIES) $(EXTRA_testkrylovrobust_DEPENDENCIES) 
 	@rm -f testkrylovrobust$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testkrylovrobust_OBJECTS) $(testkrylovrobust_LDADD) $(LIBS)
@@ -3654,6 +3668,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutras.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testjacobiuser.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkkt.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitcolumns.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkrylovrobust.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixautosession.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmatrixformats.Po@am__quote@ # am--include-marker
@@ -4970,6 +4985,13 @@ testkkt.log: testkkt$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testsplitcolumns.log: testsplitcolumns$(EXEEXT)
+	@p='testsplitcolumns$(EXEEXT)'; \
+	b='testsplitcolumns'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testsequenceblock.log: testsequenceblock$(EXEEXT)
 	@p='testsequenceblock$(EXEEXT)'; \
 	b='testsequenceblock'; \
@@ -5433,6 +5455,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
 	-rm -f ./$(DEPDIR)/testkkt.Po
+	-rm -f ./$(DEPDIR)/testsplitcolumns.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
 	-rm -f ./$(DEPDIR)/testmatrixautosession.Po
 	-rm -f ./$(DEPDIR)/testmatrixformats.Po
@@ -5687,6 +5710,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testilutras.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
 	-rm -f ./$(DEPDIR)/testkkt.Po
+	-rm -f ./$(DEPDIR)/testsplitcolumns.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
 	-rm -f ./$(DEPDIR)/testmatrixautosession.Po
 	-rm -f ./$(DEPDIR)/testmatrixformats.Po

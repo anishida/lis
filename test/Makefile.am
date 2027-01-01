@@ -441,6 +441,12 @@ testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
 TESTS += testkkt$(EXEEXT)
 
+# Split-triangular arrays from a matrix stored by columns.
+test_PROGRAMS += testsplitcolumns
+testsplitcolumns_SOURCES = testsplitcolumns.c
+testsplitcolumns_LDADD = $(LDADD) -lm
+TESTS += testsplitcolumns$(EXEEXT)
+
 # Several right-hand sides for one matrix.
 test_PROGRAMS += testsequenceblock
 testsequenceblock_SOURCES = testsequenceblock.c

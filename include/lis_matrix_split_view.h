@@ -208,6 +208,26 @@ LIS_INT lis_matrix_split_triangular_csr_set_values_real64(
     const double diag[], const double lower_values[],
     const double upper_values[], LIS_MATRIX A);
 
+/*
+ * Arrays for the functions above from a complete matrix stored by columns, whose pattern need
+ * not be symmetric and which may repeat entries, as from mortar contact. The result has the
+ * union of both triangles as pattern; repeated entries are added, missing ones are zero.
+ *
+ * diag[n], or NULL, is added to the diagonal entries among values. ptr[n+1] and index[] use the given origin (0 or 1). Rows within a column must not
+ * descend. Values are not checked for being finite.
+ *
+ * out->ptr, index, lower and upper fit lis_matrix_create_split_triangular_topology_*() and
+ * ..._csr_real64(); out owns them until ..._free(). On error out is empty.
+ */
+typedef struct { int32_t n,nnz,*ptr,*index;double *diag,*lower,*upper; } LIS_SPLIT_TRIANGULAR_COLUMNS_I32;
+typedef struct { int64_t n,nnz,*ptr,*index;double *diag,*lower,*upper; } LIS_SPLIT_TRIANGULAR_COLUMNS_I64;
+LIS_INT lis_split_triangular_from_columns_i32(int32_t n,const double diag[],const int32_t ptr[],
+    const int32_t index[],const double values[],int32_t origin,LIS_SPLIT_TRIANGULAR_COLUMNS_I32 *out);
+LIS_INT lis_split_triangular_from_columns_i64(int64_t n,const double diag[],const int64_t ptr[],
+    const int64_t index[],const double values[],int64_t origin,LIS_SPLIT_TRIANGULAR_COLUMNS_I64 *out);
+void lis_split_triangular_columns_free_i32(LIS_SPLIT_TRIANGULAR_COLUMNS_I32 *out);
+void lis_split_triangular_columns_free_i64(LIS_SPLIT_TRIANGULAR_COLUMNS_I64 *out);
+
 void lis_matrix_split_triangular_topology_destroy(
     LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology);
 
