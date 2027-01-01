@@ -4578,7 +4578,21 @@ static LIS_REAL lis_sequence_backward_error(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR
     if(!err)err=lis_vector_nrmi(x,&xn);
     if(!err)err=lis_vector_nrmi(b,&bn);
     if(!err)err=lis_matrix_get_inf_norm(A,&an);
-    if(!err)eta=rn>0 ? rn/(an*xn+bn) : 0;
+    if(!err && isfinite(rn) && isfinite(an) && isfinite(xn) && isfinite(bn))
+    {
+        /* Scale before multiplying. The larger factor cancels, leaving
+         * a denominator >= 1 even when the product would overflow. */
+        if(rn==0)eta=0;
+        else if(an>=1 && xn>=1)
+        {
+            LIS_REAL scale=fmax(an,xn);
+            eta=(rn/scale)/(fmin(an,xn)+bn/scale);
+        }
+        else if(bn>=1)
+            eta=(rn*0.5)/((an*xn)*0.5+bn*0.5);
+        else if(an*xn+bn>0)
+            eta=rn/(an*xn+bn);
+    }
     if(r)lis_vector_destroy(r);
     return isfinite((double)eta) ? eta : -1;
 }
@@ -4617,6 +4631,9 @@ static LIS_INT lis_sequence_residual_restart(LIS_MATRIX A,LIS_MATRIX P,LIS_VECTO
     {
         LIS_REAL start=solver->sequence_warm_start_kept ?
             solver->sequence_initial_residual : solver->sequence_rhs_norm;
+        const LIS_INT status=solver->retcode,previous_retry=*retry;
+        const LIS_INT warm=solver->sequence_warm_start_kept;
+        const LIS_REAL initial=solver->sequence_initial_residual;
         const LIS_REAL res=solver->sequence_true_residual;
         const LIS_REAL rel=solver->sequence_true_relative_residual,resid=solver->resid;
         if((solver->retcode!=LIS_MAXITER && solver->retcode!=LIS_BREAKDOWN) ||
@@ -4646,6 +4663,17 @@ static LIS_INT lis_sequence_residual_restart(LIS_MATRIX A,LIS_MATRIX P,LIS_VECTO
         if(solver->retcode!=LIS_SUCCESS && !(solver->sequence_true_residual<res))
         {
             err=lis_vector_copy(best,x);
+            if(err)
+            {
+                solver->retcode=err;
+                break;
+            }
+            /* Keep work counters, but base recovery and diagnostics on
+             * the retained pass. Both passes used the same A and b. */
+            *retry=previous_retry;
+            solver->retcode=status;
+            solver->sequence_warm_start_kept=warm;
+            solver->sequence_initial_residual=initial;
             solver->sequence_true_residual=res;
             solver->sequence_true_relative_residual=rel;
             solver->resid=resid;

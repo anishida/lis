@@ -190,6 +190,61 @@ done:
     return ok;
 }
 
+static int diagonal_create(problem *q,int n,const double *diag)
+{
+    int i;
+    if(lis_matrix_create(LIS_COMM_WORLD,&q->A) || lis_matrix_set_size(q->A,0,n))return 0;
+    for(i=0;i<n;i++)
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,diag[i],q->A))return 0;
+    return !lis_matrix_set_type(q->A,LIS_MATRIX_CSR) && !lis_matrix_assemble(q->A) &&
+        !lis_vector_duplicate(q->A,&q->b) && !lis_vector_duplicate(q->A,&q->x) &&
+        !lis_vector_duplicate(q->A,&q->r);
+}
+
+/* Neither adjacent double for 3/47 gives an exact product with 47. */
+static int check_rollback(void)
+{
+    problem q={0};
+    const char *opts="-i cg -p none -maxiter 20 -conv_cond nrm2_b -tol 1e-20";
+    const double diag[]={47};
+    LIS_REAL x,res;
+    LIS_INT status;
+    int ok=0;
+    CHECK(diagonal_create(&q,1,diag) && !lis_vector_set_all(3,q.b));
+    CHECK(solve(&q,0,opts,"") && GAVE_UP(q));
+    x=q.x->value[0];
+    res=q.s->resid;
+    status=q.s->retcode;
+    CHECK(solve(&q,0,opts,"-sequence_residual_restarts 1"));
+    CHECK(q.d.attempts==2 && q.d.retries==1);
+    CHECK(q.x->value[0]==x && q.s->resid==res && q.d.final_retcode==status);
+    CHECK(!q.d.last_warm_start_kept && q.s->sequence_initial_residual==3);
+    ok=1;
+done:
+    problem_free(&q);
+    return ok;
+}
+
+/* One CG step gives ||x|| ~= 6.7e109 and ||r|| ~= 3.3e99.
+ * The unused first diagonal makes ||A||*||x|| overflow, but eta ~= 5e-216. */
+static int check_large_norms(void)
+{
+    problem q={0};
+    const char *opts="-i cg -p none -maxiter 1 -conv_cond nrm2_b -tol 1e-12";
+    int ok=0;
+    const double diag[]={1e205,1e-10,2e-10};
+    CHECK(diagonal_create(&q,3,diag));
+    CHECK(!lis_vector_set_all(1e100,q.b) && !lis_vector_set_value(LIS_INS_VALUE,0,0,q.b));
+    CHECK(solve(&q,0,opts,"-sequence_backward_error 1e-217"));
+    CHECK(GAVE_UP(q) && q.d.true_relative_residual>0.3);
+    CHECK(solve(&q,0,opts,"-sequence_backward_error 1e-215"));
+    CHECK(q.s->retcode==LIS_SUCCESS && q.d.true_relative_residual>0.3);
+    ok=1;
+done:
+    problem_free(&q);
+    return ok;
+}
+
 static int check_options(void)
 {
     LIS_SOLVER s=NULL;
@@ -218,6 +273,8 @@ int main(int argc,char **argv)
     omp_set_num_threads(1); /* small matrices, many iterations */
 #endif
     ok=check_options();
+    ok=check_rollback() && ok;
+    ok=check_large_norms() && ok;
     ok=check_restart() && ok;
     ok=check_backward_error() && ok;
     ok=check_warm_start() && ok;
