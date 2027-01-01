@@ -108,7 +108,7 @@ LTLIBRARIES = $(noinst_LTLIBRARIES)
 libsolver_la_LIBADD =
 am_libsolver_la_OBJECTS = lis_solver.lo lis_solver_nearnullspace.lo \
 	lis_solver_nullspace_candidates.lo \
-	lis_solver_component_nullspace.lo lis_solver_nullspace_lift.lo \
+	lis_solver_component_nullspace.lo lis_solver_rigid_body.lo lis_solver_nullspace_lift.lo \
 	lis_solver_nullspace_query.lo lis_solver_capabilities.lo \
 	lis_solver_options.lo lis_factor_cache.lo lis_adaptive.lo \
 	lis_solver_bicg.lo lis_solver_bicgsafe.lo \
@@ -146,7 +146,7 @@ am__depfiles_remade = ./$(DEPDIR)/lis_adaptive.Plo \
 	./$(DEPDIR)/lis_solver_bicgstabl.Plo \
 	./$(DEPDIR)/lis_solver_capabilities.Plo \
 	./$(DEPDIR)/lis_solver_cg.Plo ./$(DEPDIR)/lis_solver_cgs.Plo \
-	./$(DEPDIR)/lis_solver_component_nullspace.Plo \
+	./$(DEPDIR)/lis_solver_component_nullspace.Plo ./$(DEPDIR)/lis_solver_rigid_body.Plo \
 	./$(DEPDIR)/lis_solver_fgcrodr.Plo \
 	./$(DEPDIR)/lis_solver_gcrodr.Plo \
 	./$(DEPDIR)/lis_solver_gmres.Plo \
@@ -358,7 +358,7 @@ top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 noinst_LTLIBRARIES = libsolver.la
 libsolver_la_SOURCES = lis_solver.c lis_solver_nearnullspace.c \
-lis_solver_nullspace_candidates.c lis_solver_component_nullspace.c \
+lis_solver_nullspace_candidates.c lis_solver_component_nullspace.c lis_solver_rigid_body.c \
 lis_solver_nullspace_lift.c lis_solver_nullspace_query.c \
 lis_solver_capabilities.c lis_solver_options.c lis_factor_cache.c lis_adaptive.c \
 lis_solver_bicg.c \
@@ -458,6 +458,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_cg.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_cgs.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_component_nullspace.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_rigid_body.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_fgcrodr.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_gcrodr.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_solver_gmres.Plo@am__quote@ # am--include-marker
@@ -645,6 +646,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/lis_solver_cg.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_cgs.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_component_nullspace.Plo
+	-rm -f ./$(DEPDIR)/lis_solver_rigid_body.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_fgcrodr.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_gcrodr.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_gmres.Plo
@@ -717,6 +719,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/lis_solver_cg.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_cgs.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_component_nullspace.Plo
+	-rm -f ./$(DEPDIR)/lis_solver_rigid_body.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_fgcrodr.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_gcrodr.Plo
 	-rm -f ./$(DEPDIR)/lis_solver_gmres.Plo

@@ -172,6 +172,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
 	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
+	testrigidbody$(EXEEXT) \
 	testsequenceblock$(EXEEXT) testbuckling$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
 	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
@@ -708,6 +709,9 @@ testfactorcache_DEPENDENCIES =
 am_testfeanewton_OBJECTS = testfeanewton.$(OBJEXT)
 testfeanewton_OBJECTS = $(am_testfeanewton_OBJECTS)
 testfeanewton_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testrigidbody_OBJECTS = testrigidbody.$(OBJEXT)
+testrigidbody_OBJECTS = $(am_testrigidbody_OBJECTS)
+testrigidbody_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testfeastcontour_OBJECTS = testfeastcontour.$(OBJEXT)
 testfeastcontour_OBJECTS = $(am_testfeastcontour_OBJECTS)
 testfeastcontour_LDADD = $(LDADD)
@@ -1306,6 +1310,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testexactnullspace.Po \
 	./$(DEPDIR)/testexternalstorage.Po \
 	./$(DEPDIR)/testfactorcache.Po ./$(DEPDIR)/testfeanewton.Po \
+	./$(DEPDIR)/testrigidbody.Po \
 	./$(DEPDIR)/testfeastcontour.Po \
 	./$(DEPDIR)/testfeastfoundation.Po \
 	./$(DEPDIR)/testfeastshifted.Po ./$(DEPDIR)/testfgcrodr.Po \
@@ -1488,6 +1493,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testesubspaceretry_SOURCES) testexactnullspace.c \
 	$(testexternalstorage_SOURCES) $(testfactorcache_SOURCES) \
 	$(testfeanewton_SOURCES) $(testfeastcontour_SOURCES) \
+	$(testrigidbody_SOURCES) \
 	$(testfeastfoundation_SOURCES) $(testfeastshifted_SOURCES) \
 	$(testfgcrodr_SOURCES) $(testfgcrodrblocked_SOURCES) \
 	$(testfgcrodrintra_SOURCES) $(testfgcrodrmaxiter_SOURCES) \
@@ -1612,6 +1618,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testesolverselection_SOURCES) $(testesubspaceretry_SOURCES) \
 	testexactnullspace.c $(testexternalstorage_SOURCES) \
 	$(testfactorcache_SOURCES) $(testfeanewton_SOURCES) \
+	$(testrigidbody_SOURCES) \
 	$(testfeastcontour_SOURCES) $(testfeastfoundation_SOURCES) \
 	$(testfeastshifted_SOURCES) $(testfgcrodr_SOURCES) \
 	$(testfgcrodrblocked_SOURCES) $(testfgcrodrintra_SOURCES) \
@@ -2324,6 +2331,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
+	testrigidbody$(EXEEXT) \
 	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
 	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
@@ -2395,6 +2403,8 @@ testmfamgsmoothed_SOURCES = testmfamgsmoothed.c
 testmfamgsmoothed_LDADD = $(LDADD) -lm
 testfeanewton_SOURCES = testfeanewton.c
 testfeanewton_LDADD = $(LDADD) -lm
+testrigidbody_SOURCES = testrigidbody.c
+testrigidbody_LDADD = $(LDADD) -lm
 testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
 testsequenceblock_SOURCES = testsequenceblock.c
@@ -3000,6 +3010,10 @@ testfactorcache$(EXEEXT): $(testfactorcache_OBJECTS) $(testfactorcache_DEPENDENC
 testfeanewton$(EXEEXT): $(testfeanewton_OBJECTS) $(testfeanewton_DEPENDENCIES) $(EXTRA_testfeanewton_DEPENDENCIES) 
 	@rm -f testfeanewton$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testfeanewton_OBJECTS) $(testfeanewton_LDADD) $(LIBS)
+
+testrigidbody$(EXEEXT): $(testrigidbody_OBJECTS) $(testrigidbody_DEPENDENCIES) $(EXTRA_testrigidbody_DEPENDENCIES) 
+	@rm -f testrigidbody$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testrigidbody_OBJECTS) $(testrigidbody_LDADD) $(LIBS)
 
 testfeastcontour$(EXEEXT): $(testfeastcontour_OBJECTS) $(testfeastcontour_DEPENDENCIES) $(EXTRA_testfeastcontour_DEPENDENCIES) 
 	@rm -f testfeastcontour$(EXEEXT)
@@ -3623,6 +3637,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testexternalstorage.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfactorcache.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeanewton.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrigidbody.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastcontour.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastfoundation.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastshifted.Po@am__quote@ # am--include-marker
@@ -4963,6 +4978,13 @@ testfeanewton.log: testfeanewton$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testrigidbody.log: testrigidbody$(EXEEXT)
+	@p='testrigidbody$(EXEEXT)'; \
+	b='testrigidbody'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testkkt.log: testkkt$(EXEEXT)
 	@p='testkkt$(EXEEXT)'; \
 	b='testkkt'; \
@@ -5402,6 +5424,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testexternalstorage.Po
 	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testfeanewton.Po
+	-rm -f ./$(DEPDIR)/testrigidbody.Po
 	-rm -f ./$(DEPDIR)/testfeastcontour.Po
 	-rm -f ./$(DEPDIR)/testfeastfoundation.Po
 	-rm -f ./$(DEPDIR)/testfeastshifted.Po
@@ -5656,6 +5679,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testexternalstorage.Po
 	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testfeanewton.Po
+	-rm -f ./$(DEPDIR)/testrigidbody.Po
 	-rm -f ./$(DEPDIR)/testfeastcontour.Po
 	-rm -f ./$(DEPDIR)/testfeastfoundation.Po
 	-rm -f ./$(DEPDIR)/testfeastshifted.Po

@@ -246,6 +246,58 @@ LIS_INT lis_solver_copy_nullspace_vector(
     LIS_INT index,
     LIS_VECTOR vector);
 
+/*
+ * Rigid body modes of every part of a model, for the classifiers above and for
+ * lis_solver_prepare_amg_coarse_basis(). Geometry as for
+ * lis_solver_prepare_amg_rigid_body_basis().
+ *
+ * part[A->n] labels the part of every equation, negative: none. Labels need not be
+ * consecutive. NULL means one part. A mode is zero outside its part, and rotations refer
+ * to the center of the part. Modes that vanish or depend on others of the part are left
+ * out, e.g. the rotation of a single node. The modes of a part are orthonormal.
+ *
+ * modes[max_modes] receives vectors that the caller destroys, group[max_modes], or NULL,
+ * the number of the part in the order of the first equation. Six modes per part are
+ * always enough. More than max_modes: LIS_ERR_ILL_ARG. On error no vector is returned.
+ */
+LIS_INT lis_rigid_body_modes(
+    LIS_MATRIX A,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,const LIS_INT *part,
+    LIS_INT max_modes,LIS_VECTOR modes[],LIS_INT group[],LIS_INT *mode_count);
+
+typedef struct LIS_RIGID_BODY_DIAGNOSTICS_STRUCT
+{
+    LIS_INT part_count;            /* given, or components of the matrix */
+    LIS_INT candidate_count;
+    LIS_REAL operator_norm;        /* infinity norm of A */
+    LIS_NULLSPACE_CANDIDATE_DIAGNOSTICS classifier;
+} LIS_RIGID_BODY_DIAGNOSTICS;
+
+/*
+ * Find the rigid body modes that A leaves free and bind them to the solver, in one call:
+ * lis_rigid_body_modes(), classification with the infinity norm of A as scale, and the
+ * policy for the right-hand side.
+ *
+ * part: as above. NULL means the connected components of the matrix graph. Give labels
+ * when something weak, such as contact springs, connects the parts. At most
+ * LIS_RIGID_BODY_MAX_PARTS parts.
+ *
+ * flags, exact_tolerance and near_tolerance as for lis_solver_classify_nullspace_candidates.
+ * With free left modes the solver projects the right-hand side
+ * (LIS_RHS_POLICY_PROJECT); otherwise the policy is LIS_RHS_POLICY_ASSUME_COMPATIBLE.
+ * rhs_tolerance is the compatibility tolerance. A structure without free modes clears
+ * the modes of the solver. The interpolation basis of MFAMG is not changed.
+ *
+ * diagnostics may be NULL. To test a matrix only, use a temporary solver.
+ * lis_solver_build_nullspace_lift() gives the motion that a soft support would allow.
+ */
+#define LIS_RIGID_BODY_MAX_PARTS 64
+LIS_INT lis_solver_bind_rigid_body_nullspace(
+    LIS_MATRIX A,LIS_SOLVER solver,int64_t node_count,const double *xyz,
+    const int64_t *equation_node,const int32_t *dof_class,const LIS_INT *part,
+    LIS_REAL exact_tolerance,LIS_REAL near_tolerance,LIS_REAL rhs_tolerance,LIS_INT flags,
+    LIS_RIGID_BODY_DIAGNOSTICS *diagnostics);
+
 #ifdef __cplusplus
 }
 #endif
