@@ -15,8 +15,9 @@
 #include "lis_solver_options.h"
 
 /* The primal options of AUTO_V4/V5 extend those of the older candidates. */
-#define LIS_FEA_SA_OPTIONS \
-    "-i cg -p mfamg -mfamg_contact_aware 0 -mfamg_block_size 3 " \
+#define LIS_FEA_SA_OPTIONS "-i cg " LIS_FEA_SA_CYCLE
+#define LIS_FEA_SA_CYCLE \
+    "-p mfamg -mfamg_contact_aware 0 -mfamg_block_size 3 " \
     "-mfamg_smoothed_aggregation 2 -scale none"
 #define LIS_FEA_STRUCTURE(analysis) ((analysis)==LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE || \
     (analysis)==LIS_FEA_ANALYSIS_LINEAR_STRUCTURE)
@@ -29,15 +30,15 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
 {
     LIS_FEA_PROFILE_DECISION result;
     const char *no_contact;
-    int v4;
+    int v4,friction;
     if(input==NULL || decision==NULL ||
        input->struct_size!=sizeof(*input) ||
        input->requested<LIS_FEA_PROFILE_OFF ||
-       input->requested>LIS_FEA_PROFILE_AUTO_V5 ||
+       input->requested>LIS_FEA_PROFILE_AUTO_V6 ||
        input->analysis<LIS_FEA_ANALYSIS_UNKNOWN ||
        input->analysis>LIS_FEA_ANALYSIS_LINEAR_STRUCTURE ||
        input->contact<LIS_FEA_CONTACT_UNKNOWN ||
-       input->contact>LIS_FEA_CONTACT_OTHER ||
+       input->contact>LIS_FEA_CONTACT_FRICTION ||
        input->n<0 || input->basis_count<0 || input->partition_count<0 ||
        input->basis_count>input->n || input->partition_count>input->n ||
        (input->explicit_options!=0 && input->explicit_options!=1) ||
@@ -50,6 +51,7 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     v4=input->requested>=LIS_FEA_PROFILE_AUTO_V4;
     no_contact=input->analysis==LIS_FEA_ANALYSIS_LINEAR_STRUCTURE?
         LIS_FEA_REASON_LINEAR_NO_CONTACT:LIS_FEA_REASON_NONLINEAR_NO_CONTACT;
+    friction=input->requested>=LIS_FEA_PROFILE_AUTO_V6 && input->contact==LIS_FEA_CONTACT_FRICTION;
     (void)v4;(void)no_contact;
     if(input->requested==LIS_FEA_PROFILE_OFF)
         result.reason=LIS_FEA_REASON_OFF;
@@ -58,9 +60,9 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
     else if(!LIS_FEA_STRUCTURE(input->analysis))
         result.reason=LIS_FEA_REASON_ANALYSIS;
     else if(input->contact!=LIS_FEA_CONTACT_NONE &&
-            input->contact!=LIS_FEA_CONTACT_FRICTIONLESS)
+            input->contact!=LIS_FEA_CONTACT_FRICTIONLESS && !friction)
         result.reason=LIS_FEA_REASON_CONTACT_CLASS;
-    else if(!input->symmetric_psd)
+    else if(!input->symmetric_psd && !friction)
         result.reason=LIS_FEA_REASON_OPERATOR_CLASS;
     else if(!input->cpu_serial_fp64_csr)
         result.reason=LIS_FEA_REASON_BACKEND_OR_LAYOUT;
@@ -79,14 +81,21 @@ lis_fea_select_profile(const LIS_FEA_PROFILE_INPUT *input,
             (v4 && input->basis_count>6 && input->basis_count<=16)))
     {
         result.profile=LIS_FEA_PROFILE_MFAMG_SA;
-        result.reason=input->contact==LIS_FEA_CONTACT_FRICTIONLESS?
+        result.reason=friction?LIS_FEA_REASON_FRICTION_CONTACT:input->contact==LIS_FEA_CONTACT_FRICTIONLESS?
             LIS_FEA_REASON_FRICTIONLESS_CONTACT:no_contact;
         result.options=
             /* With contact a full refresh follows the springs better. */
             v4 && input->contact==LIS_FEA_CONTACT_NONE?
             LIS_FEA_SA_OPTIONS " -mfamg_sa_refresh 2 -conv_cond nrm2_b":
             LIS_FEA_OPTIONS(LIS_FEA_SA_OPTIONS);
+        if(friction && !input->symmetric_psd)
+        {
+            result.profile=LIS_FEA_PROFILE_MFAMG_SA_FGMRES;
+            result.options="-i fgmres -restart 60 " LIS_FEA_SA_CYCLE " -conv_cond nrm2_b";
+        }
     }
+    else if(friction)
+        result.reason=LIS_FEA_REASON_AMG_BASIS;
     else if(input->contact==LIS_FEA_CONTACT_FRICTIONLESS &&
             input->partition_count!=input->n)
         result.reason=LIS_FEA_REASON_CONTACT_PARTITION;
@@ -146,7 +155,7 @@ LIS_INT lis_fea_select_profile_v5(const LIS_FEA_PROFILE_INPUT_V5 *input,
     }
     else if(c->requested==LIS_FEA_PROFILE_OFF)result.reason=LIS_FEA_REASON_OFF;
     else if(c->explicit_options)result.reason=LIS_FEA_REASON_EXPLICIT_OPTIONS;
-    else if(c->requested!=LIS_FEA_PROFILE_AUTO_V5)result.reason=LIS_FEA_REASON_KKT_PROFILE;
+    else if(c->requested<LIS_FEA_PROFILE_AUTO_V5)result.reason=LIS_FEA_REASON_KKT_PROFILE;
     else if(!LIS_FEA_STRUCTURE(c->analysis))result.reason=LIS_FEA_REASON_ANALYSIS;
     else if(c->contact!=LIS_FEA_CONTACT_NONE && c->contact!=LIS_FEA_CONTACT_FRICTIONLESS)
         result.reason=LIS_FEA_REASON_CONTACT_CLASS;

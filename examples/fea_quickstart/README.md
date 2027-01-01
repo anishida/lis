@@ -98,6 +98,25 @@ AUTO_V4 with six rigid body modes:
 Select the profile before anything splits the matrix: SSOR and ILU leave it in
 split form, which smoothed aggregation refuses with `LIS_ERR_NOT_IMPLEMENTED`.
 
+### AUTO_V6: contact with friction
+
+Friction makes the tangent unsymmetric, and the older selectors keep the
+application's solver (`contact-class`). AUTO_V6 accepts `LIS_FEA_CONTACT_FRICTION` and
+returns FGMRES with smoothed-aggregation MFAMG. Bind the rigid body modes and the node
+map as for AUTO_V4. All other cases are decided as before.
+
+Tangents from CalculiX (penalty contact, friction coefficient 0.2, unsymmetric), relative
+residual 1e-8, `-restart 60`, 2 threads, one run each, setup included:
+
+| matrix | AUTO_V6 | MFAMG, `-mfamg_fine_agg_factor 3` | Jacobi | ILUTP, drop 1e-3 |
+|---|---|---|---|---|
+| two blocks, n=8304 | 12 it, 0.07 s | 104 it, 0.32 s | 138 it, 0.08 s | 51 it, 1.1 s |
+| stack of three plates, n=15528 | 30 it, 0.22 s | 159 it, 1.2 s | 340 it, 0.43 s | 160 it, 3.8 s |
+| the same, finer, n=51843 | 54 it, 1.2 s | 163 it, 5.4 s | not converged in 600 it | 179 it, 18 s |
+
+Six rigid body modes of the whole model are enough: separate modes for every body gave
+the same iteration count on the first matrix and a slower solve.
+
 ### AUTO_V4 and AUTO_V5
 
 AUTO_V4 adds RHS-relative convergence (`-conv_cond nrm2_b`) for every
