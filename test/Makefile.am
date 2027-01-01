@@ -593,6 +593,12 @@ testadaptive_SOURCES = testadaptive.c
 testadaptive_LDADD = $(LDADD) -lm
 TESTS += testadaptive$(EXEEXT)
 
+# GMRES with an ILUTP factor of limited size.
+test_PROGRAMS += testboundedilutp
+testboundedilutp_SOURCES = testboundedilutp.c
+testboundedilutp_LDADD = $(LDADD) -lm
+TESTS += testboundedilutp$(EXEEXT)
+
 
 # Native focused regressions (pcg-kkt); part of make check, not installed.
 check-local: check-fea-pcg-kkt
