@@ -904,25 +904,31 @@ lis_sc_status lis_sc_reconstruct(const lis_sc_plan *p,const double *u,
 /* w right-hand sides stored by row, for lis_gesolve_buckling_condensed(). z is indexed
  * as block_dof. forward: z=Kqq^-1*r_q, g=r_u-Kuq*z. backward: x_u=u, x_q=z-Kqq^-1*Kqu*u. */
 static lis_sc_status block_solve(const lis_sc_plan *p,int w,const double *r,const double *u,double *z,double *x){
-    int failed=0;
+    int failed=0,threads=1;
+    size_t most=0,b,stride;
+    double *scratch;
     ptrdiff_t bl;
+#ifdef _OPENMP
+    threads=omp_get_max_threads();
+#endif
+    for(b=0;b<p->nb;b++)if(p->block_ptr[b+1]-p->block_ptr[b]>most)most=p->block_ptr[b+1]-p->block_ptr[b];
+    if(!size_mul(most,(size_t)w+2,&stride))return LIS_SC_OUT_OF_MEMORY;
+    scratch=(double*)calloc_n(stride,(size_t)threads*sizeof(double));
+    if(!scratch)return LIS_SC_OUT_OF_MEMORY;
 #ifdef _OPENMP
 #pragma omp parallel reduction(|:failed)
 #endif
     {
-        size_t most=0,b,i,k;
+        size_t i,k;
         int c;
-        double *t;
-        for(b=0;b<p->nb;b++)if(p->block_ptr[b+1]-p->block_ptr[b]>most)most=p->block_ptr[b+1]-p->block_ptr[b];
-        t=(double*)calloc_n(most,(size_t)(w+2)*sizeof(double));
-        if(!t)failed=1;
+        double *t=scratch;
 #ifdef _OPENMP
+        t+=(size_t)omp_get_thread_num()*stride;
 #pragma omp for schedule(static)
 #endif
         for(bl=0;bl<(ptrdiff_t)p->nb;bl++){
             const size_t start=p->block_ptr[bl],m=p->block_ptr[bl+1]-start;
             double *rhs=t+m*(size_t)w,*wrk=rhs+m;
-            if(!t)continue;
             for(i=0;i<m;i++){
                 const size_t row=p->block_dof[start+i];
                 double *ti=t+i*(size_t)w;
@@ -943,13 +949,14 @@ static lis_sc_status block_solve(const lis_sc_plan *p,int w,const double *r,cons
                 }
             }
         }
-        free(t);
     }
+    free(scratch);
     return failed?LIS_SC_NONFINITE:LIS_SC_OK;
 }
 lis_sc_status lis_sc_block_forward_internal(const lis_sc_plan *p,int w,const double *r,double *z,double *g){
     lis_sc_status st=block_solve(p,w,r,NULL,z,NULL);
     ptrdiff_t i;
+    if(st!=LIS_SC_OK)return st;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif

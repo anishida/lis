@@ -174,6 +174,17 @@ static int check_buckling(void)
     CHECK(model_create(&m,24,12,1,size,1,1,0) && !lis_vector_duplicate(m.K,&u));
     for(i=0;i<MODES;i++)CHECK(!lis_vector_duplicate(m.K,&x[i]) && !lis_vector_duplicate(m.K,&y[i]));
     CHECK(create(&m,NULL,&s,NULL)==LIS_SC_OK && s);
+#ifdef LIS_TEST_OOM
+    /* Both the forward and backward elimination need scratch space. */
+    for(i=0;i<4;i++){
+        LIS_INT err;
+        lis_sc_test_fail_after(i);
+        err=lis_gesolve_buckling_condensed(m.K,m.G,MODES,x,s,200,1e-5,f,r,&iter);
+        lis_sc_test_fail_after(-1);
+        CHECK(err==LIS_OUT_OF_MEMORY);
+        CHECK(!lis_solver_get_status(lis_sc_solver_session_get_solver(s),&status) && status==err);
+    }
+#endif
     CHECK(!lis_gesolve_buckling_condensed(m.K,m.G,MODES,x,s,200,1e-5,f,r,&iter));
     CHECK(!lis_solver_get_status(lis_sc_solver_session_get_solver(s),&status) && status==LIS_SUCCESS);
     /* the same problem without elimination */

@@ -38,12 +38,16 @@ typedef struct {
     else lis_sb_modes_##name##_16 args; } while(0)
 
 /* z = cycle(r), or block elimination of K with the cycle for the rest. */
-static int lis_sm_precondition(lis_sm *t,void *cycle,const double *r,double *z)
+static LIS_INT lis_sm_precondition(lis_sm *t,void *cycle,const double *r,double *z)
 {
-    if(!t->plan) { lis_precon_mfamg_block_apply(cycle,r,z);return 1; }
-    if(lis_sc_block_forward_internal(t->plan,t->w,r,t->zq,t->rs)!=LIS_SC_OK) return 0;
-    lis_precon_mfamg_block_apply(cycle,t->rs,t->zs);
-    return lis_sc_block_backward_internal(t->plan,t->w,t->zs,t->zq,z)==LIS_SC_OK;
+    lis_sc_status st;
+    if(!t->plan) { lis_precon_mfamg_block_apply(cycle,r,z);return LIS_SUCCESS; }
+    st=lis_sc_block_forward_internal(t->plan,t->w,r,t->zq,t->rs);
+    if(st==LIS_SC_OK) {
+        lis_precon_mfamg_block_apply(cycle,t->rs,t->zs);
+        st=lis_sc_block_backward_internal(t->plan,t->w,t->zs,t->zq,z);
+    }
+    return st==LIS_SC_OK?LIS_SUCCESS:st==LIS_SC_OUT_OF_MEMORY?LIS_OUT_OF_MEMORY:LIS_BREAKDOWN;
 }
 
 /* Eigenvalues of the symmetric m x m matrix a in descending order, vectors in the
@@ -176,7 +180,10 @@ certify:
 #endif
         for(i=0;i<t->n;++i) for(j=0;j<w;++j)
             t->k[1][(size_t)i*w+j]=-t->g[0][(size_t)i*w+j]-mu[j]*t->k[0][(size_t)i*w+j];
-        if(!lis_sm_precondition(t,cycle,t->k[1],t->v[1])) return LIS_BREAKDOWN;
+        {
+            LIS_INT rc=lis_sm_precondition(t,cycle,t->k[1],t->v[1]);
+            if(rc)return rc;
+        }
         LIS_SM_CALL(t,gram,(t,t->v[1],t->k[1],b));
         for(worst=0,j=0;j<nmodes;++j) {
             double e=b[j*w+j];
@@ -255,16 +262,19 @@ static LIS_INT lis_sm_solve(LIS_MATRIX K,LIS_MATRIX G,const lis_sc_lis_session *
         seed=seed*1103515245u+12345u;
         t.k[0][(size_t)i*t.w+j]=(double)((seed>>16)&0x7fff)/16384.-1;
     }
-    if(!lis_sm_precondition(&t,cycle,t.k[0],t.v[0])) { *status=LIS_BREAKDOWN;goto done; }
+    *status=lis_sm_precondition(&t,cycle,t.k[0],t.v[0]);
+    if(*status!=LIS_SUCCESS)goto done;
     memcpy(t.g[1],t.v[0],size*sizeof(double)); /* backup if the warm starts are dependent */
     for(j=0;j<nmodes;++j) if(start[j]) for(i=0;i<K->n;++i) t.v[0][(size_t)i*t.w+j]=x[j]->value[i];
     *status=lis_sm_run(&t,K,G,cycle,nmodes,maxiter,tol,mu,residual,iterations,&valid);
+    if(*status==LIS_OUT_OF_MEMORY)goto done;
     for(j=0;valid && j<nmodes;++j) {
         factor[j]=mu[j]!=0?1/mu[j]:HUGE_VAL;
         if(!isfinite((double)factor[j])) *status=LIS_BREAKDOWN;
         for(i=0;i<K->n;++i) x[j]->value[i]=t.v[0][(size_t)i*t.w+j];
     }
 done:
+    if(*status==LIS_OUT_OF_MEMORY)err=LIS_OUT_OF_MEMORY;
     lis_precon_mfamg_block_free(cycle);
     lis_free(store);lis_free(t.part);lis_free(t.zq);
     return err;

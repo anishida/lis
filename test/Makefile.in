@@ -174,17 +174,17 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
 	testsequenceblock$(EXEEXT) testbuckling$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
-	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
-	testcondensedelasticity$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testcondensedelasticity$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -672,6 +672,11 @@ testcondense_lis_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testcondense_oom_OBJECTS = testcondense_oom.$(OBJEXT)
 testcondense_oom_OBJECTS = $(am_testcondense_oom_OBJECTS)
 testcondense_oom_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testcondensedelasticity_OBJECTS =  \
+	testcondensedelasticity.$(OBJEXT)
+testcondensedelasticity_OBJECTS =  \
+	$(am_testcondensedelasticity_OBJECTS)
+testcondensedelasticity_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am__testcsrtransposeoom_SOURCES_DIST = testcsrtransposeoom.c
 @ENABLE_OOM_TESTS_TRUE@am_testcsrtransposeoom_OBJECTS =  \
 @ENABLE_OOM_TESTS_TRUE@	testcsrtransposeoom.$(OBJEXT)
@@ -902,9 +907,6 @@ testmfamggalerkin_DEPENDENCIES =
 am_testmfamgilutp_OBJECTS = testmfamgilutp.$(OBJEXT)
 testmfamgilutp_OBJECTS = $(am_testmfamgilutp_OBJECTS)
 testmfamgilutp_DEPENDENCIES = $(am__DEPENDENCIES_1)
-am_testcondensedelasticity_OBJECTS = testcondensedelasticity.$(OBJEXT)
-testcondensedelasticity_OBJECTS = $(am_testcondensedelasticity_OBJECTS)
-testcondensedelasticity_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testmfamgsmoothed_OBJECTS = testmfamgsmoothed.$(OBJEXT)
 testmfamgsmoothed_OBJECTS = $(am_testmfamgsmoothed_OBJECTS)
 testmfamgsmoothed_DEPENDENCIES = $(am__DEPENDENCIES_1)
@@ -1303,6 +1305,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testcondense_core.Po \
 	./$(DEPDIR)/testcondense_lis.Po \
 	./$(DEPDIR)/testcondense_oom.Po \
+	./$(DEPDIR)/testcondensedelasticity.Po \
 	./$(DEPDIR)/testcsrtransposeoom.Po ./$(DEPDIR)/testdiagonal.Po \
 	./$(DEPDIR)/testeigenbreakdown.Po \
 	./$(DEPDIR)/testesolverselection.Po \
@@ -1345,7 +1348,6 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testmfamgdeepmerge.Po \
 	./$(DEPDIR)/testmfamgfineagg.Po \
 	./$(DEPDIR)/testmfamggalerkin.Po ./$(DEPDIR)/testmfamgilutp.Po \
-	./$(DEPDIR)/testcondensedelasticity.Po \
 	./$(DEPDIR)/testmfamgsmoothed.Po \
 	./$(DEPDIR)/testmfamgvcycle.Po \
 	./$(DEPDIR)/testnearnullspace.Po \
@@ -1488,6 +1490,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
+	$(testcondensedelasticity_SOURCES) \
 	$(testcsrtransposeoom_SOURCES) $(testdiagonal_SOURCES) \
 	$(testeigenbreakdown_SOURCES) $(testesolverselection_SOURCES) \
 	$(testesubspaceretry_SOURCES) testexactnullspace.c \
@@ -1519,7 +1522,6 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testmfamg_SOURCES) $(testmfamgdeepmerge_SOURCES) \
 	$(testmfamgfineagg_SOURCES) $(testmfamggalerkin_SOURCES) \
 	$(testmfamgilutp_SOURCES) $(testmfamgsmoothed_SOURCES) \
-	$(testcondensedelasticity_SOURCES) \
 	$(testmfamgvcycle_SOURCES) $(testnearnullspace_SOURCES) \
 	$(testnullspacecandidates_SOURCES) \
 	$(testnullspacelift_SOURCES) $(testompelastic_SOURCES) \
@@ -1613,6 +1615,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
+	$(testcondensedelasticity_SOURCES) \
 	$(am__testcsrtransposeoom_SOURCES_DIST) \
 	$(testdiagonal_SOURCES) $(testeigenbreakdown_SOURCES) \
 	$(testesolverselection_SOURCES) $(testesubspaceretry_SOURCES) \
@@ -1645,7 +1648,6 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testmfamg_SOURCES) $(testmfamgdeepmerge_SOURCES) \
 	$(testmfamgfineagg_SOURCES) $(testmfamggalerkin_SOURCES) \
 	$(testmfamgilutp_SOURCES) $(testmfamgsmoothed_SOURCES) \
-	$(testcondensedelasticity_SOURCES) \
 	$(testmfamgvcycle_SOURCES) $(testnearnullspace_SOURCES) \
 	$(testnullspacecandidates_SOURCES) \
 	$(testnullspacelift_SOURCES) $(testompelastic_SOURCES) \
@@ -2334,18 +2336,18 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
 	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testcondensedelasticity$(EXEEXT) \
-	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
-	testca_mfamg_profiles.sh testcondense_differential.sh \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testcondensedelasticity$(EXEEXT) testilutras$(EXEEXT) \
+	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
+	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -2975,6 +2977,10 @@ testcondense_oom$(EXEEXT): $(testcondense_oom_OBJECTS) $(testcondense_oom_DEPEND
 	@rm -f testcondense_oom$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testcondense_oom_OBJECTS) $(testcondense_oom_LDADD) $(LIBS)
 
+testcondensedelasticity$(EXEEXT): $(testcondensedelasticity_OBJECTS) $(testcondensedelasticity_DEPENDENCIES) $(EXTRA_testcondensedelasticity_DEPENDENCIES) 
+	@rm -f testcondensedelasticity$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testcondensedelasticity_OBJECTS) $(testcondensedelasticity_LDADD) $(LIBS)
+
 testcsrtransposeoom$(EXEEXT): $(testcsrtransposeoom_OBJECTS) $(testcsrtransposeoom_DEPENDENCIES) $(EXTRA_testcsrtransposeoom_DEPENDENCIES) 
 	@rm -f testcsrtransposeoom$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testcsrtransposeoom_OBJECTS) $(testcsrtransposeoom_LDADD) $(LIBS)
@@ -3202,10 +3208,6 @@ testmfamggalerkin$(EXEEXT): $(testmfamggalerkin_OBJECTS) $(testmfamggalerkin_DEP
 testmfamgilutp$(EXEEXT): $(testmfamgilutp_OBJECTS) $(testmfamgilutp_DEPENDENCIES) $(EXTRA_testmfamgilutp_DEPENDENCIES) 
 	@rm -f testmfamgilutp$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testmfamgilutp_OBJECTS) $(testmfamgilutp_LDADD) $(LIBS)
-
-testcondensedelasticity$(EXEEXT): $(testcondensedelasticity_OBJECTS) $(testcondensedelasticity_DEPENDENCIES) $(EXTRA_testcondensedelasticity_DEPENDENCIES) 
-	@rm -f testcondensedelasticity$(EXEEXT)
-	$(AM_V_CCLD)$(LINK) $(testcondensedelasticity_OBJECTS) $(testcondensedelasticity_LDADD) $(LIBS)
 
 testmfamgsmoothed$(EXEEXT): $(testmfamgsmoothed_OBJECTS) $(testmfamgsmoothed_DEPENDENCIES) $(EXTRA_testmfamgsmoothed_DEPENDENCIES) 
 	@rm -f testmfamgsmoothed$(EXEEXT)
@@ -3628,6 +3630,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondense_core.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondense_lis.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondense_oom.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondensedelasticity.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcsrtransposeoom.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testdiagonal.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testeigenbreakdown.Po@am__quote@ # am--include-marker
@@ -3684,7 +3687,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgfineagg.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamggalerkin.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgilutp.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondensedelasticity.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgsmoothed.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgvcycle.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testnearnullspace.Po@am__quote@ # am--include-marker
@@ -5415,6 +5417,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testcondense_core.Po
 	-rm -f ./$(DEPDIR)/testcondense_lis.Po
 	-rm -f ./$(DEPDIR)/testcondense_oom.Po
+	-rm -f ./$(DEPDIR)/testcondensedelasticity.Po
 	-rm -f ./$(DEPDIR)/testcsrtransposeoom.Po
 	-rm -f ./$(DEPDIR)/testdiagonal.Po
 	-rm -f ./$(DEPDIR)/testeigenbreakdown.Po
@@ -5471,7 +5474,6 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testmfamgfineagg.Po
 	-rm -f ./$(DEPDIR)/testmfamggalerkin.Po
 	-rm -f ./$(DEPDIR)/testmfamgilutp.Po
-	-rm -f ./$(DEPDIR)/testcondensedelasticity.Po
 	-rm -f ./$(DEPDIR)/testmfamgsmoothed.Po
 	-rm -f ./$(DEPDIR)/testmfamgvcycle.Po
 	-rm -f ./$(DEPDIR)/testnearnullspace.Po
@@ -5670,6 +5672,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testcondense_core.Po
 	-rm -f ./$(DEPDIR)/testcondense_lis.Po
 	-rm -f ./$(DEPDIR)/testcondense_oom.Po
+	-rm -f ./$(DEPDIR)/testcondensedelasticity.Po
 	-rm -f ./$(DEPDIR)/testcsrtransposeoom.Po
 	-rm -f ./$(DEPDIR)/testdiagonal.Po
 	-rm -f ./$(DEPDIR)/testeigenbreakdown.Po
@@ -5726,7 +5729,6 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testmfamgfineagg.Po
 	-rm -f ./$(DEPDIR)/testmfamggalerkin.Po
 	-rm -f ./$(DEPDIR)/testmfamgilutp.Po
-	-rm -f ./$(DEPDIR)/testcondensedelasticity.Po
 	-rm -f ./$(DEPDIR)/testmfamgsmoothed.Po
 	-rm -f ./$(DEPDIR)/testmfamgvcycle.Po
 	-rm -f ./$(DEPDIR)/testnearnullspace.Po
