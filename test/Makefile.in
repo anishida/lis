@@ -172,19 +172,19 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
 	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
-	testsequenceblock$(EXEEXT) testbuckling$(EXEEXT) \
-	testsequencerestart$(EXEEXT) \
-	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
-	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testsequenceblock$(EXEEXT) testsequencerestart$(EXEEXT) \
+	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
+	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -1534,9 +1534,8 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testrecovery_SOURCES) $(testrepeatedsystems_SOURCES) \
 	testrhistoryerror.c $(testrqirestore_SOURCES) \
 	$(testsequence_SOURCES) $(testsequenceblock_SOURCES) \
-	$(testsequencerestart_SOURCES) \
-	$(testshellscale_SOURCES) $(testsnapshot_SOURCES) \
-	$(testsolvercallbackcert_SOURCES) \
+	$(testsequencerestart_SOURCES) $(testshellscale_SOURCES) \
+	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
 	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
@@ -1662,9 +1661,8 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testrecovery_SOURCES) $(testrepeatedsystems_SOURCES) \
 	testrhistoryerror.c $(testrqirestore_SOURCES) \
 	$(testsequence_SOURCES) $(testsequenceblock_SOURCES) \
-	$(testsequencerestart_SOURCES) \
-	$(testshellscale_SOURCES) $(testsnapshot_SOURCES) \
-	$(testsolvercallbackcert_SOURCES) \
+	$(testsequencerestart_SOURCES) $(testshellscale_SOURCES) \
+	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
 	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
@@ -2332,20 +2330,20 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
 	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
-	testsequencerestart$(EXEEXT) \
-	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
-	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
-	testca_mfamg_profiles.sh testcondense_differential.sh \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
+	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
+	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
+	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
