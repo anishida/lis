@@ -177,6 +177,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
 	testcondensedelasticity$(EXEEXT) \
 	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testfeasolve$(EXEEXT) \
 	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
 	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
 	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
@@ -833,6 +834,9 @@ testilutp_DEPENDENCIES =
 am_testilutras_OBJECTS = testilutras.$(OBJEXT)
 testilutras_OBJECTS = $(am_testilutras_OBJECTS)
 testilutras_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testfeasolve_OBJECTS = testfeasolve.$(OBJEXT)
+testfeasolve_OBJECTS = $(am_testfeasolve_OBJECTS)
+testfeasolve_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testjacobiuser_OBJECTS = testjacobiuser.$(OBJEXT)
 testjacobiuser_OBJECTS = $(am_testjacobiuser_OBJECTS)
 testjacobiuser_LDADD = $(LDADD)
@@ -1339,6 +1343,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testilucbsrsmoke.Po ./$(DEPDIR)/testilupivot.Po \
 	./$(DEPDIR)/testilutequil.Po ./$(DEPDIR)/testilutp.Po \
 	./$(DEPDIR)/testilutras.Po ./$(DEPDIR)/testjacobiuser.Po \
+	./$(DEPDIR)/testfeasolve.Po \
 	./$(DEPDIR)/testkkt.Po ./$(DEPDIR)/testkrylovrobust.Po \
 	./$(DEPDIR)/testmatrixautosession.Po \
 	./$(DEPDIR)/testmatrixformats.Po \
@@ -1518,6 +1523,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
 	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
 	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
+	$(testfeasolve_SOURCES) \
 	$(testkkt_SOURCES) $(testkrylovrobust_SOURCES) \
 	$(testmatrixautosession_SOURCES) $(testmatrixformats_SOURCES) \
 	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
@@ -1645,6 +1651,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testilucbsrsmoke_SOURCES) $(testilupivot_SOURCES) \
 	$(testilutequil_SOURCES) $(testilutp_SOURCES) \
 	$(testilutras_SOURCES) $(testjacobiuser_SOURCES) \
+	$(testfeasolve_SOURCES) \
 	$(testkkt_SOURCES) $(testkrylovrobust_SOURCES) \
 	$(testmatrixautosession_SOURCES) $(testmatrixformats_SOURCES) \
 	$(testmatrixgeneration_SOURCES) $(testmatrixgraph_SOURCES) \
@@ -2346,6 +2353,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
 	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
+	testfeasolve$(EXEEXT) \
 	testcondensedelasticity$(EXEEXT) \
 	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
 	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
@@ -2433,6 +2441,8 @@ testcondensedelasticity_SOURCES = testcondensedelasticity.c
 testcondensedelasticity_LDADD = $(LDADD) -lm
 testilutras_SOURCES = testilutras.c
 testilutras_LDADD = $(LDADD) -lm
+testfeasolve_SOURCES = testfeasolve.c
+testfeasolve_LDADD = $(LDADD) -lm
 testcondense_core_SOURCES = testcondense_core.c
 testcondense_core_LDADD = $(LDADD) -lm
 testcondense_oom_SOURCES = testcondense_oom.c
@@ -3152,6 +3162,10 @@ testilutras$(EXEEXT): $(testilutras_OBJECTS) $(testilutras_DEPENDENCIES) $(EXTRA
 	@rm -f testilutras$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testilutras_OBJECTS) $(testilutras_LDADD) $(LIBS)
 
+testfeasolve$(EXEEXT): $(testfeasolve_OBJECTS) $(testfeasolve_DEPENDENCIES) $(EXTRA_testfeasolve_DEPENDENCIES) 
+	@rm -f testfeasolve$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testfeasolve_OBJECTS) $(testfeasolve_LDADD) $(LIBS)
+
 testjacobiuser$(EXEEXT): $(testjacobiuser_OBJECTS) $(testjacobiuser_DEPENDENCIES) $(EXTRA_testjacobiuser_DEPENDENCIES) 
 	@rm -f testjacobiuser$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testjacobiuser_OBJECTS) $(testjacobiuser_LDADD) $(LIBS)
@@ -3692,6 +3706,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutequil.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutp.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testilutras.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeasolve.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testjacobiuser.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkkt.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkrylovrobust.Po@am__quote@ # am--include-marker
@@ -5068,6 +5083,13 @@ testilutras.log: testilutras$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testfeasolve.log: testfeasolve$(EXEEXT)
+	@p='testfeasolve$(EXEEXT)'; \
+	b='testfeasolve'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testcondense_core.log: testcondense_core$(EXEEXT)
 	@p='testcondense_core$(EXEEXT)'; \
 	b='testcondense_core'; \
@@ -5495,6 +5517,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testilutequil.Po
 	-rm -f ./$(DEPDIR)/testilutp.Po
 	-rm -f ./$(DEPDIR)/testilutras.Po
+	-rm -f ./$(DEPDIR)/testfeasolve.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
 	-rm -f ./$(DEPDIR)/testkkt.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po
@@ -5752,6 +5775,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testilutequil.Po
 	-rm -f ./$(DEPDIR)/testilutp.Po
 	-rm -f ./$(DEPDIR)/testilutras.Po
+	-rm -f ./$(DEPDIR)/testfeasolve.Po
 	-rm -f ./$(DEPDIR)/testjacobiuser.Po
 	-rm -f ./$(DEPDIR)/testkkt.Po
 	-rm -f ./$(DEPDIR)/testkrylovrobust.Po

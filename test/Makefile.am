@@ -489,6 +489,12 @@ testilutras_SOURCES = testilutras.c
 testilutras_LDADD = $(LDADD) -lm
 TESTS += testilutras$(EXEEXT)
 
+# Structural tangents by several methods in turn.
+test_PROGRAMS += testfeasolve
+testfeasolve_SOURCES = testfeasolve.c
+testfeasolve_LDADD = $(LDADD) -lm
+TESTS += testfeasolve$(EXEEXT)
+
 # Opt-in generic static condensation and contact-aware solver integration.
 test_PROGRAMS += testcondense_core testcomposite_core testcondense_lis testcondense_oom
 testcondense_core_SOURCES = testcondense_core.c
