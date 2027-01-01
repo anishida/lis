@@ -41,6 +41,14 @@ extern void *lis_opencl_cpu_begin_internal(void);
 extern void lis_opencl_solve_end(void *);
 #endif
 
+/* External vectors may refer to a subrange of another input buffer. */
+static int lis_bi_overlap(const LIS_SCALAR *x,size_t nx,const LIS_SCALAR *a,size_t na)
+{
+    uintptr_t u=(uintptr_t)x,v=(uintptr_t)a;
+    if(!nx || !na)return 0;
+    return u<=v ? (v-u)/sizeof(*x)<nx : (u-v)/sizeof(*a)<na;
+}
+
 /* 1: ascending columns in every row */
 static int lis_bi_sorted(LIS_MATRIX A)
 {
@@ -193,6 +201,13 @@ LIS_INT lis_solve_bounded_ilutp(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,uint64_t 
     if(b->n!=A->n || x->n!=A->n || A->n<1)
     {
         LIS_SETERR(LIS_ERR_ILL_ARG,"the vectors do not fit the matrix\n");
+        return LIS_ERR_ILL_ARG;
+    }
+    if(!x->value || !b->value || x->np<A->n || b->np<A->n ||
+       lis_bi_overlap(x->value,A->n,b->value,A->n) ||
+       lis_bi_overlap(x->value,A->n,A->value,A->nnz))
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"bounded ILUTP needs separate output storage\n");
         return LIS_ERR_ILL_ARG;
     }
     memset(&r,0,sizeof(r));

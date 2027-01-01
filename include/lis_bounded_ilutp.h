@@ -33,7 +33,8 @@ extern LIS_INT lis_bounded_ilutp_supported(void);
  *
  * A: assembled, unscaled, unsplit CSR with unique columns, symmetric
  * pattern and nonzero diagonal, at most 262144 rows. Values may be
- * unsymmetric. A and b are not changed. x is written only with
+ * unsymmetric. Storage for x must be disjoint from A and b.
+ * A and b are not changed. x is written only with
  * report->status==LIS_SUCCESS, when the residual of x, computed from A and b,
  * is at most tol times ||b||.
  *

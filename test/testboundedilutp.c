@@ -49,7 +49,8 @@ fail:
 static int check(void)
 {
     LIS_MATRIX A=matrix(0),B=matrix(1);
-    LIS_VECTOR b=NULL,x=NULL,r=NULL;
+    LIS_VECTOR b=NULL,x=NULL,r=NULL,alias=NULL;
+    LIS_SCALAR *shared=NULL;
     LIS_BOUNDED_ILUTP_REPORT p;
     LIS_REAL rn,bn;
     LIS_INT i,err;
@@ -80,11 +81,24 @@ static int check(void)
 #pragma omp master
     err=lis_solve_bounded_ilutp(A,b,x,0,2,500,1e-9,&p);
     CHECK(err==LIS_ERR_NOT_IMPLEMENTED && omp_get_max_threads()==threads);
+    /* Different vector handles can share all or part of external storage. */
+    shared=malloc((N+1)*sizeof(*shared));
+    CHECK(shared && !lis_vector_duplicate(A,&alias));
+    memcpy(shared,b->value,N*sizeof(*shared));
+    shared[N]=0;
+    CHECK(!lis_vector_set_external(b,shared) && !lis_vector_set_external(alias,shared+1));
+    CHECK(lis_solve_bounded_ilutp(A,b,alias,0,2,500,1e-9,&p)==LIS_ERR_ILL_ARG);
+    CHECK(lis_solve_bounded_ilutp(A,alias,b,0,2,500,1e-9,&p)==LIS_ERR_ILL_ARG);
+    CHECK(shared[0]==-50 && shared[1]==-13);
+    CHECK(!lis_vector_set_external(alias,A->value));
+    CHECK(lis_solve_bounded_ilutp(A,b,alias,0,2,500,1e-9,&p)==LIS_ERR_ILL_ARG);
     b->value[3]=NAN;
     CHECK(lis_solve_bounded_ilutp(A,b,x,0,2,500,1e-9,&p)==LIS_ERR_ILL_ARG && x->value[0]==7);
     ok=1;
 done:
     if(b)lis_vector_destroy(b);
+    if(alias)lis_vector_destroy(alias);
+    free(shared);
     if(x)lis_vector_destroy(x);
     if(r)lis_vector_destroy(r);
     if(A)lis_matrix_destroy(A);
