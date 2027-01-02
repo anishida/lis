@@ -24,6 +24,7 @@ extern "C"
 #define LIS_FEA_PROFILE_AUTO_V3              2
 #define LIS_FEA_PROFILE_AUTO_V4              3
 #define LIS_FEA_PROFILE_AUTO_V5              4
+#define LIS_FEA_PROFILE_AUTO_V6              5
 
 #define LIS_FEA_ANALYSIS_UNKNOWN             0
 #define LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE 1
@@ -34,12 +35,14 @@ extern "C"
 #define LIS_FEA_CONTACT_NONE                 1
 #define LIS_FEA_CONTACT_FRICTIONLESS         2
 #define LIS_FEA_CONTACT_OTHER                3
+#define LIS_FEA_CONTACT_FRICTION             4
 
 #define LIS_FEA_PROFILE_KEEP                 0
 #define LIS_FEA_PROFILE_MFAMG                1
 #define LIS_FEA_PROFILE_CA_MFAMG              2
 #define LIS_FEA_PROFILE_MFAMG_SA              3
 #define LIS_FEA_PROFILE_KKT_AMG               4
+#define LIS_FEA_PROFILE_MFAMG_SA_FGMRES       5
 
 /* Stable reason strings for this API version. */
 #define LIS_FEA_REASON_OFF                         "off"
@@ -53,6 +56,7 @@ extern "C"
 #define LIS_FEA_REASON_AMG_BASIS                   "amg-basis"
 #define LIS_FEA_REASON_CONTACT_PARTITION           "contact-partition"
 #define LIS_FEA_REASON_FRICTIONLESS_CONTACT        "frictionless-contact"
+#define LIS_FEA_REASON_FRICTION_CONTACT            "friction-contact"
 #define LIS_FEA_REASON_NONLINEAR_NO_CONTACT        "nonlinear-no-contact"
 #define LIS_FEA_REASON_LINEAR_NO_CONTACT           "linear-no-contact"
 #define LIS_FEA_REASON_KKT_OPERATOR                 "kkt-operator"
@@ -115,6 +119,13 @@ typedef struct
  *   bending modes of lis_solver_prepare_amg_curved_shell_basis().
  * - Without contact MFAMG_SA has -mfamg_sa_refresh 2: when few rows of the
  *   tangent change, only the affected part of the hierarchy is recomputed.
+ *
+ * AUTO_V6 decides like AUTO_V4, or AUTO_V5 in lis_fea_select_profile_v5(), and
+ * accepts LIS_FEA_CONTACT_FRICTION; for earlier versions that class is like OTHER.
+ * Friction makes the tangent unsymmetric. Under the conditions of MFAMG_SA, but
+ * for any symmetric_psd, the candidate is MFAMG_SA_FGMRES: FGMRES with the same
+ * preconditioner. With symmetric_psd=1, e.g. while all nodes stick, it is MFAMG_SA.
+ * Contact without friction keeps its class.
  *
  * LINEAR_STRUCTURE, a linear static analysis, gets the candidates of
  * NONLINEAR_STRUCTURE from every version; without contact the reason is
