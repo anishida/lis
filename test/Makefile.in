@@ -170,8 +170,9 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserbicgerrors$(EXEEXT) testuserbicgadjoint$(EXEEXT) \
 	testuserbicgsafe$(EXEEXT) testuserminreserrors$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
-	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
-	testfeanewton$(EXEEXT) testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
+	testavailablememory$(EXEEXT) testmfamgvcycle$(EXEEXT) \
+	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
+	testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
 	testsplitcolumns$(EXEEXT) testsequenceblock$(EXEEXT) \
 	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
@@ -619,6 +620,9 @@ am_testadaptive_OBJECTS = testadaptive.$(OBJEXT)
 testadaptive_OBJECTS = $(am_testadaptive_OBJECTS)
 am__DEPENDENCIES_1 =
 testadaptive_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testavailablememory_OBJECTS = testavailablememory.$(OBJEXT)
+testavailablememory_OBJECTS = $(am_testavailablememory_OBJECTS)
+testavailablememory_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testbicgstablinit_OBJECTS = testbicgstablinit.$(OBJEXT)
 testbicgstablinit_OBJECTS = $(am_testbicgstablinit_OBJECTS)
 testbicgstablinit_DEPENDENCIES = $(am__DEPENDENCIES_1)
@@ -1306,8 +1310,8 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/test_opencl_fp32_mpi.Po \
 	./$(DEPDIR)/test_opencl_fp32_precon_native.Po \
 	./$(DEPDIR)/test_opencl_mpi.Po ./$(DEPDIR)/testabi.Po \
-	./$(DEPDIR)/testadaptive.Po ./$(DEPDIR)/testbicgstablinit.Po \
-	./$(DEPDIR)/testblockgram.Po \
+	./$(DEPDIR)/testadaptive.Po ./$(DEPDIR)/testavailablememory.Po \
+	./$(DEPDIR)/testbicgstablinit.Po ./$(DEPDIR)/testblockgram.Po \
 	./$(DEPDIR)/testblockorthogonal.Po \
 	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testboundedilutp.Po \
 	./$(DEPDIR)/testbreakretry.Po ./$(DEPDIR)/testbuckling.Po \
@@ -1499,13 +1503,13 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(test_opencl_fp32_mpi_SOURCES) \
 	$(test_opencl_fp32_precon_native_SOURCES) \
 	$(test_opencl_mpi_SOURCES) $(testabi_SOURCES) \
-	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
-	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
-	$(testblockrank_SOURCES) $(testboundedilutp_SOURCES) \
-	$(testbreakretry_SOURCES) $(testbuckling_SOURCES) \
-	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
-	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
-	$(testcomponentnullspace_SOURCES) \
+	$(testadaptive_SOURCES) $(testavailablememory_SOURCES) \
+	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
+	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
+	$(testboundedilutp_SOURCES) $(testbreakretry_SOURCES) \
+	$(testbuckling_SOURCES) $(testcapabilities_SOURCES) \
+	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
+	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(testcondensedelasticity_SOURCES) \
@@ -1626,13 +1630,13 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(am__test_opencl_fp32_mpi_SOURCES_DIST) \
 	$(am__test_opencl_fp32_precon_native_SOURCES_DIST) \
 	$(am__test_opencl_mpi_SOURCES_DIST) $(testabi_SOURCES) \
-	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
-	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
-	$(testblockrank_SOURCES) $(testboundedilutp_SOURCES) \
-	$(testbreakretry_SOURCES) $(testbuckling_SOURCES) \
-	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
-	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
-	$(testcomponentnullspace_SOURCES) \
+	$(testadaptive_SOURCES) $(testavailablememory_SOURCES) \
+	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
+	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
+	$(testboundedilutp_SOURCES) $(testbreakretry_SOURCES) \
+	$(testbuckling_SOURCES) $(testcapabilities_SOURCES) \
+	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
+	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(testcondensedelasticity_SOURCES) \
@@ -2352,9 +2356,9 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testusermpiduplicate$(EXEEXT) testuserbicgerrors$(EXEEXT) \
 	testuserbicgadjoint$(EXEEXT) testuserbicgsafe$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
-	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
-	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
-	testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
+	testfgmresprojected$(EXEEXT) testavailablememory$(EXEEXT) \
+	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
+	testfeanewton$(EXEEXT) testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
 	testsplitcolumns$(EXEEXT) testsequenceblock$(EXEEXT) \
 	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
@@ -2422,6 +2426,8 @@ testuserminreserrors_SOURCES = testuserminreserrors.c
 testusercgerrors_SOURCES = testusercgerrors.c
 testfgmresprojected_SOURCES = testfgmresprojected.c
 testfgmresprojected_LDADD = $(LDADD) -lm
+testavailablememory_SOURCES = testavailablememory.c
+testavailablememory_LDADD = $(LDADD) -lm
 testmfamgvcycle_SOURCES = testmfamgvcycle.c
 testmfamgvcycle_LDADD = $(LDADD) -lm
 testmfamgsmoothed_SOURCES = testmfamgsmoothed.c
@@ -2947,6 +2953,10 @@ testabi$(EXEEXT): $(testabi_OBJECTS) $(testabi_DEPENDENCIES) $(EXTRA_testabi_DEP
 testadaptive$(EXEEXT): $(testadaptive_OBJECTS) $(testadaptive_DEPENDENCIES) $(EXTRA_testadaptive_DEPENDENCIES) 
 	@rm -f testadaptive$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testadaptive_OBJECTS) $(testadaptive_LDADD) $(LIBS)
+
+testavailablememory$(EXEEXT): $(testavailablememory_OBJECTS) $(testavailablememory_DEPENDENCIES) $(EXTRA_testavailablememory_DEPENDENCIES) 
+	@rm -f testavailablememory$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testavailablememory_OBJECTS) $(testavailablememory_LDADD) $(LIBS)
 
 testbicgstablinit$(EXEEXT): $(testbicgstablinit_OBJECTS) $(testbicgstablinit_DEPENDENCIES) $(EXTRA_testbicgstablinit_DEPENDENCIES) 
 	@rm -f testbicgstablinit$(EXEEXT)
@@ -3662,6 +3672,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_mpi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testabi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testadaptive.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testavailablememory.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbicgstablinit.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockgram.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockorthogonal.Po@am__quote@ # am--include-marker
@@ -5010,6 +5021,13 @@ testfgmresprojected.log: testfgmresprojected$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testavailablememory.log: testavailablememory$(EXEEXT)
+	@p='testavailablememory$(EXEEXT)'; \
+	b='testavailablememory'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testmfamgvcycle.log: testmfamgvcycle$(EXEEXT)
 	@p='testmfamgvcycle$(EXEEXT)'; \
 	b='testmfamgvcycle'; \
@@ -5481,6 +5499,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testadaptive.Po
+	-rm -f ./$(DEPDIR)/testavailablememory.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
@@ -5740,6 +5759,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testadaptive.Po
+	-rm -f ./$(DEPDIR)/testavailablememory.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po

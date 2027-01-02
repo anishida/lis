@@ -417,6 +417,12 @@ testfgmresprojected_SOURCES = testfgmresprojected.c
 testfgmresprojected_LDADD = $(LDADD) -lm
 TESTS += testfgmresprojected$(EXEEXT)
 
+# Estimate of the available memory.
+test_PROGRAMS += testavailablememory
+testavailablememory_SOURCES = testavailablememory.c
+testavailablememory_LDADD = $(LDADD) -lm
+TESTS += testavailablememory$(EXEEXT)
+
 # Per-solver MFAMG V-cycle smoothing pass regression.
 test_PROGRAMS += testmfamgvcycle
 testmfamgvcycle_SOURCES = testmfamgvcycle.c
