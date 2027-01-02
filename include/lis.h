@@ -1267,6 +1267,8 @@ struct LIS_SOLVER_STRUCT
     LIS_INT mfamg_sa_fp32, sequence_precon_mfamg_sa_fp32; /* binary32 values in the native cycle, -1 automatic */
     LIS_UNSIGNED_INT sequence_solved_value_generation; /* of A, with sequence_true_residual_valid */
     LIS_INT kkt_max_nnz, sequence_precon_kkt_max_nnz; /* mode 3: 0 means no user cap */
+    LIS_INT sequence_residual_restarts; /* restarts from b-A*x per sequence solve, 0 off */
+    LIS_REAL sequence_backward_error;   /* accepted normwise backward error, 0 off */
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

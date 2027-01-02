@@ -24,6 +24,8 @@
 #include "lis_available_memory.h"
 
 #if defined(__linux__)
+#include <unistd.h>
+
 /* A plain number in the file; "max" and errors give 0. */
 static int lis_am_number(const char *path,uint64_t *value)
 {
@@ -46,6 +48,13 @@ static void lis_am_limit(uint64_t *available,const char *dir,const char *limit,c
     uint64_t most,used,left;
     int n=snprintf(path,sizeof(path),"%s/%s",dir,limit);
     if(n<0 || (size_t)n>=sizeof(path) || !lis_am_number(path,&most))return;
+    /* cgroup v1 represents an unlimited counter by LONG_MAX rounded
+     * down to a whole page. It provides no estimate if meminfo is absent. */
+    if(!strcmp(limit,"memory.limit_in_bytes"))
+    {
+        long page=sysconf(_SC_PAGESIZE);
+        if(page>0 && most==(uint64_t)INT64_MAX/(uint64_t)page*(uint64_t)page)return;
+    }
     n=snprintf(path,sizeof(path),"%s/%s",dir,usage);
     if(n<0 || (size_t)n>=sizeof(path) || !lis_am_number(path,&used))return;
     left=used<most?most-used:1;
@@ -59,7 +68,16 @@ static void lis_am_group(uint64_t *available,const char *root,const char *group,
     const size_t base=strlen(root);
     int n;
     lis_am_limit(available,root,limit,usage);
-    if(group[0]!='/' || strstr(group,"/.."))return;
+    if(group[0]!='/')return;
+    /* Reject parent traversal, but allow ordinary names such as "..job". */
+    {
+        const char *p=group;
+        while((p=strstr(p,"/.."))!=NULL)
+        {
+            if(!p[3] || p[3]=='/')return;
+            p+=3;
+        }
+    }
     n=snprintf(dir,sizeof(dir),"%s%s",root,group);
     if(n<0 || (size_t)n>=sizeof(dir))return;
     while(strlen(dir)>base)
