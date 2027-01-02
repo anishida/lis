@@ -243,7 +243,7 @@ LIS_INT lis_matrix_create(LIS_Comm comm, LIS_MATRIX *Amat)
 LIS_INT lis_matrix_set_size(LIS_MATRIX Amat, LIS_INT local_n, LIS_INT global_n)
 {
 	LIS_INT nprocs,my_rank;
-	int int_nprocs,int_my_rank;
+	int int_nprocs;
 	LIS_INT is,ie;
 	LIS_INT err;
 	LIS_INT *ranges;

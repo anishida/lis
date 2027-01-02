@@ -203,7 +203,6 @@ LIS_INT lis_printf(LIS_Comm comm, const char *mess, ...)
 {
 	va_list vvlist;
 	int my_rank;
-	char str[1024];
 
 	#ifdef USE_MPI
         #ifdef _DEBUG
@@ -232,7 +231,6 @@ LIS_INT lis_error(const char *file, const char *func, const LIS_INT line, const 
 {
 	va_list vvlist;
 	int my_rank;
-	char str[1024];
 
 	#ifdef USE_MPI
 	MPI_Comm_rank(lis_debug_comm,&my_rank);

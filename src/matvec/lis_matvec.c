@@ -871,7 +871,7 @@ LIS_INT lis_matvec_optimize(LIS_MATRIX A, LIS_INT *matrix_type_maxperf)
 {
   int    	   nprocs,my_rank;
   LIS_INT	   err,iter,i,matrix_type,ss,se;
-  double	   time,time2,convtime;
+  double	   time,time2;
   LIS_REAL         val;
   double	   commtime,comptime,flops,flops_maxperf;
   LIS_MATRIX       A1;

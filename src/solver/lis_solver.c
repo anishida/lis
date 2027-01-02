@@ -5465,7 +5465,6 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
 	LIS_MATRIX Ah;
 	char buf[64];
 
-	LIS_VECTOR r,z;
 
 	LIS_DEBUG_FUNC_IN;
 

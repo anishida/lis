@@ -2399,7 +2399,6 @@ LIS_INT lis_efeast_certify_ritz_pairs(
 
         LIS_INT count;
         LIS_INT i;
-        LIS_INT j;
         LIS_INT err;
 
         LIS_DEBUG_FUNC_IN;

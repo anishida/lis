@@ -54,7 +54,7 @@ static LIS_INT md_push(MDVec *v,LIS_INT x,MDVec *el) {
     }v->a[v->n++]=x;return LIS_SUCCESS;
 }
 static LIS_INT lis_ilut_min_degree(LIS_MATRIX A,LIS_INT *perm,uint64_t limit) {
-    LIS_INT n=A->n,i,k,j,v,u,l,r,m,d,step,q,stamp=0,err=LIS_SUCCESS;
+    LIS_INT n=A->n,i,k,v,u,l,r,m,d,step,q,stamp=0,err=LIS_SUCCESS;
     const LIS_INT *p=A->ptr,*idx=A->index; MDVec *el=NULL,*inc=NULL;MDHeap h={0};
     LIS_INT *seen=NULL,*mark=NULL,*neighbors=NULL;uint64_t lower=0;
     if(sizeof(LIS_INT)!=4 || n<=0 || n>=INT32_MAX || !p || !idx || p[0] || p[n]!=A->nnz) return LIS_ERR_ILL_ARG;

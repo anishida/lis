@@ -1475,7 +1475,7 @@ LIS_INT lis_egcr(LIS_ESOLVER esolver)
   LIS_SCALAR oshift,ishift;
   LIS_VECTOR r,p,w,Ax,Ap,Aw,Bx,Bp,Bw;
   LIS_SCALAR alpha,beta,denom;
-  LIS_SCALAR rAp,rBp,rp,BxBx,ApAp,ApBp,BpBp,AwAp,AwBp,ApBw,BwBp;
+  LIS_SCALAR rAp,rBp,BxBx,ApAp,ApBp,BpBp,AwAp,AwBp,ApBw,BwBp;
   LIS_SOLVER solver = NULL;
   LIS_PRECON precon = NULL;
   double time,itime,ptime,p_c_time,p_i_time;

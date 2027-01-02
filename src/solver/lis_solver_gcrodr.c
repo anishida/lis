@@ -108,11 +108,6 @@ static LIS_GCRODR_CPX lis_gcrodr_cpx(LIS_REAL r, LIS_REAL i)
     return z;
 }
 
-static LIS_GCRODR_CPX lis_gcrodr_cadd(LIS_GCRODR_CPX a, LIS_GCRODR_CPX b)
-{
-    return lis_gcrodr_cpx(a.r+b.r,a.i+b.i);
-}
-
 static LIS_GCRODR_CPX lis_gcrodr_csub(LIS_GCRODR_CPX a, LIS_GCRODR_CPX b)
 {
     return lis_gcrodr_cpx(a.r-b.r,a.i-b.i);

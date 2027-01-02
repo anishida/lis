@@ -3851,9 +3851,9 @@ test_block_lanczos_initial_raw(void)
             {
                 printf(
                     "Block Lanczos raw initial block mismatch: "
-                    "column=%D global_index=%D\n",
-                    j,
-                    i);
+                    "column=%lld global_index=%lld\n",
+                    (long long)j,
+                    (long long)i);
 
                 err = LIS_FAILS;
                 goto cleanup;
@@ -3872,8 +3872,8 @@ test_block_lanczos_initial_raw(void)
         if( nrm2<=0.0 )
         {
             printf(
-                "Block Lanczos raw initial block has zero column %D\n",
-                j);
+                "Block Lanczos raw initial block has zero column %lld\n",
+                (long long)j);
 
             err = LIS_FAILS;
             goto cleanup;
@@ -3898,9 +3898,9 @@ test_block_lanczos_initial_raw(void)
             {
                 printf(
                     "Block Lanczos raw initial block columns "
-                    "%D and %D are not orthogonal\n",
-                    j,
-                    k);
+                    "%lld and %lld are not orthogonal\n",
+                    (long long)j,
+                    (long long)k);
 
                 err = LIS_FAILS;
                 goto cleanup;
@@ -7099,8 +7099,8 @@ block_lanczos_test_values(
             tol )
         {
             printf(
-                "FAIL: generalized Block Lanczos value i=%D actual=%e expected=%e\n",
-                i,
+                "FAIL: generalized Block Lanczos value i=%lld actual=%e expected=%e\n",
+                (long long)i,
                 (double)actual,
                 (double)expected[i]);
 
@@ -7161,9 +7161,9 @@ block_lanczos_test_metric_orthogonality(
         {
             printf(
                 "FAIL: generalized Block Lanczos %s "
-                "missing Ritz vector %D\n",
+                "missing Ritz vector %lld\n",
                 label,
-                j);
+                (long long)j);
 
             err = LIS_FAILS;
             goto cleanup;
@@ -7320,9 +7320,9 @@ block_lanczos_test_generalized_case(
         {
             printf(
                 "FAIL: generalized Block Lanczos %s "
-                "missing physical Ritz vector %D\n",
+                "missing physical Ritz vector %lld\n",
                 label,
-                i);
+                (long long)i);
 
             err = LIS_FAILS;
             goto cleanup;
@@ -7448,10 +7448,10 @@ check_generalized_block_lanczos_regression(void)
         esolver->nev!=4 )
     {
         printf(
-            "FAIL: generalized Block Lanczos shift-invert api=%D status=%D nev=%D\n",
-            api,
-            status,
-            esolver->nev);
+            "FAIL: generalized Block Lanczos shift-invert api=%lld status=%lld nev=%lld\n",
+            (long long)api,
+            (long long)status,
+            (long long)esolver->nev);
 
         err = LIS_FAILS;
         goto cleanup;
@@ -7477,8 +7477,8 @@ check_generalized_block_lanczos_regression(void)
         if( esolver->evector[i]==NULL )
         {
             printf(
-                "FAIL: generalized Block Lanczos missing physical Ritz vector %D\n",
-                i);
+                "FAIL: generalized Block Lanczos missing physical Ritz vector %lld\n",
+                (long long)i);
 
             err = LIS_FAILS;
             goto cleanup;
@@ -7537,10 +7537,10 @@ check_generalized_block_lanczos_regression(void)
         esolver->nev!=4 )
     {
         printf(
-            "FAIL: generalized Block Lanczos exact-pole recovery api=%D status=%D nev=%D\n",
-            api,
-            status,
-            esolver->nev);
+            "FAIL: generalized Block Lanczos exact-pole recovery api=%lld status=%lld nev=%lld\n",
+            (long long)api,
+            (long long)status,
+            (long long)esolver->nev);
 
         err = LIS_FAILS;
         goto cleanup;
@@ -7606,10 +7606,10 @@ check_generalized_block_lanczos_regression(void)
         esolver->nev!=4 )
     {
         printf(
-            "FAIL: generalized Block Lanczos buckling api=%D status=%D nev=%D\n",
-            api,
-            status,
-            esolver->nev);
+            "FAIL: generalized Block Lanczos buckling api=%lld status=%lld nev=%lld\n",
+            (long long)api,
+            (long long)status,
+            (long long)esolver->nev);
 
         err = LIS_FAILS;
         goto cleanup;
@@ -8105,8 +8105,8 @@ test_transformed_block_requested_nev(void)
                 !isfinite((double)esolver->resid[1]) ||
                 esolver->resid[0]>1.0e-10 || esolver->resid[1]<=1.0e-10 )
             {
-                printf("FAIL: transformed Block GLI NEV mode=%D request=%D status=%D\n",
-                       mode,n,status);
+                printf("FAIL: transformed Block GLI NEV mode=%lld request=%lld status=%lld\n",
+                       (long long)mode,(long long)n,(long long)status);
                 err = LIS_FAILS;
                 goto cleanup;
             }

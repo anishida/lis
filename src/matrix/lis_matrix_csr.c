@@ -303,7 +303,6 @@ allocation_failed:
 LIS_INT lis_matrix_psd_set_value_csr(LIS_INT flag, LIS_INT i, LIS_INT j, LIS_SCALAR value, LIS_MATRIX A)
 {
     LIS_INT n,gn,is,ie,k,k0,k1,j_global_test,j_global;
-	LIS_INT err;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -1230,7 +1229,6 @@ LIS_INT lis_matrix_split_update_csr(LIS_MATRIX A)
 {
 	LIS_INT i,j,n;
 	LIS_INT nnzl,nnzu;
-	LIS_INT err;
 /*    LIS_INT *lptr,*uptr;*/
 	#ifdef _OPENMP
 		LIS_INT kl,ku;

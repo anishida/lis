@@ -1232,7 +1232,7 @@ static lis_mfamg_sa *lis_mfamg_sa_create(int rows,const int *ptr,const int *inde
 {
     lis_mfamg_sa *h=lis_sa_malloc(sizeof(*h));
     double *modes=NULL,*next=NULL,theta=LIS_SA_THETA,total=0,first=0;
-    int *agg=NULL,i,j,k,q,na,blocks=rows/bs;
+    int *agg=NULL,i,k,q,na,blocks=rows/bs;
     *why=NULL;
     if(!h) return NULL;
     memset(h,0,sizeof(*h));

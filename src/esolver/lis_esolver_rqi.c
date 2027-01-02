@@ -654,7 +654,7 @@ LIS_INT lis_egrqi(LIS_ESOLVER esolver)
   LIS_Comm comm;  
   LIS_MATRIX A,B;
   LIS_VECTOR v;
-  LIS_SCALAR theta,eta,dotvy,dotww;
+  LIS_SCALAR theta,eta,dotww;
   LIS_SCALAR rho,solve_shift;
   LIS_INT emaxiter;
   LIS_REAL tol;

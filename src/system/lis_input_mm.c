@@ -465,7 +465,7 @@ LIS_INT lis_input_mm_dns(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, FILE *file, L
 {
 	char buf[BUFSIZE];
 	LIS_INT	nr,nc,nnz;
-	LIS_INT	i,j,my_rank;
+	LIS_INT	i,my_rank;
 	LIS_INT	err;
 	LIS_INT	mode;
 	LIS_INT	n,is,ie;
