@@ -189,8 +189,8 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
-	testadaptive$(EXEEXT) $(am__EXEEXT_6) $(am__EXEEXT_7) \
-	$(am__EXEEXT_8)
+	testadaptive$(EXEEXT) testboundedilutp$(EXEEXT) \
+	$(am__EXEEXT_6) $(am__EXEEXT_7) $(am__EXEEXT_8)
 @ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_2 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
 @ENABLE_FORTRAN_TRUE@am__append_3 = etest1f etest4f test1f test4f test7f testfortranargs
 @ENABLE_F90_TRUE@am__append_4 = test2f test6f test9f
@@ -634,6 +634,9 @@ am_testblockrank_OBJECTS = testblockrank.$(OBJEXT)
 testblockrank_OBJECTS = $(am_testblockrank_OBJECTS)
 testblockrank_LDADD = $(LDADD)
 testblockrank_DEPENDENCIES =
+am_testboundedilutp_OBJECTS = testboundedilutp.$(OBJEXT)
+testboundedilutp_OBJECTS = $(am_testboundedilutp_OBJECTS)
+testboundedilutp_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testbreakretry_OBJECTS = testbreakretry.$(OBJEXT)
 testbreakretry_OBJECTS = $(am_testbreakretry_OBJECTS)
 testbreakretry_LDADD = $(LDADD)
@@ -1298,8 +1301,9 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testadaptive.Po ./$(DEPDIR)/testbicgstablinit.Po \
 	./$(DEPDIR)/testblockgram.Po \
 	./$(DEPDIR)/testblockorthogonal.Po \
-	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testbreakretry.Po \
-	./$(DEPDIR)/testbuckling.Po ./$(DEPDIR)/testcapabilities.Po \
+	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testboundedilutp.Po \
+	./$(DEPDIR)/testbreakretry.Po ./$(DEPDIR)/testbuckling.Po \
+	./$(DEPDIR)/testcapabilities.Po \
 	./$(DEPDIR)/testchangingsystem.Po \
 	./$(DEPDIR)/testcoarseapply.Po ./$(DEPDIR)/testcoarsesetup.Po \
 	./$(DEPDIR)/testcomponentnullspace.Po \
@@ -1487,10 +1491,11 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(test_opencl_mpi_SOURCES) $(testabi_SOURCES) \
 	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
 	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
-	$(testblockrank_SOURCES) $(testbreakretry_SOURCES) \
-	$(testbuckling_SOURCES) $(testcapabilities_SOURCES) \
-	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
-	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
+	$(testblockrank_SOURCES) $(testboundedilutp_SOURCES) \
+	$(testbreakretry_SOURCES) $(testbuckling_SOURCES) \
+	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
+	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
+	$(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(testcsrtransposeoom_SOURCES) $(testdiagonal_SOURCES) \
@@ -1612,10 +1617,11 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(am__test_opencl_mpi_SOURCES_DIST) $(testabi_SOURCES) \
 	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
 	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
-	$(testblockrank_SOURCES) $(testbreakretry_SOURCES) \
-	$(testbuckling_SOURCES) $(testcapabilities_SOURCES) \
-	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
-	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
+	$(testblockrank_SOURCES) $(testboundedilutp_SOURCES) \
+	$(testbreakretry_SOURCES) $(testbuckling_SOURCES) \
+	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
+	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
+	$(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(am__testcsrtransposeoom_SOURCES_DIST) \
@@ -2355,7 +2361,8 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
-	testadaptive$(EXEEXT) $(am__append_11)
+	testadaptive$(EXEEXT) testboundedilutp$(EXEEXT) \
+	$(am__append_11)
 testmatrixformats_SOURCES = testmatrixformats.c
 testthreads_SOURCES = testthreads.c
 testfgcrodr_SOURCES = testfgcrodr.c
@@ -2474,6 +2481,8 @@ testbicgstablinit_SOURCES = testbicgstablinit.c
 testbicgstablinit_LDADD = $(LDADD) -lm
 testadaptive_SOURCES = testadaptive.c
 testadaptive_LDADD = $(LDADD) -lm
+testboundedilutp_SOURCES = testboundedilutp.c
+testboundedilutp_LDADD = $(LDADD) -lm
 OMP_FIXED_TEST_SIDE = 40
 OMP_FIXED_TEST_BLOCK = 127
 OMP_FIXED_TEST_REQUIRED = 0
@@ -2938,6 +2947,10 @@ testblockorthogonal$(EXEEXT): $(testblockorthogonal_OBJECTS) $(testblockorthogon
 testblockrank$(EXEEXT): $(testblockrank_OBJECTS) $(testblockrank_DEPENDENCIES) $(EXTRA_testblockrank_DEPENDENCIES) 
 	@rm -f testblockrank$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testblockrank_OBJECTS) $(testblockrank_LDADD) $(LIBS)
+
+testboundedilutp$(EXEEXT): $(testboundedilutp_OBJECTS) $(testboundedilutp_DEPENDENCIES) $(EXTRA_testboundedilutp_DEPENDENCIES) 
+	@rm -f testboundedilutp$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testboundedilutp_OBJECTS) $(testboundedilutp_LDADD) $(LIBS)
 
 testbreakretry$(EXEEXT): $(testbreakretry_OBJECTS) $(testbreakretry_DEPENDENCIES) $(EXTRA_testbreakretry_DEPENDENCIES) 
 	@rm -f testbreakretry$(EXEEXT)
@@ -3629,6 +3642,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockgram.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockorthogonal.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockrank.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testboundedilutp.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbreakretry.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbuckling.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcapabilities.Po@am__quote@ # am--include-marker
@@ -5243,6 +5257,13 @@ testadaptive.log: testadaptive$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testboundedilutp.log: testboundedilutp$(EXEEXT)
+	@p='testboundedilutp$(EXEEXT)'; \
+	b='testboundedilutp'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 test_opencl_csr.log: test_opencl_csr$(EXEEXT)
 	@p='test_opencl_csr$(EXEEXT)'; \
 	b='test_opencl_csr'; \
@@ -5424,6 +5445,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testblockgram.Po
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
 	-rm -f ./$(DEPDIR)/testblockrank.Po
+	-rm -f ./$(DEPDIR)/testboundedilutp.Po
 	-rm -f ./$(DEPDIR)/testbreakretry.Po
 	-rm -f ./$(DEPDIR)/testbuckling.Po
 	-rm -f ./$(DEPDIR)/testcapabilities.Po
@@ -5680,6 +5702,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testblockgram.Po
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
 	-rm -f ./$(DEPDIR)/testblockrank.Po
+	-rm -f ./$(DEPDIR)/testboundedilutp.Po
 	-rm -f ./$(DEPDIR)/testbreakretry.Po
 	-rm -f ./$(DEPDIR)/testbuckling.Po
 	-rm -f ./$(DEPDIR)/testcapabilities.Po
