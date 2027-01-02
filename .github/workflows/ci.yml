@@ -85,6 +85,54 @@ jobs:
           print('LIS_NATIVE_ILUTP_DIST PASS: all release sources and tools present')
           PY
 
+  pkg-config-consumer:
+    name: Installed pkg-config consumer (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial-suffixed
+            configure_options: '--disable-omp --with-library-suffix=_pc_test'
+            ompflag: '-fopenmp'
+            library: lis_pc_test
+            openmp: '0'
+          - mode: openmp
+            configure_options: '--enable-omp'
+            ompflag: ''
+            library: lis
+            openmp: '1'
+    env:
+      CC: cc
+      OMP_NUM_THREADS: '2'
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libtool libtool-bin pkg-config
+      - name: Configure, build and install using tracked Autotools files
+        env:
+          CONFIGURE_OPTIONS: ${{ matrix.configure_options }}
+          OMPFLAG: ${{ matrix.ompflag }}
+        run: |
+          prefix="$RUNNER_TEMP/lis-pkgconfig"
+          ./configure --prefix="$prefix" --libdir="$prefix/lib" \
+            --disable-test --disable-fortran --disable-f90 --disable-saamg \
+            --disable-mpi $CONFIGURE_OPTIONS
+          make -j2
+          make install
+      - name: Compile and run installed consumers
+        env:
+          PKG_CONFIG_PATH: ''
+          PKG_CONFIG_LIBDIR: ${{ runner.temp }}/lis-pkgconfig/lib/pkgconfig
+          EXPECT_LIBRARY: ${{ matrix.library }}
+          EXPECT_OPENMP: ${{ matrix.openmp }}
+        run: |
+          sh tools/check-installed-pkg-config.sh "$EXPECT_LIBRARY" "$EXPECT_OPENMP"
+
   linux:
     name: Linux GCC (${{ matrix.mode }})
     runs-on: ubuntu-24.04

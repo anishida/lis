@@ -846,6 +846,10 @@ man_MANS =   doc/man/man1/lsolve.1 \
 
 ACLOCAL_AMFLAGS = -I m4
 
+# Compiler and linker flags of this build for pkg-config
+pkgconfigdir = $(libdir)/pkgconfig
+pkgconfig_DATA = lis.pc
+
 AUTOMAKE_OPTIONS = dist-zip
 
 EXTRA_DIST += tools/differential_schur_stdlib.py \
@@ -865,4 +869,5 @@ EXTRA_DIST += tools/install_opencl_autotools.sh tools/regenerate_opencl_autotool
 EXTRA_DIST += doc/opencl-recycling-stage6.md tools/qualify_opencl_recycling.py
 
 EXTRA_DIST += doc/opencl-lazy-gmres.md doc/mfamg-smoothed-aggregation.md test/test_opencl_lazy.c
-EXTRA_DIST += doc/static-condensation.md doc/adaptive-sequences.md
+EXTRA_DIST += doc/static-condensation.md doc/adaptive-sequences.md \
+	tools/check-installed-pkg-config.sh
