@@ -43,6 +43,20 @@ formats for importing and exporting user data.
 See PDF and Markdown files in directory doc for full description.
 
 
+Using an installed Lis
+----------------------
+
+"make install" also installs lib/pkgconfig/lis.pc. It holds the compiler and
+linker flags that match the build, for example the OpenMP flag and the
+settings of --enable-longlong or --enable-complex:
+
+    export PKG_CONFIG_PATH=/your/lis/lib/pkgconfig
+    cc $(pkg-config --cflags lis) -c app.c
+    cc app.o $(pkg-config --libs lis) -o app
+
+With MPI use the same MPI compiler wrapper as for Lis.
+
+
 Fortran module
 --------------
 

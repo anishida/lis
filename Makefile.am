@@ -846,6 +846,10 @@ man_MANS =   doc/man/man1/lsolve.1 \
 
 ACLOCAL_AMFLAGS = -I m4
 
+# Compiler and linker flags of this build for pkg-config
+pkgconfigdir = $(libdir)/pkgconfig
+pkgconfig_DATA = lis.pc
+
 AUTOMAKE_OPTIONS = dist-zip
 
 EXTRA_DIST += tools/differential_schur_stdlib.py \

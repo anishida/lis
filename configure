@@ -659,6 +659,7 @@ LIBOBJS
 FILECMD
 ENABLE_OPENCL_FALSE
 ENABLE_OPENCL_TRUE
+LIS_PC_LIBS
 FCLDFLAGS
 SIZEOF_VOID_P
 AMDEFS
@@ -8525,6 +8526,7 @@ if test "$enable_longdouble" = "yes"; then
     CFLAGS="$CFLAGS -lquadmath"
     FFLAGS="$FFLAGS -lquadmath"
     FCFLAGS="$FCFLAGS -lquadmath"
+    LIS_PC_LIBS="-lquadmath"
     { printf "%s\n" "$as_me:${as_lineno-$LINENO}: WARNING: GCC libquadmath is used if long double is enabled" >&5
 printf "%s\n" "$as_me: WARNING: GCC libquadmath is used if long double is enabled" >&2;}
   fi
@@ -23331,6 +23333,13 @@ SIZEOF_VOID_P=$ac_cv_sizeof_void_p
 
 
 
+# lis.pc: liblis contains Fortran objects
+if test "$enable_saamg" = "yes" || test "$enable_f90" = "yes"; then
+  LIS_PC_LIBS="$LIS_PC_LIBS $FLIBS"
+fi
+
+
+
 
 # Configurations for Some Header Files
 
@@ -23709,7 +23718,7 @@ FILECMD=file
 
 # Output
 
-ac_config_files="$ac_config_files Makefile src/Makefile src/vector/Makefile src/matrix/Makefile src/matvec/Makefile src/array/Makefile src/solver/Makefile src/esolver/Makefile src/precon/Makefile src/system/Makefile src/precision/Makefile src/fortran/Makefile src/fortran/amg/Makefile include/Makefile test/Makefile include/lisf.h"
+ac_config_files="$ac_config_files Makefile src/Makefile src/vector/Makefile src/matrix/Makefile src/matvec/Makefile src/array/Makefile src/solver/Makefile src/esolver/Makefile src/precon/Makefile src/system/Makefile src/precision/Makefile src/fortran/Makefile src/fortran/amg/Makefile include/Makefile test/Makefile include/lisf.h lis.pc"
 
 
 DEFS="$DEFSADD $DEFS"
@@ -24990,6 +24999,7 @@ do
     "include/Makefile") CONFIG_FILES="$CONFIG_FILES include/Makefile" ;;
     "test/Makefile") CONFIG_FILES="$CONFIG_FILES test/Makefile" ;;
     "include/lisf.h") CONFIG_FILES="$CONFIG_FILES include/lisf.h" ;;
+    "lis.pc") CONFIG_FILES="$CONFIG_FILES lis.pc" ;;
 
   *) as_fn_error $? "invalid argument: '$ac_config_target'" "$LINENO" 5;;
   esac

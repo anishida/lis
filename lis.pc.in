@@ -1,0 +1,11 @@
+prefix=@prefix@
+exec_prefix=@exec_prefix@
+libdir=@libdir@
+includedir=@includedir@
+
+Name: lis
+Description: Library of Iterative Solvers for linear systems
+URL: http://www.ssisc.org/lis/
+Version: @PACKAGE_VERSION@
+Cflags: -I${includedir} -DLIS_USE_INSTALLED_CONFIG @OMPFLAG@
+Libs: -L${libdir} -llis @OMPFLAG@ @LIS_PC_LIBS@ @LIBS@

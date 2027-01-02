@@ -1200,6 +1200,7 @@ if test "$enable_longdouble" = "yes"; then
     CFLAGS="$CFLAGS -lquadmath"
     FFLAGS="$FFLAGS -lquadmath" 
     FCFLAGS="$FCFLAGS -lquadmath"
+    LIS_PC_LIBS="-lquadmath"
     AC_MSG_WARN([GCC libquadmath is used if long double is enabled])
   fi
 fi
@@ -1311,6 +1312,13 @@ AC_SUBST(AMDEFS)
 AC_SUBST(SIZEOF_VOID_P, $ac_cv_sizeof_void_p)
 AC_SUBST(FCLDFLAGS)
 
+# lis.pc: liblis contains Fortran objects
+if test "$enable_saamg" = "yes" || test "$enable_f90" = "yes"; then
+  LIS_PC_LIBS="$LIS_PC_LIBS $FLIBS"
+fi
+AC_SUBST(LIS_PC_LIBS)
+AM_SUBST_NOTMAKE(LIS_PC_LIBS)
+
 
 # Configurations for Some Header Files
 
@@ -1380,6 +1388,7 @@ AC_CONFIG_FILES([Makefile
                  include/Makefile
                  test/Makefile
                  include/lisf.h
+                 lis.pc
                  ])
 
 DEFS="$DEFSADD $DEFS"
