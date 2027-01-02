@@ -337,6 +337,8 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->mfamg_node_map_n = 0;
 	solver->mfamg_node_map_block = 1;
 	solver->projected_maxiter = -1;
+	solver->sequence_residual_restarts = 0;
+	solver->sequence_backward_error = 0.0;
 	solver->mfamg_sa_refresh = 1;
 	solver->mfamg_sa_fp32 = -1;
 	solver->sequence_precon_mfamg_sa_fp32 = 0;
@@ -4563,6 +4565,125 @@ lis_solver_sequence_retryable(LIS_SOLVER solver)
 	return LIS_FALSE;
 }
 
+/* Normwise backward error in the infinity norm (Rigal and Gaches):
+ * ||b-A*x|| / (||A||*||x|| + ||b||). Negative if it cannot be computed. */
+static LIS_REAL lis_sequence_backward_error(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x)
+{
+    LIS_VECTOR r=NULL;
+    LIS_REAL rn=0,an=0,xn=0,bn=0,eta=-1;
+    LIS_INT err=lis_vector_duplicate(A,&r);
+    if(!err)err=lis_matvec(A,x,r);
+    if(!err)err=lis_vector_xpay(b,-1.0,r);
+    if(!err)err=lis_vector_nrmi(r,&rn);
+    if(!err)err=lis_vector_nrmi(x,&xn);
+    if(!err)err=lis_vector_nrmi(b,&bn);
+    if(!err)err=lis_matrix_get_inf_norm(A,&an);
+    if(!err && isfinite(rn) && isfinite(an) && isfinite(xn) && isfinite(bn))
+    {
+        /* Scale before multiplying. The larger factor cancels, leaving
+         * a denominator >= 1 even when the product would overflow. */
+        if(rn==0)eta=0;
+        else if(an>=1 && xn>=1)
+        {
+            LIS_REAL scale=fmax(an,xn);
+            eta=(rn/scale)/(fmin(an,xn)+bn/scale);
+        }
+        else if(bn>=1)
+            eta=(rn*0.5)/((an*xn)*0.5+bn*0.5);
+        else if(an*xn+bn>0)
+            eta=rn/(an*xn+bn);
+    }
+    if(r)lis_vector_destroy(r);
+    return isfinite((double)eta) ? eta : -1;
+}
+
+/* lis_solver_sequence_retryable(), then the optional -sequence_backward_error.
+ * solver->resid keeps the relative residual, which is above the tolerance. */
+static LIS_INT lis_sequence_check(LIS_MATRIX A,LIS_MATRIX P,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_SOLVER solver)
+{
+    LIS_INT retry=lis_solver_sequence_retryable(solver);
+    if(solver->sequence_backward_error>0 && isfinite((double)solver->resid) &&
+       (solver->retcode==LIS_MAXITER || solver->retcode==LIS_BREAKDOWN) &&
+       lis_sequence_retry_target(solver,A,P))
+    {
+        LIS_REAL eta=lis_sequence_backward_error(A,b,x);
+        if(eta>=0 && eta<=solver->sequence_backward_error)
+        {
+            solver->retcode=LIS_SUCCESS;
+            return LIS_FALSE;
+        }
+    }
+    return retry;
+}
+
+/* -sequence_residual_restarts: on ill-conditioned systems the recursive residual
+ * drifts away from b-A*x, and the solver stops although x can still be improved.
+ * Start again from the true residual with the same preconditioner, as long as each
+ * pass gained two digits. All passes together stay within -maxiter, and a pass
+ * that gained nothing is undone. */
+static LIS_INT lis_sequence_residual_restart(LIS_MATRIX A,LIS_MATRIX P,LIS_VECTOR b,
+    LIS_VECTOR x,LIS_SOLVER solver,LIS_INT *remaining,LIS_INT *retry)
+{
+    LIS_VECTOR best=NULL;
+    LIS_INT k,err=LIS_SUCCESS,left,before,total=solver->iter;
+    for(k=0;k<solver->sequence_residual_restarts;k++)
+    {
+        LIS_REAL start=solver->sequence_warm_start_kept ?
+            solver->sequence_initial_residual : solver->sequence_rhs_norm;
+        const LIS_INT status=solver->retcode,previous_retry=*retry;
+        const LIS_INT warm=solver->sequence_warm_start_kept;
+        const LIS_REAL initial=solver->sequence_initial_residual;
+        const LIS_REAL res=solver->sequence_true_residual;
+        const LIS_REAL rel=solver->sequence_true_relative_residual,resid=solver->resid;
+        if((solver->retcode!=LIS_MAXITER && solver->retcode!=LIS_BREAKDOWN) ||
+           !solver->sequence_true_residual_valid || !lis_sequence_retry_target(solver,A,P) ||
+           !(res<=(LIS_REAL)0.01*start))break;
+        left=solver->options[LIS_OPTIONS_MAXITER]-total;
+        if(remaining && *remaining<left)left=*remaining;
+        if(left<=0)break;
+        if(!best)err=lis_vector_duplicate(A,&best);
+        if(!err)err=lis_vector_copy(x,best);
+        if(err)
+        {
+            solver->retcode=err;
+            break;
+        }
+        before=left;
+        solver->sequence_diag_attempts++;
+        solver->sequence_diag_total_attempts++;
+        solver->sequence_diag_retries++;
+        solver->sequence_diag_total_retries++;
+        err=lis_solver_sequence_attempt(A,P,b,x,solver,&left);
+        if(remaining)*remaining-=before-left;
+        if(err)break;
+        total+=before-left;
+        solver->iter=total;
+        *retry=lis_sequence_check(A,P,b,x,solver);
+        if(solver->retcode!=LIS_SUCCESS && !(solver->sequence_true_residual<res))
+        {
+            err=lis_vector_copy(best,x);
+            if(err)
+            {
+                solver->retcode=err;
+                break;
+            }
+            /* Keep work counters, but base recovery and diagnostics on
+             * the retained pass. Both passes used the same A and b. */
+            *retry=previous_retry;
+            solver->retcode=status;
+            solver->sequence_warm_start_kept=warm;
+            solver->sequence_initial_residual=initial;
+            solver->sequence_true_residual=res;
+            solver->sequence_true_relative_residual=rel;
+            solver->resid=resid;
+            break;
+        }
+    }
+    if(best)lis_vector_destroy(best);
+    return err;
+}
+
 /*
  * Clear only the recycle state owned by the active Krylov solver.
  *
@@ -4708,7 +4829,7 @@ static LIS_INT lis_solve_sequence_impl(
     LIS_INT had_sequence_precon;
     LIS_INT recycling_solver;
     LIS_INT adaptive, adaptive_ilutp, retry;
-    LIS_INT limited=LIS_FALSE;
+    LIS_INT first_known=LIS_FALSE; /* first_retcode of the diagnostics */
     double solve_tol;
 
     LIS_INT saved_num_threads;
@@ -4932,7 +5053,24 @@ static LIS_INT lis_solve_sequence_impl(
         lis_solver_thread_scope_end(saved_num_threads,thread_scope_changed);
         return err;
     }
-    retry=lis_solver_sequence_retryable(solver);
+    retry=lis_sequence_check(A,precon_A,effective_b,x,solver);
+    if(retry || solver->retcode!=LIS_SUCCESS)
+    {
+        LIS_INT attempts=solver->sequence_diag_attempts,status=solver->retcode;
+        err=lis_sequence_residual_restart(A,precon_A,effective_b,x,solver,remaining,&retry);
+        if(solver->sequence_diag_attempts>attempts)
+        {
+            solver->sequence_diag_first_retcode=status;
+            first_known=LIS_TRUE;
+        }
+        if(err)
+        {
+            solver->sequence_diag_final_retcode=solver->retcode;
+            if(projected_b)lis_vector_destroy(projected_b);
+            lis_solver_thread_scope_end(saved_num_threads,thread_scope_changed);
+            return err;
+        }
+    }
     solve_tol=(double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
     if(retry && lis_sequence_mfamg_limited(solver) && (!remaining || *remaining>0))
     {
@@ -4941,7 +5079,7 @@ static LIS_INT lis_solve_sequence_impl(
         solver->sequence_diag_total_retries++;
         solver->sequence_diag_attempts++;
         solver->sequence_diag_total_attempts++;
-        limited=LIS_TRUE;
+        first_known=LIS_TRUE;
         err=lis_sequence_mfamg_continue(A,precon_A,effective_b,x,solver,&solve_tol,remaining);
         if(err)
         {
@@ -4964,7 +5102,7 @@ static LIS_INT lis_solve_sequence_impl(
     }
     if(!retry || (remaining && *remaining<=0))
     {
-        if(!limited)solver->sequence_diag_first_retcode = solver->retcode;
+        if(!first_known)solver->sequence_diag_first_retcode = solver->retcode;
         solver->sequence_diag_final_retcode = solver->retcode;
 
         LIS_DEBUG_FUNC_OUT;
@@ -4981,7 +5119,7 @@ static LIS_INT lis_solve_sequence_impl(
      * retryable() may convert a non-finite physical residual to
      * LIS_BREAKDOWN.
      */
-    if(!limited)solver->sequence_diag_first_retcode = solver->retcode;
+    if(!first_known)solver->sequence_diag_first_retcode = solver->retcode;
 
     /*
      * Recycle recovery applies only to solvers that actually own
@@ -5027,7 +5165,7 @@ static LIS_INT lis_solve_sequence_impl(
             return err;
         }
 
-        if( !lis_solver_sequence_retryable(solver) || (remaining && *remaining<=0) )
+        if( !lis_sequence_check(A,precon_A,effective_b,x,solver) || (remaining && *remaining<=0) )
         {
             solver->sequence_diag_final_retcode = solver->retcode;
 
@@ -5111,7 +5249,7 @@ static LIS_INT lis_solve_sequence_impl(
      * existing paired CSR profiles: shell and application error codes may overlap numerical
      * nonconvergence codes. No further recovery is started here. */
     if(!err && lis_sequence_retry_target(solver,A,precon_A))
-        (void)lis_solver_sequence_retryable(solver);
+        (void)lis_sequence_check(A,precon_A,effective_b,x,solver);
     else if( !err && !solver->setup && A!=precon_A &&
         A->matrix_type==LIS_MATRIX_CSR &&
         precon_A->matrix_type==LIS_MATRIX_CSR &&
@@ -6901,6 +7039,41 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 			return LIS_ERR_ILL_ARG;
 		}
 		solver->projected_maxiter = limit;
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+
+	if( strcmp(arg1,"-sequence_residual_restarts")==0 )
+	{
+		LIS_INT count;
+		char extra;
+#ifdef _LONG__LONG
+		if(arg2==NULL || sscanf(arg2,"%lld %c",&count,&extra)!=1 || count<0)
+#else
+		if(arg2==NULL || sscanf(arg2,"%d %c",&count,&extra)!=1 || count<0)
+#endif
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG,
+				"-sequence_residual_restarts must be 0 (off) or a number of restarts\n");
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_ERR_ILL_ARG;
+		}
+		solver->sequence_residual_restarts = count;
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+	if( strcmp(arg1,"-sequence_backward_error")==0 )
+	{
+		double value;
+		char extra;
+		if(arg2==NULL || sscanf(arg2,"%lf %c",&value,&extra)!=1 || !(value>=0 && value<1))
+		{
+			LIS_SETERR(LIS_ERR_ILL_ARG,
+				"-sequence_backward_error must be 0 (off) or less than 1\n");
+			LIS_DEBUG_FUNC_OUT;
+			return LIS_ERR_ILL_ARG;
+		}
+		solver->sequence_backward_error = (LIS_REAL)value;
 		LIS_DEBUG_FUNC_OUT;
 		return LIS_SUCCESS;
 	}

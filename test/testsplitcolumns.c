@@ -54,10 +54,14 @@ CHECK_WIDTH(check64,int64_t,LIS_SPLIT_TRIANGULAR_COLUMNS_I64,i64)
 
 static int check_errors(void)
 {
+    const int64_t zero=0;
+    LIS_SPLIT_TRIANGULAR_COLUMNS_I64 large;
     const int32_t ptr[3]={0,2,3},down[3]={1,0,1},outside[3]={0,2,1},bad[3]={0,4,3};
     const double v[3]={1,2,3};
     LIS_SPLIT_TRIANGULAR_COLUMNS_I32 s;
     int ok=0;
+    /* An impossible dimension must be rejected before reading ptr[n]. */
+    CHECK(lis_split_triangular_from_columns_i64(INT64_MAX,NULL,&zero,NULL,NULL,0,&large)==LIS_ERR_ILL_ARG && !large.ptr);
     CHECK(lis_split_triangular_from_columns_i32(2,NULL,ptr,down,v,0,&s)==LIS_ERR_ILL_ARG && !s.ptr);
     CHECK(lis_split_triangular_from_columns_i32(2,NULL,ptr,outside,v,0,&s)==LIS_ERR_ILL_ARG);
     CHECK(lis_split_triangular_from_columns_i32(2,NULL,bad,down,v,0,&s)==LIS_ERR_ILL_ARG);

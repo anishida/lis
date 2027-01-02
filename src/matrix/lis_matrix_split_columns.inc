@@ -18,9 +18,9 @@ LIS_INT SC_NAME(lis_split_triangular_from_columns)(SC_INDEX n,const double diag[
     LIS_INT err=LIS_OUT_OF_MEMORY;
 
     if(out)memset(out,0,sizeof(*out));
-    if(!out || n<1 || !ptr || (origin!=0 && origin!=1) || ptr[0]!=origin || ptr[n]<origin)goto invalid;
+    if(!out || n<1 || (uint64_t)n>=SIZE_MAX/sizeof(double)-2 || !ptr || (origin!=0 && origin!=1) || ptr[0]!=origin || ptr[n]<origin)goto invalid;
     nnz=ptr[n]-origin;
-    if((nnz && (!index || !values)) || (uint64_t)n>=SIZE_MAX/sizeof(double)-2 ||
+    if((nnz && (!index || !values)) ||
        (uint64_t)nnz>=SIZE_MAX/sizeof(double)-2)goto invalid;
     for(j=0;j<n;j++)
     {
@@ -41,7 +41,7 @@ LIS_INT SC_NAME(lis_split_triangular_from_columns)(SC_INDEX n,const double diag[
         out->diag[j]=diag?diag[j]:0.0;
         for(k=ptr[j]-origin;k<ptr[j+1]-origin;k++)if(index[k]-origin<j)end[index[k]-origin+2]++;
     }
-    for(i=0;i<n;i++)end[i+2]+=end[i+1];
+    for(i=0;i<n;i++)end[(size_t)i+2]+=end[(size_t)i+1];
     for(j=0;j<n;j++)for(k=ptr[j]-origin;k<ptr[j+1]-origin;k++)
     {
         i=index[k]-origin;
