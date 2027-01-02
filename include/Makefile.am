@@ -23,4 +23,5 @@ EXTRA_DIST = lis_config_win.h \
 	mt19937ar.h
 
 nobase_include_HEADERS += lis_condense_core.h lis_condense_lis.h
+nobase_include_HEADERS += lis_available_memory.h
 EXTRA_DIST += lis_camfamg_composite_core.h lis_embedding_norm_private.h

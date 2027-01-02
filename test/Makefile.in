@@ -170,22 +170,23 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserbicgerrors$(EXEEXT) testuserbicgadjoint$(EXEEXT) \
 	testuserbicgsafe$(EXEEXT) testuserminreserrors$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
-	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
-	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
-	testsequenceblock$(EXEEXT) testsequencerestart$(EXEEXT) \
-	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
-	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testcondensedelasticity$(EXEEXT) testilutras$(EXEEXT) \
-	testfeasolve$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testavailablememory$(EXEEXT) testmfamgvcycle$(EXEEXT) \
+	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
+	testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
+	testsplitcolumns$(EXEEXT) testsequenceblock$(EXEEXT) \
+	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
+	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testcondensedelasticity$(EXEEXT) \
+	testilutras$(EXEEXT) testfeasolve$(EXEEXT) \
+	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -619,6 +620,9 @@ am_testadaptive_OBJECTS = testadaptive.$(OBJEXT)
 testadaptive_OBJECTS = $(am_testadaptive_OBJECTS)
 am__DEPENDENCIES_1 =
 testadaptive_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testavailablememory_OBJECTS = testavailablememory.$(OBJEXT)
+testavailablememory_OBJECTS = $(am_testavailablememory_OBJECTS)
+testavailablememory_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testbicgstablinit_OBJECTS = testbicgstablinit.$(OBJEXT)
 testbicgstablinit_OBJECTS = $(am_testbicgstablinit_OBJECTS)
 testbicgstablinit_DEPENDENCIES = $(am__DEPENDENCIES_1)
@@ -1031,6 +1035,9 @@ testrhistoryerror_SOURCES = testrhistoryerror.c
 testrhistoryerror_OBJECTS = testrhistoryerror.$(OBJEXT)
 testrhistoryerror_LDADD = $(LDADD)
 testrhistoryerror_DEPENDENCIES =
+am_testrigidbody_OBJECTS = testrigidbody.$(OBJEXT)
+testrigidbody_OBJECTS = $(am_testrigidbody_OBJECTS)
+testrigidbody_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testrqirestore_OBJECTS = testrqirestore.$(OBJEXT)
 testrqirestore_OBJECTS = $(am_testrqirestore_OBJECTS)
 testrqirestore_LDADD = $(LDADD)
@@ -1077,6 +1084,9 @@ testsolveroptionreplace_OBJECTS =  \
 	$(am_testsolveroptionreplace_OBJECTS)
 testsolveroptionreplace_LDADD = $(LDADD)
 testsolveroptionreplace_DEPENDENCIES =
+am_testsplitcolumns_OBJECTS = testsplitcolumns.$(OBJEXT)
+testsplitcolumns_OBJECTS = $(am_testsplitcolumns_OBJECTS)
+testsplitcolumns_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testsplitview_OBJECTS = testsplitview.$(OBJEXT)
 testsplitview_OBJECTS = $(am_testsplitview_OBJECTS)
 testsplitview_LDADD = $(LDADD)
@@ -1303,8 +1313,8 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/test_opencl_fp32_mpi.Po \
 	./$(DEPDIR)/test_opencl_fp32_precon_native.Po \
 	./$(DEPDIR)/test_opencl_mpi.Po ./$(DEPDIR)/testabi.Po \
-	./$(DEPDIR)/testadaptive.Po ./$(DEPDIR)/testbicgstablinit.Po \
-	./$(DEPDIR)/testblockgram.Po \
+	./$(DEPDIR)/testadaptive.Po ./$(DEPDIR)/testavailablememory.Po \
+	./$(DEPDIR)/testbicgstablinit.Po ./$(DEPDIR)/testblockgram.Po \
 	./$(DEPDIR)/testblockorthogonal.Po \
 	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testboundedilutp.Po \
 	./$(DEPDIR)/testbreakretry.Po ./$(DEPDIR)/testbuckling.Po \
@@ -1377,8 +1387,9 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testprojectedhermitian.Po \
 	./$(DEPDIR)/testrcoalloc.Po ./$(DEPDIR)/testrecovery.Po \
 	./$(DEPDIR)/testrepeatedsystems.Po \
-	./$(DEPDIR)/testrhistoryerror.Po ./$(DEPDIR)/testrqirestore.Po \
-	./$(DEPDIR)/testsequence.Po ./$(DEPDIR)/testsequenceblock.Po \
+	./$(DEPDIR)/testrhistoryerror.Po ./$(DEPDIR)/testrigidbody.Po \
+	./$(DEPDIR)/testrqirestore.Po ./$(DEPDIR)/testsequence.Po \
+	./$(DEPDIR)/testsequenceblock.Po \
 	./$(DEPDIR)/testsequencerestart.Po \
 	./$(DEPDIR)/testshellscale.Po ./$(DEPDIR)/testsnapshot.Po \
 	./$(DEPDIR)/testsolvercallbackcert.Po \
@@ -1386,7 +1397,8 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testsolvercapabilities.Po \
 	./$(DEPDIR)/testsolvermonitor.Po \
 	./$(DEPDIR)/testsolveroptionreplace.Po \
-	./$(DEPDIR)/testsplitview.Po ./$(DEPDIR)/testsplitviewi64.Po \
+	./$(DEPDIR)/testsplitcolumns.Po ./$(DEPDIR)/testsplitview.Po \
+	./$(DEPDIR)/testsplitviewi64.Po \
 	./$(DEPDIR)/testsplitviewreal64.Po \
 	./$(DEPDIR)/testsymmdiagguard.Po ./$(DEPDIR)/testthreads.Po \
 	./$(DEPDIR)/testuser.Po ./$(DEPDIR)/testuserbicgadjoint.Po \
@@ -1494,13 +1506,13 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(test_opencl_fp32_mpi_SOURCES) \
 	$(test_opencl_fp32_precon_native_SOURCES) \
 	$(test_opencl_mpi_SOURCES) $(testabi_SOURCES) \
-	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
-	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
-	$(testblockrank_SOURCES) $(testboundedilutp_SOURCES) \
-	$(testbreakretry_SOURCES) $(testbuckling_SOURCES) \
-	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
-	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
-	$(testcomponentnullspace_SOURCES) \
+	$(testadaptive_SOURCES) $(testavailablememory_SOURCES) \
+	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
+	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
+	$(testboundedilutp_SOURCES) $(testbreakretry_SOURCES) \
+	$(testbuckling_SOURCES) $(testcapabilities_SOURCES) \
+	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
+	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(testcondensedelasticity_SOURCES) \
@@ -1548,22 +1560,23 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testpreconreuse_SOURCES) $(testprojectedeigen_SOURCES) \
 	$(testprojectedhermitian_SOURCES) $(testrcoalloc_SOURCES) \
 	$(testrecovery_SOURCES) $(testrepeatedsystems_SOURCES) \
-	testrhistoryerror.c $(testrqirestore_SOURCES) \
-	$(testsequence_SOURCES) $(testsequenceblock_SOURCES) \
-	$(testsequencerestart_SOURCES) $(testshellscale_SOURCES) \
-	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
+	testrhistoryerror.c $(testrigidbody_SOURCES) \
+	$(testrqirestore_SOURCES) $(testsequence_SOURCES) \
+	$(testsequenceblock_SOURCES) $(testsequencerestart_SOURCES) \
+	$(testshellscale_SOURCES) $(testsnapshot_SOURCES) \
+	$(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
-	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
-	$(testsplitviewi64_SOURCES) $(testsplitviewreal64_SOURCES) \
-	$(testsymmdiagguard_SOURCES) $(testthreads_SOURCES) \
-	$(testuser_SOURCES) $(testuserbicgadjoint_SOURCES) \
-	$(testuserbicgerrors_SOURCES) $(testuserbicgsafe_SOURCES) \
-	$(testuserbicgstabl_SOURCES) $(testusercgerrors_SOURCES) \
-	$(testusercomplexadjoint_SOURCES) $(testusercrcomplex_SOURCES) \
-	$(testusercrserrors_SOURCES) $(testusercsrbounds_SOURCES) \
-	$(testusereigencgcr_SOURCES) $(testusereigeninverse_SOURCES) \
-	$(testusereigenpower_SOURCES) \
+	$(testsolveroptionreplace_SOURCES) $(testsplitcolumns_SOURCES) \
+	$(testsplitview_SOURCES) $(testsplitviewi64_SOURCES) \
+	$(testsplitviewreal64_SOURCES) $(testsymmdiagguard_SOURCES) \
+	$(testthreads_SOURCES) $(testuser_SOURCES) \
+	$(testuserbicgadjoint_SOURCES) $(testuserbicgerrors_SOURCES) \
+	$(testuserbicgsafe_SOURCES) $(testuserbicgstabl_SOURCES) \
+	$(testusercgerrors_SOURCES) $(testusercomplexadjoint_SOURCES) \
+	$(testusercrcomplex_SOURCES) $(testusercrserrors_SOURCES) \
+	$(testusercsrbounds_SOURCES) $(testusereigencgcr_SOURCES) \
+	$(testusereigeninverse_SOURCES) $(testusereigenpower_SOURCES) \
 	$(testusereigenprojection_SOURCES) \
 	$(testusereigenrqiguard_SOURCES) \
 	$(testusereigenstatus_SOURCES) \
@@ -1620,13 +1633,13 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(am__test_opencl_fp32_mpi_SOURCES_DIST) \
 	$(am__test_opencl_fp32_precon_native_SOURCES_DIST) \
 	$(am__test_opencl_mpi_SOURCES_DIST) $(testabi_SOURCES) \
-	$(testadaptive_SOURCES) $(testbicgstablinit_SOURCES) \
-	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
-	$(testblockrank_SOURCES) $(testboundedilutp_SOURCES) \
-	$(testbreakretry_SOURCES) $(testbuckling_SOURCES) \
-	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
-	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
-	$(testcomponentnullspace_SOURCES) \
+	$(testadaptive_SOURCES) $(testavailablememory_SOURCES) \
+	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
+	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
+	$(testboundedilutp_SOURCES) $(testbreakretry_SOURCES) \
+	$(testbuckling_SOURCES) $(testcapabilities_SOURCES) \
+	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
+	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(testcondensedelasticity_SOURCES) \
@@ -1677,22 +1690,23 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testpreconreuse_SOURCES) $(testprojectedeigen_SOURCES) \
 	$(testprojectedhermitian_SOURCES) $(testrcoalloc_SOURCES) \
 	$(testrecovery_SOURCES) $(testrepeatedsystems_SOURCES) \
-	testrhistoryerror.c $(testrqirestore_SOURCES) \
-	$(testsequence_SOURCES) $(testsequenceblock_SOURCES) \
-	$(testsequencerestart_SOURCES) $(testshellscale_SOURCES) \
-	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
+	testrhistoryerror.c $(testrigidbody_SOURCES) \
+	$(testrqirestore_SOURCES) $(testsequence_SOURCES) \
+	$(testsequenceblock_SOURCES) $(testsequencerestart_SOURCES) \
+	$(testshellscale_SOURCES) $(testsnapshot_SOURCES) \
+	$(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
-	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
-	$(testsplitviewi64_SOURCES) $(testsplitviewreal64_SOURCES) \
-	$(testsymmdiagguard_SOURCES) $(testthreads_SOURCES) \
-	$(testuser_SOURCES) $(testuserbicgadjoint_SOURCES) \
-	$(testuserbicgerrors_SOURCES) $(testuserbicgsafe_SOURCES) \
-	$(testuserbicgstabl_SOURCES) $(testusercgerrors_SOURCES) \
-	$(testusercomplexadjoint_SOURCES) $(testusercrcomplex_SOURCES) \
-	$(testusercrserrors_SOURCES) $(testusercsrbounds_SOURCES) \
-	$(testusereigencgcr_SOURCES) $(testusereigeninverse_SOURCES) \
-	$(testusereigenpower_SOURCES) \
+	$(testsolveroptionreplace_SOURCES) $(testsplitcolumns_SOURCES) \
+	$(testsplitview_SOURCES) $(testsplitviewi64_SOURCES) \
+	$(testsplitviewreal64_SOURCES) $(testsymmdiagguard_SOURCES) \
+	$(testthreads_SOURCES) $(testuser_SOURCES) \
+	$(testuserbicgadjoint_SOURCES) $(testuserbicgerrors_SOURCES) \
+	$(testuserbicgsafe_SOURCES) $(testuserbicgstabl_SOURCES) \
+	$(testusercgerrors_SOURCES) $(testusercomplexadjoint_SOURCES) \
+	$(testusercrcomplex_SOURCES) $(testusercrserrors_SOURCES) \
+	$(testusercsrbounds_SOURCES) $(testusereigencgcr_SOURCES) \
+	$(testusereigeninverse_SOURCES) $(testusereigenpower_SOURCES) \
 	$(testusereigenprojection_SOURCES) \
 	$(testusereigenrqiguard_SOURCES) \
 	$(testusereigenstatus_SOURCES) \
@@ -2345,9 +2359,10 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testusermpiduplicate$(EXEEXT) testuserbicgerrors$(EXEEXT) \
 	testuserbicgadjoint$(EXEEXT) testuserbicgsafe$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
-	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
-	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
-	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
+	testfgmresprojected$(EXEEXT) testavailablememory$(EXEEXT) \
+	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
+	testfeanewton$(EXEEXT) testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
+	testsplitcolumns$(EXEEXT) testsequenceblock$(EXEEXT) \
 	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
 	testmfamgilutp$(EXEEXT) testcondensedelasticity$(EXEEXT) \
@@ -2415,14 +2430,20 @@ testuserminreserrors_SOURCES = testuserminreserrors.c
 testusercgerrors_SOURCES = testusercgerrors.c
 testfgmresprojected_SOURCES = testfgmresprojected.c
 testfgmresprojected_LDADD = $(LDADD) -lm
+testavailablememory_SOURCES = testavailablememory.c
+testavailablememory_LDADD = $(LDADD) -lm
 testmfamgvcycle_SOURCES = testmfamgvcycle.c
 testmfamgvcycle_LDADD = $(LDADD) -lm
 testmfamgsmoothed_SOURCES = testmfamgsmoothed.c
 testmfamgsmoothed_LDADD = $(LDADD) -lm
 testfeanewton_SOURCES = testfeanewton.c
 testfeanewton_LDADD = $(LDADD) -lm
+testrigidbody_SOURCES = testrigidbody.c
+testrigidbody_LDADD = $(LDADD) -lm
 testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
+testsplitcolumns_SOURCES = testsplitcolumns.c
+testsplitcolumns_LDADD = $(LDADD) -lm
 testsequenceblock_SOURCES = testsequenceblock.c
 testsequenceblock_LDADD = $(LDADD) -lm
 testsequencerestart_SOURCES = testsequencerestart.c
@@ -2939,6 +2960,10 @@ testadaptive$(EXEEXT): $(testadaptive_OBJECTS) $(testadaptive_DEPENDENCIES) $(EX
 	@rm -f testadaptive$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testadaptive_OBJECTS) $(testadaptive_LDADD) $(LIBS)
 
+testavailablememory$(EXEEXT): $(testavailablememory_OBJECTS) $(testavailablememory_DEPENDENCIES) $(EXTRA_testavailablememory_DEPENDENCIES) 
+	@rm -f testavailablememory$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testavailablememory_OBJECTS) $(testavailablememory_LDADD) $(LIBS)
+
 testbicgstablinit$(EXEEXT): $(testbicgstablinit_OBJECTS) $(testbicgstablinit_DEPENDENCIES) $(EXTRA_testbicgstablinit_DEPENDENCIES) 
 	@rm -f testbicgstablinit$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testbicgstablinit_OBJECTS) $(testbicgstablinit_LDADD) $(LIBS)
@@ -3347,6 +3372,10 @@ testrhistoryerror$(EXEEXT): $(testrhistoryerror_OBJECTS) $(testrhistoryerror_DEP
 	@rm -f testrhistoryerror$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testrhistoryerror_OBJECTS) $(testrhistoryerror_LDADD) $(LIBS)
 
+testrigidbody$(EXEEXT): $(testrigidbody_OBJECTS) $(testrigidbody_DEPENDENCIES) $(EXTRA_testrigidbody_DEPENDENCIES) 
+	@rm -f testrigidbody$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testrigidbody_OBJECTS) $(testrigidbody_LDADD) $(LIBS)
+
 testrqirestore$(EXEEXT): $(testrqirestore_OBJECTS) $(testrqirestore_DEPENDENCIES) $(EXTRA_testrqirestore_DEPENDENCIES) 
 	@rm -f testrqirestore$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testrqirestore_OBJECTS) $(testrqirestore_LDADD) $(LIBS)
@@ -3390,6 +3419,10 @@ testsolvermonitor$(EXEEXT): $(testsolvermonitor_OBJECTS) $(testsolvermonitor_DEP
 testsolveroptionreplace$(EXEEXT): $(testsolveroptionreplace_OBJECTS) $(testsolveroptionreplace_DEPENDENCIES) $(EXTRA_testsolveroptionreplace_DEPENDENCIES) 
 	@rm -f testsolveroptionreplace$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testsolveroptionreplace_OBJECTS) $(testsolveroptionreplace_LDADD) $(LIBS)
+
+testsplitcolumns$(EXEEXT): $(testsplitcolumns_OBJECTS) $(testsplitcolumns_DEPENDENCIES) $(EXTRA_testsplitcolumns_DEPENDENCIES) 
+	@rm -f testsplitcolumns$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testsplitcolumns_OBJECTS) $(testsplitcolumns_LDADD) $(LIBS)
 
 testsplitview$(EXEEXT): $(testsplitview_OBJECTS) $(testsplitview_DEPENDENCIES) $(EXTRA_testsplitview_DEPENDENCIES) 
 	@rm -f testsplitview$(EXEEXT)
@@ -3649,6 +3682,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_mpi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testabi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testadaptive.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testavailablememory.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbicgstablinit.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockgram.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockorthogonal.Po@am__quote@ # am--include-marker
@@ -3750,6 +3784,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrecovery.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrepeatedsystems.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrhistoryerror.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrigidbody.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrqirestore.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsequence.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsequenceblock.Po@am__quote@ # am--include-marker
@@ -3761,6 +3796,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvercapabilities.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvermonitor.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolveroptionreplace.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitcolumns.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitview.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitviewi64.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitviewreal64.Po@am__quote@ # am--include-marker
@@ -4996,6 +5032,13 @@ testfgmresprojected.log: testfgmresprojected$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testavailablememory.log: testavailablememory$(EXEEXT)
+	@p='testavailablememory$(EXEEXT)'; \
+	b='testavailablememory'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testmfamgvcycle.log: testmfamgvcycle$(EXEEXT)
 	@p='testmfamgvcycle$(EXEEXT)'; \
 	b='testmfamgvcycle'; \
@@ -5017,9 +5060,23 @@ testfeanewton.log: testfeanewton$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testrigidbody.log: testrigidbody$(EXEEXT)
+	@p='testrigidbody$(EXEEXT)'; \
+	b='testrigidbody'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testkkt.log: testkkt$(EXEEXT)
 	@p='testkkt$(EXEEXT)'; \
 	b='testkkt'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testsplitcolumns.log: testsplitcolumns$(EXEEXT)
+	@p='testsplitcolumns$(EXEEXT)'; \
+	b='testsplitcolumns'; \
 	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
@@ -5460,6 +5517,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testadaptive.Po
+	-rm -f ./$(DEPDIR)/testavailablememory.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
@@ -5561,6 +5619,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testrecovery.Po
 	-rm -f ./$(DEPDIR)/testrepeatedsystems.Po
 	-rm -f ./$(DEPDIR)/testrhistoryerror.Po
+	-rm -f ./$(DEPDIR)/testrigidbody.Po
 	-rm -f ./$(DEPDIR)/testrqirestore.Po
 	-rm -f ./$(DEPDIR)/testsequence.Po
 	-rm -f ./$(DEPDIR)/testsequenceblock.Po
@@ -5572,6 +5631,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testsolvercapabilities.Po
 	-rm -f ./$(DEPDIR)/testsolvermonitor.Po
 	-rm -f ./$(DEPDIR)/testsolveroptionreplace.Po
+	-rm -f ./$(DEPDIR)/testsplitcolumns.Po
 	-rm -f ./$(DEPDIR)/testsplitview.Po
 	-rm -f ./$(DEPDIR)/testsplitviewi64.Po
 	-rm -f ./$(DEPDIR)/testsplitviewreal64.Po
@@ -5718,6 +5778,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testadaptive.Po
+	-rm -f ./$(DEPDIR)/testavailablememory.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
 	-rm -f ./$(DEPDIR)/testblockorthogonal.Po
@@ -5819,6 +5880,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testrecovery.Po
 	-rm -f ./$(DEPDIR)/testrepeatedsystems.Po
 	-rm -f ./$(DEPDIR)/testrhistoryerror.Po
+	-rm -f ./$(DEPDIR)/testrigidbody.Po
 	-rm -f ./$(DEPDIR)/testrqirestore.Po
 	-rm -f ./$(DEPDIR)/testsequence.Po
 	-rm -f ./$(DEPDIR)/testsequenceblock.Po
@@ -5830,6 +5892,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testsolvercapabilities.Po
 	-rm -f ./$(DEPDIR)/testsolvermonitor.Po
 	-rm -f ./$(DEPDIR)/testsolveroptionreplace.Po
+	-rm -f ./$(DEPDIR)/testsplitcolumns.Po
 	-rm -f ./$(DEPDIR)/testsplitview.Po
 	-rm -f ./$(DEPDIR)/testsplitviewi64.Po
 	-rm -f ./$(DEPDIR)/testsplitviewreal64.Po

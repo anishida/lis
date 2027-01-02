@@ -465,6 +465,7 @@ INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_SKIPPED = 0
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_ACCEPTED = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_RESTORED = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_MFAMG_TRIAL_RETRIED = 3
+INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_RIGID_BODY_MAX_PARTS = 64
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_ESOLVER_SELECT_ASCENDING_REAL = 1
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_ESOLVER_SELECT_POSITIVE_REAL = 2
 INTEGER(LIS_INT), PARAMETER, PUBLIC :: LIS_SOLVER_CAP_FLEXIBLE_PRECON = 1
@@ -837,6 +838,13 @@ TYPE, BIND(C), PUBLIC :: LIS_COMPONENT_NULLSPACE_DIAGNOSTICS
   INTEGER(LIS_INT) :: localized_candidate_count = 0
   TYPE(LIS_NULLSPACE_CANDIDATE_DIAGNOSTICS) :: classifier
 END TYPE LIS_COMPONENT_NULLSPACE_DIAGNOSTICS
+
+TYPE, BIND(C), PUBLIC :: LIS_RIGID_BODY_DIAGNOSTICS
+  INTEGER(LIS_INT) :: part_count = 0
+  INTEGER(LIS_INT) :: candidate_count = 0
+  REAL(LIS_REAL) :: operator_norm = 0
+  TYPE(LIS_NULLSPACE_CANDIDATE_DIAGNOSTICS) :: classifier
+END TYPE LIS_RIGID_BODY_DIAGNOSTICS
 
 TYPE, BIND(C), PUBLIC :: LIS_FEA_PROFILE_INPUT_V5
   INTEGER(C_SIZE_T) :: struct_size = 0
@@ -1386,6 +1394,8 @@ PUBLIC :: lis_solver_enrich_mfamg_basis
 PUBLIC :: lis_solve_sequence_mfamg_trial
 PUBLIC :: lis_solver_get_nullspace_dim
 PUBLIC :: lis_solver_copy_nullspace_vector
+PUBLIC :: lis_rigid_body_modes
+PUBLIC :: lis_solver_bind_rigid_body_nullspace
 PUBLIC :: lis_solver_build_nullspace_lift
 PUBLIC :: lis_esolver_select_converged_pairs
 PUBLIC :: lis_esolver_copy_selected_eigenpairs
@@ -5257,6 +5267,43 @@ INTERFACE
     TYPE(LIS_VECTOR), VALUE :: vector
     INTEGER(LIS_INT) :: ans
   END FUNCTION lis_solver_copy_nullspace_vector
+
+  FUNCTION lis_rigid_body_modes(A, node_count, xyz, equation_node, &
+      dof_class, part, max_modes, modes, group, mode_count) &
+    RESULT(ans) BIND(C, NAME="lis_rigid_body_modes")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    INTEGER(C_INT64_T), VALUE :: node_count
+    REAL(C_DOUBLE), INTENT(IN) :: xyz(*)
+    INTEGER(C_INT64_T), INTENT(IN) :: equation_node(*)
+    INTEGER(C_INT32_T), INTENT(IN) :: dof_class(*)
+    INTEGER(LIS_INT), INTENT(IN) :: part(*)
+    INTEGER(LIS_INT), VALUE :: max_modes
+    TYPE(LIS_VECTOR), INTENT(IN) :: modes(*)
+    INTEGER(LIS_INT), INTENT(INOUT) :: group(*)
+    INTEGER(LIS_INT), INTENT(OUT) :: mode_count
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_rigid_body_modes
+
+  FUNCTION lis_solver_bind_rigid_body_nullspace(A, solver, node_count, xyz, &
+      equation_node, dof_class, part, exact_tolerance, near_tolerance, &
+      rhs_tolerance, flags, diagnostics) &
+    RESULT(ans) BIND(C, NAME="lis_solver_bind_rigid_body_nullspace")
+    IMPORT
+    TYPE(LIS_MATRIX), VALUE :: A
+    TYPE(LIS_SOLVER), VALUE :: solver
+    INTEGER(C_INT64_T), VALUE :: node_count
+    REAL(C_DOUBLE), INTENT(IN) :: xyz(*)
+    INTEGER(C_INT64_T), INTENT(IN) :: equation_node(*)
+    INTEGER(C_INT32_T), INTENT(IN) :: dof_class(*)
+    INTEGER(LIS_INT), INTENT(IN) :: part(*)
+    REAL(LIS_REAL), VALUE :: exact_tolerance
+    REAL(LIS_REAL), VALUE :: near_tolerance
+    REAL(LIS_REAL), VALUE :: rhs_tolerance
+    INTEGER(LIS_INT), VALUE :: flags
+    TYPE(LIS_RIGID_BODY_DIAGNOSTICS), INTENT(OUT) :: diagnostics
+    INTEGER(LIS_INT) :: ans
+  END FUNCTION lis_solver_bind_rigid_body_nullspace
 
   FUNCTION lis_solver_build_nullspace_lift(solver, rhs, alpha, tolerance, &
       lift, diagnostics) &

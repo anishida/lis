@@ -417,6 +417,12 @@ testfgmresprojected_SOURCES = testfgmresprojected.c
 testfgmresprojected_LDADD = $(LDADD) -lm
 TESTS += testfgmresprojected$(EXEEXT)
 
+# Estimate of the available memory.
+test_PROGRAMS += testavailablememory
+testavailablememory_SOURCES = testavailablememory.c
+testavailablememory_LDADD = $(LDADD) -lm
+TESTS += testavailablememory$(EXEEXT)
+
 # Per-solver MFAMG V-cycle smoothing pass regression.
 test_PROGRAMS += testmfamgvcycle
 testmfamgvcycle_SOURCES = testmfamgvcycle.c
@@ -435,11 +441,23 @@ testfeanewton_SOURCES = testfeanewton.c
 testfeanewton_LDADD = $(LDADD) -lm
 TESTS += testfeanewton$(EXEEXT)
 
+# Rigid body modes of several parts and their classification.
+test_PROGRAMS += testrigidbody
+testrigidbody_SOURCES = testrigidbody.c
+testrigidbody_LDADD = $(LDADD) -lm
+TESTS += testrigidbody$(EXEEXT)
+
 # KKT preconditioner with smoothed aggregation for the primal block.
 test_PROGRAMS += testkkt
 testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
 TESTS += testkkt$(EXEEXT)
+
+# Split-triangular arrays from a matrix stored by columns.
+test_PROGRAMS += testsplitcolumns
+testsplitcolumns_SOURCES = testsplitcolumns.c
+testsplitcolumns_LDADD = $(LDADD) -lm
+TESTS += testsplitcolumns$(EXEEXT)
 
 # Several right-hand sides for one matrix.
 test_PROGRAMS += testsequenceblock
