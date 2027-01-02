@@ -113,6 +113,38 @@ lis_sc_status lis_sc_solver_session_get_report_ex(
     size_t report_size);
 void lis_sc_solver_session_destroy(lis_sc_solver_session *session);
 
+/* Managed session for elastic solids and shells with element-internal unknowns, such as
+ * incompatible modes. Finds and eliminates them and sets the solver up for the rest:
+ * CG with smoothed-aggregation MFAMG and -conv_cond nrm2_b, the nodes and the
+ * interpolation basis.
+ * Walls of one element are treated as shells: both faces form one node with six
+ * unknowns, and bending modes are added. See doc/condensed-elasticity.md.
+ * Geometry as for lis_solver_prepare_amg_rigid_body_basis, with TX, TY, TZ or EXCLUDED;
+ * the entries of internal unknowns do not matter. xyz is used during the call only.
+ * options, or NULL, is applied after the defaults, e.g. "-i fgmres -tol 1e-8" for an
+ * unsymmetric matrix.
+ * Without such unknowns *out is NULL and the result is LIS_SC_OK. info may be NULL. */
+typedef struct {
+    LIS_INT eliminated;  /* unknowns; 0: no session */
+    LIS_INT reduced;     /* unknowns left */
+    LIS_INT node_size;   /* unknowns per node: 6 for shells, 3 for solids */
+    LIS_INT modes;       /* interpolation vectors */
+} lis_sc_elastic_info;
+lis_sc_status lis_sc_solver_session_create_elastic(
+    LIS_MATRIX A,int64_t node_count,const double *xyz,const int64_t *equation_node,
+    const int32_t *dof_class,const char *options,lis_sc_solver_session **out,
+    lis_sc_elastic_info *info);
+/* New values, same pattern: lis_sc_solver_session_update with LIS_SC_NUMERIC and the
+ * blocks of the session. LIS_SC_PATTERN_MISMATCH leaves the session as it was. */
+lis_sc_status lis_sc_solver_session_refresh(lis_sc_solver_session *session,LIS_MATRIX A);
+
+/* lis_gesolve_buckling for a matrix K with a session. K and G are the full matrices, and
+ * the factors are those of the full problem: the elimination serves as preconditioner
+ * only. Build the session from K. The status is in its solver. */
+LIS_INT lis_gesolve_buckling_condensed(
+    LIS_MATRIX K,LIS_MATRIX G,LIS_INT nmodes,LIS_VECTOR x[],lis_sc_solver_session *session,
+    LIS_INT maxiter,LIS_REAL tol,LIS_SCALAR factor[],LIS_REAL residual[],LIS_INT *iterations);
+
 #ifdef __cplusplus
 }
 #endif

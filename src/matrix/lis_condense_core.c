@@ -901,6 +901,95 @@ lis_sc_status lis_sc_reconstruct(const lis_sc_plan *p,const double *u,
     return LIS_SC_OK;
 }
 
+/* w right-hand sides stored by row, for lis_gesolve_buckling_condensed(). z is indexed
+ * as block_dof. forward: z=Kqq^-1*r_q, g=r_u-Kuq*z. backward: x_u=u, x_q=z-Kqq^-1*Kqu*u. */
+static lis_sc_status block_solve(const lis_sc_plan *p,int w,const double *r,const double *u,double *z,double *x){
+    int failed=0,threads=1;
+    size_t most=0,b,stride;
+    double *scratch;
+    ptrdiff_t bl;
+#ifdef _OPENMP
+    threads=omp_get_max_threads();
+#endif
+    for(b=0;b<p->nb;b++)if(p->block_ptr[b+1]-p->block_ptr[b]>most)most=p->block_ptr[b+1]-p->block_ptr[b];
+    if(!size_mul(most,(size_t)w+2,&stride))return LIS_SC_OUT_OF_MEMORY;
+    scratch=(double*)calloc_n(stride,(size_t)threads*sizeof(double));
+    if(!scratch)return LIS_SC_OUT_OF_MEMORY;
+#ifdef _OPENMP
+#pragma omp parallel reduction(|:failed)
+#endif
+    {
+        size_t i,k;
+        int c;
+        double *t=scratch;
+#ifdef _OPENMP
+        t+=(size_t)omp_get_thread_num()*stride;
+#pragma omp for schedule(static)
+#endif
+        for(bl=0;bl<(ptrdiff_t)p->nb;bl++){
+            const size_t start=p->block_ptr[bl],m=p->block_ptr[bl+1]-start;
+            double *rhs=t+m*(size_t)w,*wrk=rhs+m;
+            for(i=0;i<m;i++){
+                const size_t row=p->block_dof[start+i];
+                double *ti=t+i*(size_t)w;
+                if(r){for(c=0;c<w;c++)ti[c]=r[row*(size_t)w+(size_t)c];continue;}
+                for(c=0;c<w;c++)ti[c]=0;
+                for(k=p->a.rowptr[row];k<p->a.rowptr[row+1];k++){
+                    const size_t col=p->full2u[p->a.colind[k]];
+                    if(col!=SIZE_MAX)for(c=0;c<w;c++)ti[c]-=p->a.values[k]*u[col*(size_t)w+(size_t)c];
+                }
+            }
+            /* solve column by column: m is small */
+            for(c=0;c<w;c++){
+                for(i=0;i<m;i++)rhs[i]=t[i*(size_t)w+(size_t)c];
+                if(solve_gecp(m,p->lu+p->lu_ptr[bl],p->piv_r+start,p->piv_c+start,rhs,rhs,wrk)!=LIS_SC_OK)failed=1;
+                for(i=0;i<m;i++){
+                    if(r)z[(start+i)*(size_t)w+(size_t)c]=rhs[i];
+                    else x[p->block_dof[start+i]*(size_t)w+(size_t)c]=z[(start+i)*(size_t)w+(size_t)c]+rhs[i];
+                }
+            }
+        }
+    }
+    free(scratch);
+    return failed?LIS_SC_NONFINITE:LIS_SC_OK;
+}
+lis_sc_status lis_sc_block_forward_internal(const lis_sc_plan *p,int w,const double *r,double *z,double *g){
+    lis_sc_status st=block_solve(p,w,r,NULL,z,NULL);
+    ptrdiff_t i;
+    if(st!=LIS_SC_OK)return st;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for(i=0;i<(ptrdiff_t)p->nphys;i++){
+        const size_t row=p->u2full[i];
+        double *gi=g+(size_t)i*(size_t)w;
+        size_t k;
+        int c;
+        for(c=0;c<w;c++)gi[c]=r[row*(size_t)w+(size_t)c];
+        for(k=p->a.rowptr[row];k<p->a.rowptr[row+1];k++){
+            const size_t col=p->a.colind[k],b=p->block_of[col];
+            if(b!=SIZE_MAX){
+                const double *zk=z+(p->block_ptr[b]+p->local_of[col])*(size_t)w;
+                for(c=0;c<w;c++)gi[c]-=p->a.values[k]*zk[c];
+            }
+        }
+    }
+    return st;
+}
+lis_sc_status lis_sc_block_backward_internal(const lis_sc_plan *p,int w,const double *u,double *z,double *x){
+    ptrdiff_t i;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for(i=0;i<(ptrdiff_t)p->nphys;i++)
+        memcpy(x+p->u2full[i]*(size_t)w,u+(size_t)i*(size_t)w,(size_t)w*sizeof(double));
+    return block_solve(p,w,NULL,u,z,x);
+}
+void lis_sc_blocks_internal(const lis_sc_plan *p,lis_sc_blocks *blocks,double *pivot_tolerance){
+    blocks->nblocks=p->nb;blocks->block_ptr=p->block_ptr;blocks->block_dof=p->block_dof;
+    *pivot_tolerance=p->pivot_tol;
+}
+
 lis_sc_status lis_sc_true_residual(const lis_sc_plan *p,const double *b,
                                     const double *x,double *rr){
     size_t i,k;

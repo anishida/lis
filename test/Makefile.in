@@ -175,6 +175,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testsequenceblock$(EXEEXT) testsequencerestart$(EXEEXT) \
 	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
 	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
+	testcondensedelasticity$(EXEEXT) \
 	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
 	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
 	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
@@ -902,6 +903,9 @@ testmfamggalerkin_DEPENDENCIES =
 am_testmfamgilutp_OBJECTS = testmfamgilutp.$(OBJEXT)
 testmfamgilutp_OBJECTS = $(am_testmfamgilutp_OBJECTS)
 testmfamgilutp_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testcondensedelasticity_OBJECTS = testcondensedelasticity.$(OBJEXT)
+testcondensedelasticity_OBJECTS = $(am_testcondensedelasticity_OBJECTS)
+testcondensedelasticity_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testmfamgsmoothed_OBJECTS = testmfamgsmoothed.$(OBJEXT)
 testmfamgsmoothed_OBJECTS = $(am_testmfamgsmoothed_OBJECTS)
 testmfamgsmoothed_DEPENDENCIES = $(am__DEPENDENCIES_1)
@@ -1345,6 +1349,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testmfamgdeepmerge.Po \
 	./$(DEPDIR)/testmfamgfineagg.Po \
 	./$(DEPDIR)/testmfamggalerkin.Po ./$(DEPDIR)/testmfamgilutp.Po \
+	./$(DEPDIR)/testcondensedelasticity.Po \
 	./$(DEPDIR)/testmfamgsmoothed.Po \
 	./$(DEPDIR)/testmfamgvcycle.Po \
 	./$(DEPDIR)/testnearnullspace.Po \
@@ -1519,6 +1524,7 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testmfamg_SOURCES) $(testmfamgdeepmerge_SOURCES) \
 	$(testmfamgfineagg_SOURCES) $(testmfamggalerkin_SOURCES) \
 	$(testmfamgilutp_SOURCES) $(testmfamgsmoothed_SOURCES) \
+	$(testcondensedelasticity_SOURCES) \
 	$(testmfamgvcycle_SOURCES) $(testnearnullspace_SOURCES) \
 	$(testnullspacecandidates_SOURCES) \
 	$(testnullspacelift_SOURCES) $(testompelastic_SOURCES) \
@@ -1644,6 +1650,7 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testmfamg_SOURCES) $(testmfamgdeepmerge_SOURCES) \
 	$(testmfamgfineagg_SOURCES) $(testmfamggalerkin_SOURCES) \
 	$(testmfamgilutp_SOURCES) $(testmfamgsmoothed_SOURCES) \
+	$(testcondensedelasticity_SOURCES) \
 	$(testmfamgvcycle_SOURCES) $(testnearnullspace_SOURCES) \
 	$(testnullspacecandidates_SOURCES) \
 	$(testnullspacelift_SOURCES) $(testompelastic_SOURCES) \
@@ -2333,6 +2340,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
 	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
 	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
+	testcondensedelasticity$(EXEEXT) \
 	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
 	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
 	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
@@ -2414,6 +2422,8 @@ testmfamgfineagg_LDADD = $(LDADD) -lm
 testmfamgdeepmerge_SOURCES = testmfamgdeepmerge.c
 testmfamgilutp_SOURCES = testmfamgilutp.c
 testmfamgilutp_LDADD = $(LDADD) -lm
+testcondensedelasticity_SOURCES = testcondensedelasticity.c
+testcondensedelasticity_LDADD = $(LDADD) -lm
 testilutras_SOURCES = testilutras.c
 testilutras_LDADD = $(LDADD) -lm
 testcondense_core_SOURCES = testcondense_core.c
@@ -3201,6 +3211,10 @@ testmfamgilutp$(EXEEXT): $(testmfamgilutp_OBJECTS) $(testmfamgilutp_DEPENDENCIES
 	@rm -f testmfamgilutp$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testmfamgilutp_OBJECTS) $(testmfamgilutp_LDADD) $(LIBS)
 
+testcondensedelasticity$(EXEEXT): $(testcondensedelasticity_OBJECTS) $(testcondensedelasticity_DEPENDENCIES) $(EXTRA_testcondensedelasticity_DEPENDENCIES) 
+	@rm -f testcondensedelasticity$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testcondensedelasticity_OBJECTS) $(testcondensedelasticity_LDADD) $(LIBS)
+
 testmfamgsmoothed$(EXEEXT): $(testmfamgsmoothed_OBJECTS) $(testmfamgsmoothed_DEPENDENCIES) $(EXTRA_testmfamgsmoothed_DEPENDENCIES) 
 	@rm -f testmfamgsmoothed$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testmfamgsmoothed_OBJECTS) $(testmfamgsmoothed_LDADD) $(LIBS)
@@ -3682,6 +3696,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgfineagg.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamggalerkin.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgilutp.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcondensedelasticity.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgsmoothed.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmfamgvcycle.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testnearnullspace.Po@am__quote@ # am--include-marker
@@ -5025,6 +5040,13 @@ testmfamgilutp.log: testmfamgilutp$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testcondensedelasticity.log: testcondensedelasticity$(EXEEXT)
+	@p='testcondensedelasticity$(EXEEXT)'; \
+	b='testcondensedelasticity'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testilutras.log: testilutras$(EXEEXT)
 	@p='testilutras$(EXEEXT)'; \
 	b='testilutras'; \
@@ -5469,6 +5491,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testmfamgfineagg.Po
 	-rm -f ./$(DEPDIR)/testmfamggalerkin.Po
 	-rm -f ./$(DEPDIR)/testmfamgilutp.Po
+	-rm -f ./$(DEPDIR)/testcondensedelasticity.Po
 	-rm -f ./$(DEPDIR)/testmfamgsmoothed.Po
 	-rm -f ./$(DEPDIR)/testmfamgvcycle.Po
 	-rm -f ./$(DEPDIR)/testnearnullspace.Po
@@ -5724,6 +5747,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testmfamgfineagg.Po
 	-rm -f ./$(DEPDIR)/testmfamggalerkin.Po
 	-rm -f ./$(DEPDIR)/testmfamgilutp.Po
+	-rm -f ./$(DEPDIR)/testcondensedelasticity.Po
 	-rm -f ./$(DEPDIR)/testmfamgsmoothed.Po
 	-rm -f ./$(DEPDIR)/testmfamgvcycle.Po
 	-rm -f ./$(DEPDIR)/testnearnullspace.Po

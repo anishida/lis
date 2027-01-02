@@ -54,6 +54,7 @@
 #include "lislib.h"
 #include "lis_solver_capabilities.h"
 #include "lis_matrix_materialize.h"
+#include "../matrix/lis_condense_internal.h"
 
 /************************************************
  * lis_solver_init
