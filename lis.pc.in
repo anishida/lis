@@ -7,5 +7,5 @@ Name: lis
 Description: Library of Iterative Solvers for linear systems
 URL: http://www.ssisc.org/lis/
 Version: @PACKAGE_VERSION@
-Cflags: -I${includedir} -DLIS_USE_INSTALLED_CONFIG @OMPFLAG@
-Libs: -L${libdir} -llis @OMPFLAG@ @LIS_PC_LIBS@ @LIBS@
+Cflags: -I${includedir} -DLIS_USE_INSTALLED_CONFIG @LIS_PC_OMP_CFLAGS@
+Libs: -L${libdir} -llis@LIBSUFFIX@ @LIS_PC_OMP_LIBS@ @LIS_PC_LIBS@ @LIBS@

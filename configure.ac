@@ -435,6 +435,7 @@ if test "$TARGET" != ""; then
 fi
 
 # GNU Compiler for Apple Mac OS X
+LIS_PC_APPLE_OMP_LIBS=""
 if test "$build_vendor" = "apple"; then
    if test -z "$CC"; then
       CC="gcc"
@@ -453,6 +454,7 @@ if test "$build_vendor" = "apple"; then
       if $CC --version 2>&1 | grep clang > /dev/null ; then
       	 OMPFLAG="-Xclang -fopenmp"
        	 LDFLAGS="$LDFLAGS -lomp"
+         LIS_PC_APPLE_OMP_LIBS="-lomp"
       fi	 
    fi
 fi
@@ -1312,12 +1314,32 @@ AC_SUBST(AMDEFS)
 AC_SUBST(SIZEOF_VOID_P, $ac_cv_sizeof_void_p)
 AC_SUBST(FCLDFLAGS)
 
+# lis.pc: export only flags that belong to an enabled OpenMP build.
+# Apple Clang needs a separate runtime link flag; -Xclang is compile-only.
+LIS_PC_OMP_CFLAGS=""
+LIS_PC_OMP_LIBS=""
+if test "$enable_omp" = "yes"; then
+  LIS_PC_OMP_CFLAGS="$OMPFLAG"
+  LIS_PC_OMP_LIBS="$OMPFLAG"
+  if test -n "$LIS_PC_APPLE_OMP_LIBS"; then
+    if test "$OMPFLAG" = "-Xclang -fopenmp"; then
+      LIS_PC_OMP_LIBS="$LIS_PC_APPLE_OMP_LIBS"
+    else
+      LIS_PC_OMP_LIBS="$LIS_PC_OMP_LIBS $LIS_PC_APPLE_OMP_LIBS"
+    fi
+  fi
+fi
+
 # lis.pc: liblis contains Fortran objects
 if test "$enable_saamg" = "yes" || test "$enable_f90" = "yes"; then
   LIS_PC_LIBS="$LIS_PC_LIBS $FLIBS"
 fi
 AC_SUBST(LIS_PC_LIBS)
 AM_SUBST_NOTMAKE(LIS_PC_LIBS)
+AC_SUBST(LIS_PC_OMP_CFLAGS)
+AM_SUBST_NOTMAKE(LIS_PC_OMP_CFLAGS)
+AC_SUBST(LIS_PC_OMP_LIBS)
+AM_SUBST_NOTMAKE(LIS_PC_OMP_LIBS)
 
 
 # Configurations for Some Header Files

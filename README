@@ -54,7 +54,19 @@ settings of --enable-longlong or --enable-complex:
     cc $(pkg-config --cflags lis) -c app.c
     cc app.o $(pkg-config --libs lis) -o app
 
-With MPI use the same MPI compiler wrapper as for Lis.
+With MPI use the same MPI compiler wrapper as for Lis. The linker flags
+also honor --with-library-suffix. If OpenMP is disabled, an OMPFLAG set in
+the environment is not exported. For Apple Clang OpenMP builds, the runtime
+link flag is included; use the same compiler and any required external
+header/library search paths as for the library build.
+
+For a real-double serial or OpenMP installation, run the installed consumer
+regression with the corresponding expected library name and OpenMP mode:
+
+    sh tools/check-installed-pkg-config.sh lis 0
+
+Use 1 for an OpenMP build and e.g. lis_custom for a library installed with
+--with-library-suffix=_custom.
 
 
 Fortran module
