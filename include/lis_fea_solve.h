@@ -67,7 +67,7 @@ extern void lis_fea_session_destroy(LIS_FEA_SESSION session);
 
 /* Geometry as for lis_solver_prepare_amg_rigid_body_basis(), translations only. The arrays
  * are copied. Used whenever a hierarchy is built, so update it after large displacements.
- * Steps 0 to 2 need it. */
+ * Replacing it discards cached hierarchies and condensation data. Steps 0 to 2 need it. */
 extern LIS_INT lis_fea_session_set_geometry(LIS_FEA_SESSION session,LIS_INT n,int64_t node_count,
     const double *xyz,const int64_t *equation_node,const int32_t *dof_class);
 
@@ -79,7 +79,8 @@ extern void lis_fea_session_reset(LIS_FEA_SESSION session);
 /*
  * Solve A*x=b. The steps run in turn with the original b until one is accepted:
  * the residual of A is at most tolerance, or the normwise backward error at most 1e-14
- * with a residual of at most 1e-4. x is written only then.
+ * with a residual of at most 1e-4. At the iteration limit accept_tolerance may
+ * relax the residual threshold. x is written only for an accepted solution.
  *
  * x is not an initial guess. The condensed steps try the last condensed solution as one.
  * Matrices with the same pattern reuse the analysis and refresh the hierarchy. If a

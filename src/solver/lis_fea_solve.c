@@ -20,6 +20,10 @@
 #include "lis_omp_capacity.h"
 #include "lis_solver_options.h"
 
+extern LIS_REAL lis_sequence_backward_error_internal(LIS_MATRIX,LIS_VECTOR,LIS_VECTOR);
+extern LIS_INT lis_solve_bounded_ilutp_internal(LIS_MATRIX,LIS_VECTOR,LIS_VECTOR,uint64_t,
+    LIS_INT,LIS_INT,LIS_REAL,LIS_BOUNDED_ILUTP_REPORT *,LIS_REAL);
+
 struct LIS_FEA_SESSION_STRUCT
 {
     LIS_INT n;                       /* of the geometry; 0: none */
@@ -131,6 +135,10 @@ LIS_INT lis_fea_session_set_geometry(LIS_FEA_SESSION s,LIS_INT n,int64_t node_co
     memcpy(x,xyz,3*(size_t)node_count*sizeof(*x));
     memcpy(node,equation_node,(size_t)n*sizeof(*node));
     memcpy(dof,dof_class,(size_t)n*sizeof(*dof));
+    /* The interpolation basis and the condensed node map use this geometry. */
+    lis_fs_drop_mfamg(s);
+    lis_fs_drop_condensed(s);
+    s->plain_n=0;
     lis_free(s->xyz);lis_free(s->node);lis_free(s->dof);
     s->xyz=x;s->node=node;s->dof=dof;s->n=n;s->node_count=node_count;
     return LIS_SUCCESS;
@@ -157,7 +165,7 @@ static uint64_t lis_fs_pattern(LIS_MATRIX A)
 
 static LIS_INT lis_fs_threads(LIS_SOLVER solver,const LIS_FEA_SOLVE_CONTROL *c)
 {
-    return c->num_threads?lis_solver_set_num_threads_elastic(solver,c->num_threads):LIS_SUCCESS;
+    return c->num_threads?lis_solver_set_num_threads_elastic(solver,c->num_threads):lis_solver_set_num_threads(solver,0);
 }
 
 /* One sequence solve from zero. */
@@ -290,12 +298,12 @@ static LIS_INT lis_fs_condensed(LIS_FEA_SESSION s,LIS_MATRIX A,LIS_VECTOR b,LIS_
     if(!err)err=lis_solver_set_tolerance(solver,(LIS_REAL)0.5*c->tolerance);
     if(!err)err=lis_fs_threads(solver,c);
     if(err)return err;
-    st=lis_sc_solver_session_solve(s->condensed,b,y,LIS_FS_BACKWARD_RESIDUAL);
+    st=lis_sc_solver_session_solve(s->condensed,b,y,fmax(c->tolerance,LIS_FS_BACKWARD_RESIDUAL));
     memset(&r,0,sizeof(r));
     if(lis_sc_solver_session_get_report_ex(s->condensed,&r,sizeof(r))!=LIS_SC_OK)return LIS_BREAKDOWN;
     t->iterations=r.iterations;
     t->status=r.solver_status;
-    if(r.full_residual_valid)t->relative_residual=(LIS_REAL)r.full_relative_residual;
+    if(r.solution_committed && r.full_residual_valid)t->relative_residual=(LIS_REAL)r.full_relative_residual;
     if(st==LIS_SC_OK)return LIS_SUCCESS;
     if(r.solver_called && (!r.api_return || r.api_return==LIS_MAXITER || r.api_return==LIS_BREAKDOWN))
     {
@@ -309,20 +317,15 @@ static LIS_INT lis_fs_condensed(LIS_FEA_SESSION s,LIS_MATRIX A,LIS_VECTOR b,LIS_
 static LIS_INT lis_fs_accept(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR y,const LIS_FEA_SOLVE_CONTROL *c,LIS_FEA_SOLVE_ATTEMPT *t)
 {
     const LIS_REAL res=t->relative_residual,late=fmax(c->accept_tolerance,c->tolerance);
-    LIS_REAL an,yn,bn;
+    LIS_REAL eta;
     if(!isfinite((double)res) || res<0){if(!t->status)t->status=LIS_BREAKDOWN;return LIS_SUCCESS;}
     if(res<=c->tolerance || (t->status==LIS_MAXITER && res<=late)){t->status=LIS_SUCCESS;return LIS_SUCCESS;}
     if(t->status)return LIS_SUCCESS;
     /* a solver of LIS accepted it by its backward error; check that for A */
     t->status=LIS_BREAKDOWN;
     if(res>LIS_FS_BACKWARD_RESIDUAL)return LIS_SUCCESS;
-    {
-        LIS_INT err=lis_matrix_get_inf_norm(A,&an);
-        if(!err)err=lis_vector_nrm2(y,&yn);
-        if(!err)err=lis_vector_nrm2(b,&bn);
-        if(err)return err;
-    }
-    if(res*bn<=LIS_FS_BACKWARD_ERROR*(an*yn+bn))t->status=LIS_SUCCESS;
+    eta=lis_sequence_backward_error_internal(A,b,y);
+    if(eta>=0 && eta<=LIS_FS_BACKWARD_ERROR)t->status=LIS_SUCCESS;
     return LIS_SUCCESS;
 }
 
@@ -399,10 +402,11 @@ LIS_INT lis_fea_session_solve(LIS_FEA_SESSION s,LIS_MATRIX A,LIS_VECTOR b,LIS_VE
             LIS_BOUNDED_ILUTP_REPORT q;
             memset(&q,0,sizeof(q));
             q.status=LIS_BREAKDOWN;q.relative_residual=NAN;
-            err=lis_solve_bounded_ilutp(A,b,y,c->max_entries,c->setup_threads,c->maxiter[step],c->tolerance,&q);
+            err=lis_solve_bounded_ilutp_internal(A,b,y,c->max_entries,c->setup_threads,c->maxiter[step],
+                                                 c->tolerance,&q,c->accept_tolerance);
             t.status=q.status;t.iterations=q.iterations;t.relative_residual=q.relative_residual;
         }
-        if(!err)err=lis_fs_accept(A,b,y,c,&t);
+        if(!err && step!=LIS_FEA_STEP_ILUTP)err=lis_fs_accept(A,b,y,c,&t);
         if(err && !t.status)t.status=LIS_BREAKDOWN;
         if(!err)ran=LIS_TRUE;else last=err;
         t.error=err;

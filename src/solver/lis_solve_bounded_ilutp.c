@@ -162,11 +162,11 @@ static LIS_REAL lis_bi_residual(LIS_MATRIX A,LIS_VECTOR b,const LIS_SCALAR *x)
 
 #undef __FUNC__
 #define __FUNC__ "lis_solve_bounded_ilutp"
-LIS_INT lis_solve_bounded_ilutp(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,uint64_t max_entries,
-    LIS_INT setup_threads,LIS_INT maxiter,LIS_REAL tol,LIS_BOUNDED_ILUTP_REPORT *report)
+LIS_INT lis_solve_bounded_ilutp_internal(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,uint64_t max_entries,
+    LIS_INT setup_threads,LIS_INT maxiter,LIS_REAL tol,LIS_BOUNDED_ILUTP_REPORT *report,LIS_REAL accept_tol)
 {
 #ifndef LIS_BI_ENABLED
-    (void)A;(void)b;(void)x;(void)max_entries;(void)setup_threads;(void)maxiter;(void)tol;(void)report;
+    (void)A;(void)b;(void)x;(void)max_entries;(void)setup_threads;(void)maxiter;(void)tol;(void)report;(void)accept_tol;
     LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"bounded ILUTP needs a serial real FP64 OpenMP build with 32-bit indices\n");
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
@@ -262,6 +262,10 @@ LIS_INT lis_solve_bounded_ilutp(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,uint64_t 
         for(i=0;i<A->n;i++)best[perm[i]]=d[i]*y->value[i];
         r.relative_residual=lis_bi_residual(A,b,best);
         r.status=r.relative_residual<=tol?LIS_SUCCESS:status==LIS_SUCCESS?LIS_MAXITER:status;
+        /* Only the FEA session permits a relaxed final iterate. Commit
+         * the same vector whose physical residual is reported. */
+        if(k==3 && r.status==LIS_MAXITER && r.relative_residual<=accept_tol)
+            r.status=LIS_SUCCESS;
         if(r.status==LIS_SUCCESS)
         {
             memcpy(x->value,best,(size_t)A->n*sizeof(LIS_SCALAR));
@@ -281,4 +285,10 @@ done:
 #endif
     return err;
 #endif
+}
+
+LIS_INT lis_solve_bounded_ilutp(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,uint64_t max_entries,
+    LIS_INT setup_threads,LIS_INT maxiter,LIS_REAL tol,LIS_BOUNDED_ILUTP_REPORT *report)
+{
+    return lis_solve_bounded_ilutp_internal(A,b,x,max_entries,setup_threads,maxiter,tol,report,tol);
 }

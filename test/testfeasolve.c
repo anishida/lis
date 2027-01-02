@@ -119,6 +119,9 @@ static int check_spd(void)
     CHECK(SOLVED(m,c,r,LIS_FEA_STEP_MFAMG) && r.attempt_count==1 && !r.eliminated && !r.attempt[0].reused);show("plain",&r);
     /* other values in the same matrix, and in another one with the same pattern */
     CHECK(SOLVED(m,c,r,LIS_FEA_STEP_MFAMG) && r.attempt[0].reused);
+    m.xyz[0]+=.001;
+    CHECK(!lis_fea_session_set_geometry(s,m.n,NODES,m.xyz,m.node,m.dof));
+    CHECK(SOLVED(m,c,r,LIS_FEA_STEP_MFAMG) && !r.attempt[0].reused);
     CHECK(create(&next,0,0,0,.2));
     CHECK(SOLVED(next,c,r,LIS_FEA_STEP_MFAMG) && r.attempt[0].reused);show("new values",&r);
     /* give up MFAMG at once: first the reused hierarchy, then a new one, then CG */
@@ -155,6 +158,9 @@ static int check_condensed(double skew)
     CHECK(SOLVED(m,c,r,LIS_FEA_STEP_CONDENSED_MFAMG) && r.eliminated>=5*M*(M-1)*(M-1) && r.reduced==m.n-r.eliminated && r.node_size==3);
     show("condensed",&r);
     CHECK(SOLVED(next,c,r,LIS_FEA_STEP_CONDENSED_MFAMG) && r.attempt[0].reused);
+    next.xyz[0]+=.001;
+    CHECK(!lis_fea_session_set_geometry(s,next.n,NODES,next.xyz,next.node,next.dof));
+    CHECK(SOLVED(next,c,r,LIS_FEA_STEP_CONDENSED_MFAMG) && !r.attempt[0].reused);
     if(skew==0) {
         /* without the last solution, which would be the first guess */
         lis_fea_session_destroy(s);
@@ -191,7 +197,17 @@ static int check_unsymmetric(void)
     c.maxiter[LIS_FEA_STEP_MFAMG]=1;
     if(lis_bounded_ilutp_supported()) {
         CHECK(SOLVED(m,c,r,LIS_FEA_STEP_ILUTP));show("ILUTP",&r);
-        c.maxiter[LIS_FEA_STEP_MFAMG]=0;c.max_entries=10;
+        /* A relaxed ILUTP success must return the actual last iterate. */
+        c.maxiter[LIS_FEA_STEP_MFAMG]=0;
+        c.maxiter[LIS_FEA_STEP_ILUTP]=1;
+        CHECK(!lis_vector_set_all(7,m.x));
+        CHECK(!lis_fea_session_solve(s,m.A,m.b,m.x,&c,&r) && r.status==LIS_MAXITER);
+        CHECK(m.x->value[0]==7 && m.x->value[m.n-1]==7);
+        c.accept_tolerance=.9;
+        CHECK(!lis_fea_session_solve(s,m.A,m.b,m.x,&c,&r));
+        CHECK(r.step==LIS_FEA_STEP_ILUTP && !r.status && r.relative_residual>c.tolerance);
+        CHECK(residual(&m)<=c.accept_tolerance && fabs(residual(&m)-r.relative_residual)<1e-10);
+        c.accept_tolerance=0;c.max_entries=10;
         CHECK(lis_fea_session_solve(s,m.A,m.b,m.x,&c,&r)==LIS_ERR_ILUTP_BUDGET && r.status && r.attempt[0].error==LIS_ERR_ILUTP_BUDGET);
     }
     /* arguments */
