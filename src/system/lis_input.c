@@ -579,7 +579,6 @@ LIS_INT lis_input_vector_lis_ascii(LIS_VECTOR v, FILE *file)
 	LIS_INT	ibuf[10];
 	char cbuf[BUFSIZE];
 	char c;
-	double val;
 	LIS_Comm comm;
 
 	comm = v->comm;

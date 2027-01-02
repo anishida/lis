@@ -1153,7 +1153,6 @@ lis_esolver_subspace_retry_supported(LIS_INT nesolver)
 #define __FUNC__ "lis_esolve"
 LIS_INT lis_esolve(LIS_MATRIX A, LIS_VECTOR x, LIS_SCALAR *evalue0, LIS_ESOLVER esolver)
 {
-	LIS_SCALAR *evalue;
 	LIS_INT	err;
 
 	LIS_DEBUG_FUNC_IN;

@@ -2783,10 +2783,9 @@ LIS_INT lis_eli(LIS_ESOLVER esolver)
   LIS_INT emaxiter,iter0,qriter;
   LIS_REAL tol,qrerr;
   double time,time0;    
-  LIS_INT i,j,k;
+  LIS_INT i,j;
   LIS_INT output, niesolver;
   LIS_REAL nrm2,resid0,cert_resid;
-  LIS_SCALAR dot;
   LIS_VECTOR *v,r;
   LIS_SCALAR *t,*tq,*tr,evalue,evalue0;
   LIS_SOLVER solver=NULL;
@@ -7827,7 +7826,7 @@ LIS_INT lis_egli(LIS_ESOLVER esolver)
   LIS_INT i,j,k;
   LIS_INT output, nigesolver;
   LIS_REAL resid0;
-  LIS_SCALAR beta,dot;
+  LIS_SCALAR beta;
   LIS_VECTOR q,r,*w,*v;
   LIS_SCALAR *t,*tq,*tr,evalue,evalue0;
   LIS_SOLVER solver=NULL;

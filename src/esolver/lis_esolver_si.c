@@ -798,7 +798,6 @@ LIS_INT lis_esi(LIS_ESOLVER esolver)
   LIS_Comm comm;  
   LIS_MATRIX A;
   LIS_VECTOR x, Ax;
-  LIS_SCALAR xAx, xx;
   LIS_SCALAR oshift, ishift, solve_shift;
   LIS_INT ss;
   LIS_INT emaxiter;
@@ -807,7 +806,6 @@ LIS_INT lis_esi(LIS_ESOLVER esolver)
   LIS_SCALAR theta;
   LIS_INT iter,giter,output,niesolver;
   LIS_REAL nrm2,resid,cert_resid;
-  LIS_SCALAR dot;
   LIS_VECTOR *v,r,q;
   LIS_SOLVER solver=NULL;
   LIS_PRECON precon=NULL;
@@ -1273,7 +1271,6 @@ LIS_INT lis_egsi(LIS_ESOLVER esolver)
   LIS_Comm comm;  
   LIS_MATRIX A, B;
   LIS_VECTOR x, Ax;
-  LIS_SCALAR xAx, xx;
   LIS_SCALAR oshift, ishift, solve_shift;
   LIS_INT ss;
   LIS_INT emaxiter;
@@ -1282,7 +1279,6 @@ LIS_INT lis_egsi(LIS_ESOLVER esolver)
   LIS_SCALAR theta,eta;
   LIS_INT iter,giter,output,nigesolver;
   LIS_REAL nrm2,resid,cert_resid;
-  LIS_SCALAR dot;
   LIS_VECTOR *v,w,y,q;
   LIS_SOLVER solver=NULL;
   LIS_PRECON precon=NULL;

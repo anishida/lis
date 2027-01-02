@@ -3849,7 +3849,7 @@ test_block_lanczos_initial_raw(void)
 
             if( got!=expected )
             {
-                printf(
+                lis_printf(LIS_COMM_WORLD,
                     "Block Lanczos raw initial block mismatch: "
                     "column=%D global_index=%D\n",
                     j,
@@ -3871,7 +3871,7 @@ test_block_lanczos_initial_raw(void)
 
         if( nrm2<=0.0 )
         {
-            printf(
+            lis_printf(LIS_COMM_WORLD,
                 "Block Lanczos raw initial block has zero column %D\n",
                 j);
 
@@ -3896,7 +3896,7 @@ test_block_lanczos_initial_raw(void)
 
             if( dot!=0.0 )
             {
-                printf(
+                lis_printf(LIS_COMM_WORLD,
                     "Block Lanczos raw initial block columns "
                     "%D and %D are not orthogonal\n",
                     j,
@@ -7098,7 +7098,7 @@ block_lanczos_test_values(
         if( fabs((double)(actual-expected[i])) >
             tol )
         {
-            printf(
+            lis_printf(LIS_COMM_WORLD,
                 "FAIL: generalized Block Lanczos value i=%D actual=%e expected=%e\n",
                 i,
                 (double)actual,
@@ -7159,7 +7159,7 @@ block_lanczos_test_metric_orthogonality(
     {
         if( esolver->evector[j]==NULL )
         {
-            printf(
+            lis_printf(LIS_COMM_WORLD,
                 "FAIL: generalized Block Lanczos %s "
                 "missing Ritz vector %D\n",
                 label,
@@ -7318,7 +7318,7 @@ block_lanczos_test_generalized_case(
     {
         if( esolver->evector[i]==NULL )
         {
-            printf(
+            lis_printf(LIS_COMM_WORLD,
                 "FAIL: generalized Block Lanczos %s "
                 "missing physical Ritz vector %D\n",
                 label,
@@ -7447,7 +7447,7 @@ check_generalized_block_lanczos_regression(void)
         status!=LIS_SUCCESS ||
         esolver->nev!=4 )
     {
-        printf(
+        lis_printf(LIS_COMM_WORLD,
             "FAIL: generalized Block Lanczos shift-invert api=%D status=%D nev=%D\n",
             api,
             status,
@@ -7476,7 +7476,7 @@ check_generalized_block_lanczos_regression(void)
     {
         if( esolver->evector[i]==NULL )
         {
-            printf(
+            lis_printf(LIS_COMM_WORLD,
                 "FAIL: generalized Block Lanczos missing physical Ritz vector %D\n",
                 i);
 
@@ -7536,7 +7536,7 @@ check_generalized_block_lanczos_regression(void)
         status!=LIS_SUCCESS ||
         esolver->nev!=4 )
     {
-        printf(
+        lis_printf(LIS_COMM_WORLD,
             "FAIL: generalized Block Lanczos exact-pole recovery api=%D status=%D nev=%D\n",
             api,
             status,
@@ -7605,7 +7605,7 @@ check_generalized_block_lanczos_regression(void)
         status!=LIS_SUCCESS ||
         esolver->nev!=4 )
     {
-        printf(
+        lis_printf(LIS_COMM_WORLD,
             "FAIL: generalized Block Lanczos buckling api=%D status=%D nev=%D\n",
             api,
             status,
@@ -8105,7 +8105,7 @@ test_transformed_block_requested_nev(void)
                 !isfinite((double)esolver->resid[1]) ||
                 esolver->resid[0]>1.0e-10 || esolver->resid[1]<=1.0e-10 )
             {
-                printf("FAIL: transformed Block GLI NEV mode=%D request=%D status=%D\n",
+                lis_printf(LIS_COMM_WORLD,"FAIL: transformed Block GLI NEV mode=%D request=%D status=%D\n",
                        mode,n,status);
                 err = LIS_FAILS;
                 goto cleanup;
