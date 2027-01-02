@@ -709,9 +709,6 @@ testfactorcache_DEPENDENCIES =
 am_testfeanewton_OBJECTS = testfeanewton.$(OBJEXT)
 testfeanewton_OBJECTS = $(am_testfeanewton_OBJECTS)
 testfeanewton_DEPENDENCIES = $(am__DEPENDENCIES_1)
-am_testrigidbody_OBJECTS = testrigidbody.$(OBJEXT)
-testrigidbody_OBJECTS = $(am_testrigidbody_OBJECTS)
-testrigidbody_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testfeastcontour_OBJECTS = testfeastcontour.$(OBJEXT)
 testfeastcontour_OBJECTS = $(am_testfeastcontour_OBJECTS)
 testfeastcontour_LDADD = $(LDADD)
@@ -1022,6 +1019,9 @@ testrhistoryerror_SOURCES = testrhistoryerror.c
 testrhistoryerror_OBJECTS = testrhistoryerror.$(OBJEXT)
 testrhistoryerror_LDADD = $(LDADD)
 testrhistoryerror_DEPENDENCIES =
+am_testrigidbody_OBJECTS = testrigidbody.$(OBJEXT)
+testrigidbody_OBJECTS = $(am_testrigidbody_OBJECTS)
+testrigidbody_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testrqirestore_OBJECTS = testrqirestore.$(OBJEXT)
 testrqirestore_OBJECTS = $(am_testrqirestore_OBJECTS)
 testrqirestore_LDADD = $(LDADD)
@@ -1313,7 +1313,6 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testexactnullspace.Po \
 	./$(DEPDIR)/testexternalstorage.Po \
 	./$(DEPDIR)/testfactorcache.Po ./$(DEPDIR)/testfeanewton.Po \
-	./$(DEPDIR)/testrigidbody.Po \
 	./$(DEPDIR)/testfeastcontour.Po \
 	./$(DEPDIR)/testfeastfoundation.Po \
 	./$(DEPDIR)/testfeastshifted.Po ./$(DEPDIR)/testfgcrodr.Po \
@@ -1367,8 +1366,9 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testprojectedhermitian.Po \
 	./$(DEPDIR)/testrcoalloc.Po ./$(DEPDIR)/testrecovery.Po \
 	./$(DEPDIR)/testrepeatedsystems.Po \
-	./$(DEPDIR)/testrhistoryerror.Po ./$(DEPDIR)/testrqirestore.Po \
-	./$(DEPDIR)/testsequence.Po ./$(DEPDIR)/testsequenceblock.Po \
+	./$(DEPDIR)/testrhistoryerror.Po ./$(DEPDIR)/testrigidbody.Po \
+	./$(DEPDIR)/testrqirestore.Po ./$(DEPDIR)/testsequence.Po \
+	./$(DEPDIR)/testsequenceblock.Po \
 	./$(DEPDIR)/testsequencerestart.Po \
 	./$(DEPDIR)/testshellscale.Po ./$(DEPDIR)/testsnapshot.Po \
 	./$(DEPDIR)/testsolvercallbackcert.Po \
@@ -1497,7 +1497,6 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testesubspaceretry_SOURCES) testexactnullspace.c \
 	$(testexternalstorage_SOURCES) $(testfactorcache_SOURCES) \
 	$(testfeanewton_SOURCES) $(testfeastcontour_SOURCES) \
-	$(testrigidbody_SOURCES) \
 	$(testfeastfoundation_SOURCES) $(testfeastshifted_SOURCES) \
 	$(testfgcrodr_SOURCES) $(testfgcrodrblocked_SOURCES) \
 	$(testfgcrodrintra_SOURCES) $(testfgcrodrmaxiter_SOURCES) \
@@ -1537,10 +1536,11 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testpreconreuse_SOURCES) $(testprojectedeigen_SOURCES) \
 	$(testprojectedhermitian_SOURCES) $(testrcoalloc_SOURCES) \
 	$(testrecovery_SOURCES) $(testrepeatedsystems_SOURCES) \
-	testrhistoryerror.c $(testrqirestore_SOURCES) \
-	$(testsequence_SOURCES) $(testsequenceblock_SOURCES) \
-	$(testsequencerestart_SOURCES) $(testshellscale_SOURCES) \
-	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
+	testrhistoryerror.c $(testrigidbody_SOURCES) \
+	$(testrqirestore_SOURCES) $(testsequence_SOURCES) \
+	$(testsequenceblock_SOURCES) $(testsequencerestart_SOURCES) \
+	$(testshellscale_SOURCES) $(testsnapshot_SOURCES) \
+	$(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
 	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
@@ -1622,7 +1622,6 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testesolverselection_SOURCES) $(testesubspaceretry_SOURCES) \
 	testexactnullspace.c $(testexternalstorage_SOURCES) \
 	$(testfactorcache_SOURCES) $(testfeanewton_SOURCES) \
-	$(testrigidbody_SOURCES) \
 	$(testfeastcontour_SOURCES) $(testfeastfoundation_SOURCES) \
 	$(testfeastshifted_SOURCES) $(testfgcrodr_SOURCES) \
 	$(testfgcrodrblocked_SOURCES) $(testfgcrodrintra_SOURCES) \
@@ -1665,10 +1664,11 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testpreconreuse_SOURCES) $(testprojectedeigen_SOURCES) \
 	$(testprojectedhermitian_SOURCES) $(testrcoalloc_SOURCES) \
 	$(testrecovery_SOURCES) $(testrepeatedsystems_SOURCES) \
-	testrhistoryerror.c $(testrqirestore_SOURCES) \
-	$(testsequence_SOURCES) $(testsequenceblock_SOURCES) \
-	$(testsequencerestart_SOURCES) $(testshellscale_SOURCES) \
-	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
+	testrhistoryerror.c $(testrigidbody_SOURCES) \
+	$(testrqirestore_SOURCES) $(testsequence_SOURCES) \
+	$(testsequenceblock_SOURCES) $(testsequencerestart_SOURCES) \
+	$(testshellscale_SOURCES) $(testsnapshot_SOURCES) \
+	$(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
 	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
@@ -2335,22 +2335,21 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
-	testrigidbody$(EXEEXT) \
-	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
-	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
-	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
-	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
+	testsequenceblock$(EXEEXT) testsequencerestart$(EXEEXT) \
+	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
+	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
+	testca_mfamg_profiles.sh testcondense_differential.sh \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -3018,10 +3017,6 @@ testfeanewton$(EXEEXT): $(testfeanewton_OBJECTS) $(testfeanewton_DEPENDENCIES) $
 	@rm -f testfeanewton$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testfeanewton_OBJECTS) $(testfeanewton_LDADD) $(LIBS)
 
-testrigidbody$(EXEEXT): $(testrigidbody_OBJECTS) $(testrigidbody_DEPENDENCIES) $(EXTRA_testrigidbody_DEPENDENCIES) 
-	@rm -f testrigidbody$(EXEEXT)
-	$(AM_V_CCLD)$(LINK) $(testrigidbody_OBJECTS) $(testrigidbody_LDADD) $(LIBS)
-
 testfeastcontour$(EXEEXT): $(testfeastcontour_OBJECTS) $(testfeastcontour_DEPENDENCIES) $(EXTRA_testfeastcontour_DEPENDENCIES) 
 	@rm -f testfeastcontour$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testfeastcontour_OBJECTS) $(testfeastcontour_LDADD) $(LIBS)
@@ -3321,6 +3316,10 @@ testrepeatedsystems$(EXEEXT): $(testrepeatedsystems_OBJECTS) $(testrepeatedsyste
 testrhistoryerror$(EXEEXT): $(testrhistoryerror_OBJECTS) $(testrhistoryerror_DEPENDENCIES) $(EXTRA_testrhistoryerror_DEPENDENCIES) 
 	@rm -f testrhistoryerror$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testrhistoryerror_OBJECTS) $(testrhistoryerror_LDADD) $(LIBS)
+
+testrigidbody$(EXEEXT): $(testrigidbody_OBJECTS) $(testrigidbody_DEPENDENCIES) $(EXTRA_testrigidbody_DEPENDENCIES) 
+	@rm -f testrigidbody$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testrigidbody_OBJECTS) $(testrigidbody_LDADD) $(LIBS)
 
 testrqirestore$(EXEEXT): $(testrqirestore_OBJECTS) $(testrqirestore_DEPENDENCIES) $(EXTRA_testrqirestore_DEPENDENCIES) 
 	@rm -f testrqirestore$(EXEEXT)
@@ -3648,7 +3647,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testexternalstorage.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfactorcache.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeanewton.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrigidbody.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastcontour.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastfoundation.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testfeastshifted.Po@am__quote@ # am--include-marker
@@ -3723,6 +3721,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrecovery.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrepeatedsystems.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrhistoryerror.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrigidbody.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrqirestore.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsequence.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsequenceblock.Po@am__quote@ # am--include-marker
@@ -5443,7 +5442,6 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testexternalstorage.Po
 	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testfeanewton.Po
-	-rm -f ./$(DEPDIR)/testrigidbody.Po
 	-rm -f ./$(DEPDIR)/testfeastcontour.Po
 	-rm -f ./$(DEPDIR)/testfeastfoundation.Po
 	-rm -f ./$(DEPDIR)/testfeastshifted.Po
@@ -5518,6 +5516,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testrecovery.Po
 	-rm -f ./$(DEPDIR)/testrepeatedsystems.Po
 	-rm -f ./$(DEPDIR)/testrhistoryerror.Po
+	-rm -f ./$(DEPDIR)/testrigidbody.Po
 	-rm -f ./$(DEPDIR)/testrqirestore.Po
 	-rm -f ./$(DEPDIR)/testsequence.Po
 	-rm -f ./$(DEPDIR)/testsequenceblock.Po
@@ -5699,7 +5698,6 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testexternalstorage.Po
 	-rm -f ./$(DEPDIR)/testfactorcache.Po
 	-rm -f ./$(DEPDIR)/testfeanewton.Po
-	-rm -f ./$(DEPDIR)/testrigidbody.Po
 	-rm -f ./$(DEPDIR)/testfeastcontour.Po
 	-rm -f ./$(DEPDIR)/testfeastfoundation.Po
 	-rm -f ./$(DEPDIR)/testfeastshifted.Po
@@ -5774,6 +5772,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testrecovery.Po
 	-rm -f ./$(DEPDIR)/testrepeatedsystems.Po
 	-rm -f ./$(DEPDIR)/testrhistoryerror.Po
+	-rm -f ./$(DEPDIR)/testrigidbody.Po
 	-rm -f ./$(DEPDIR)/testrqirestore.Po
 	-rm -f ./$(DEPDIR)/testsequence.Po
 	-rm -f ./$(DEPDIR)/testsequenceblock.Po
