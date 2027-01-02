@@ -67,7 +67,8 @@ LIS_INT lis_rigid_body_modes(
     LIS_INT *number=NULL,n,parts,p,i,start,total=0,err;
     int k,mode,independent;
     if(mode_count)*mode_count=0;
-    if(!A || A->label!=LIS_LABEL_MATRIX || A->n<1 || node_count<1 || !xyz || !equation_node || !dof_class ||
+    if(!A || A->label!=LIS_LABEL_MATRIX || A->n<1 || node_count<1 ||
+       (uint64_t)node_count>SIZE_MAX/(3*sizeof(double)) || !xyz || !equation_node || !dof_class ||
        !modes || !mode_count || max_modes<1)
     {
         LIS_SETERR(LIS_ERR_ILL_ARG,"invalid rigid body arguments\n");
@@ -78,7 +79,7 @@ LIS_INT lis_rigid_body_modes(
     for(i=0;i<max_modes;i++)modes[i]=NULL;
     for(i=0;i<n;i++)
     {
-        if(dof_class[i]==LIS_AMG_DOF_EXCLUDED)continue;
+        if(dof_class[i]==LIS_AMG_DOF_EXCLUDED || (part && part[i]<0))continue;
         if(dof_class[i]<LIS_AMG_DOF_TX || dof_class[i]>LIS_AMG_DOF_RZ || equation_node[i]<0 || equation_node[i]>=node_count)
             return LIS_ERR_ILL_ARG;
         for(k=0;k<3;k++)if(!isfinite(xyz[3*(size_t)equation_node[i]+k]))return LIS_ERR_ILL_ARG;
@@ -98,6 +99,7 @@ LIS_INT lis_rigid_body_modes(
         for(k=0;k<3;k++)center[k]/=(double)count;
         for(i=0;i<n;i++)if(number[i]==p)
             for(k=0;k<3;k++)size=fmax(size,fabs(xyz[3*(size_t)equation_node[i]+k]-center[k]));
+        if(!isfinite(size)){err=LIS_ERR_ILL_ARG;break;}
         if(!(size>0))size=1;
         start=total;
         for(mode=0;mode<6 && !err;mode++)
@@ -108,8 +110,9 @@ LIS_INT lis_rigid_body_modes(
             for(i=0;i<n && !err;i++)
             {
                 const int axis=(int)dof_class[i],a=mode-3;
-                const double *r=xyz+3*(size_t)equation_node[i];
+                const double *r;
                 if(number[i]!=p)continue;
+                r=xyz+3*(size_t)equation_node[i];
                 if(mode<3)v->value[i]=axis==mode;
                 else if(axis>=LIS_AMG_DOF_RX)v->value[i]=axis==mode ? (LIS_SCALAR)(1/size) : (LIS_SCALAR)0;
                 else if(axis==(a+1)%3)v->value[i]=(LIS_SCALAR)(-(r[(a+2)%3]-center[(a+2)%3])/size);

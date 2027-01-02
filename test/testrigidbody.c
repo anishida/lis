@@ -72,8 +72,12 @@ static int check_modes(void)
     for(i=0;i<6;i++){lis_vector_destroy(v[i]);v[i]=NULL;}
     /* one node has no rotation; equations without a part have no mode */
     for(i=0;i<N;i++)single[i]=i<3?0:-1;
+    /* Unassigned and excluded equations have no geometry. */
+    m.node[3]=-1;m.node[4]=INT64_MAX;m.dof[4]=LIS_AMG_DOF_EXCLUDED;
     CHECK(!lis_rigid_body_modes(m.A,2*NODES,m.xyz,m.node,m.dof,single,3,v,group,&count) && count==3);
     for(i=0;i<3;i++){lis_vector_destroy(v[i]);v[i]=NULL;}
+    m.node[3]=m.node[4]=1;m.dof[4]=1;
+    CHECK(lis_rigid_body_modes(m.A,INT64_MAX,m.xyz,m.node,m.dof,m.part,12,v,group,&count)==LIS_ERR_ILL_ARG);
     CHECK(lis_rigid_body_modes(m.A,2*NODES,m.xyz,m.node,m.dof,m.part,11,v,group,&count) && !count && !v[0]);
     CHECK(lis_rigid_body_modes(m.A,NODES,m.xyz,m.node,m.dof,m.part,12,v,group,&count)==LIS_ERR_ILL_ARG);
     for(i=0;i<N;i++)single[i]=i/3;

@@ -171,20 +171,20 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testuserbicgsafe$(EXEEXT) testuserminreserrors$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
-	testfeanewton$(EXEEXT) testkkt$(EXEEXT) \
-	testrigidbody$(EXEEXT) \
-	testsequenceblock$(EXEEXT) testbuckling$(EXEEXT) \
-	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
-	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testfeanewton$(EXEEXT) testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
+	testsequenceblock$(EXEEXT) testsequencerestart$(EXEEXT) \
+	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
+	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -1033,6 +1033,9 @@ testsequence_DEPENDENCIES =
 am_testsequenceblock_OBJECTS = testsequenceblock.$(OBJEXT)
 testsequenceblock_OBJECTS = $(am_testsequenceblock_OBJECTS)
 testsequenceblock_DEPENDENCIES = $(am__DEPENDENCIES_1)
+am_testsequencerestart_OBJECTS = testsequencerestart.$(OBJEXT)
+testsequencerestart_OBJECTS = $(am_testsequencerestart_OBJECTS)
+testsequencerestart_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testshellscale_OBJECTS = testshellscale.$(OBJEXT)
 testshellscale_OBJECTS = $(am_testshellscale_OBJECTS)
 testshellscale_LDADD = $(LDADD)
@@ -1366,6 +1369,7 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testrepeatedsystems.Po \
 	./$(DEPDIR)/testrhistoryerror.Po ./$(DEPDIR)/testrqirestore.Po \
 	./$(DEPDIR)/testsequence.Po ./$(DEPDIR)/testsequenceblock.Po \
+	./$(DEPDIR)/testsequencerestart.Po \
 	./$(DEPDIR)/testshellscale.Po ./$(DEPDIR)/testsnapshot.Po \
 	./$(DEPDIR)/testsolvercallbackcert.Po \
 	./$(DEPDIR)/testsolvercallbackpaths.Po \
@@ -1535,8 +1539,8 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testrecovery_SOURCES) $(testrepeatedsystems_SOURCES) \
 	testrhistoryerror.c $(testrqirestore_SOURCES) \
 	$(testsequence_SOURCES) $(testsequenceblock_SOURCES) \
-	$(testshellscale_SOURCES) $(testsnapshot_SOURCES) \
-	$(testsolvercallbackcert_SOURCES) \
+	$(testsequencerestart_SOURCES) $(testshellscale_SOURCES) \
+	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
 	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
@@ -1663,8 +1667,8 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testrecovery_SOURCES) $(testrepeatedsystems_SOURCES) \
 	testrhistoryerror.c $(testrqirestore_SOURCES) \
 	$(testsequence_SOURCES) $(testsequenceblock_SOURCES) \
-	$(testshellscale_SOURCES) $(testsnapshot_SOURCES) \
-	$(testsolvercallbackcert_SOURCES) \
+	$(testsequencerestart_SOURCES) $(testshellscale_SOURCES) \
+	$(testsnapshot_SOURCES) $(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
 	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
@@ -2333,19 +2337,20 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
 	testrigidbody$(EXEEXT) \
 	testkkt$(EXEEXT) testsequenceblock$(EXEEXT) \
-	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
-	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
-	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
-	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
-	testca_mfamg_profiles.sh testcondense_differential.sh \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
+	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testilutras$(EXEEXT) \
+	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
+	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
+	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
+	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -2409,6 +2414,8 @@ testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
 testsequenceblock_SOURCES = testsequenceblock.c
 testsequenceblock_LDADD = $(LDADD) -lm
+testsequencerestart_SOURCES = testsequencerestart.c
+testsequencerestart_LDADD = $(LDADD) -lm
 testbuckling_SOURCES = testbuckling.c
 testbuckling_LDADD = $(LDADD) -lm
 testmfamgfineagg_SOURCES = testmfamgfineagg.c
@@ -3327,6 +3334,10 @@ testsequenceblock$(EXEEXT): $(testsequenceblock_OBJECTS) $(testsequenceblock_DEP
 	@rm -f testsequenceblock$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testsequenceblock_OBJECTS) $(testsequenceblock_LDADD) $(LIBS)
 
+testsequencerestart$(EXEEXT): $(testsequencerestart_OBJECTS) $(testsequencerestart_DEPENDENCIES) $(EXTRA_testsequencerestart_DEPENDENCIES) 
+	@rm -f testsequencerestart$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testsequencerestart_OBJECTS) $(testsequencerestart_LDADD) $(LIBS)
+
 testshellscale$(EXEEXT): $(testshellscale_OBJECTS) $(testshellscale_DEPENDENCIES) $(EXTRA_testshellscale_DEPENDENCIES) 
 	@rm -f testshellscale$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testshellscale_OBJECTS) $(testshellscale_LDADD) $(LIBS)
@@ -3715,6 +3726,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testrqirestore.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsequence.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsequenceblock.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsequencerestart.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testshellscale.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsnapshot.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvercallbackcert.Po@am__quote@ # am--include-marker
@@ -4999,6 +5011,13 @@ testsequenceblock.log: testsequenceblock$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testsequencerestart.log: testsequencerestart$(EXEEXT)
+	@p='testsequencerestart$(EXEEXT)'; \
+	b='testsequencerestart'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testbuckling.log: testbuckling$(EXEEXT)
 	@p='testbuckling$(EXEEXT)'; \
 	b='testbuckling'; \
@@ -5502,6 +5521,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testrqirestore.Po
 	-rm -f ./$(DEPDIR)/testsequence.Po
 	-rm -f ./$(DEPDIR)/testsequenceblock.Po
+	-rm -f ./$(DEPDIR)/testsequencerestart.Po
 	-rm -f ./$(DEPDIR)/testshellscale.Po
 	-rm -f ./$(DEPDIR)/testsnapshot.Po
 	-rm -f ./$(DEPDIR)/testsolvercallbackcert.Po
@@ -5757,6 +5777,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testrqirestore.Po
 	-rm -f ./$(DEPDIR)/testsequence.Po
 	-rm -f ./$(DEPDIR)/testsequenceblock.Po
+	-rm -f ./$(DEPDIR)/testsequencerestart.Po
 	-rm -f ./$(DEPDIR)/testshellscale.Po
 	-rm -f ./$(DEPDIR)/testsnapshot.Po
 	-rm -f ./$(DEPDIR)/testsolvercallbackcert.Po

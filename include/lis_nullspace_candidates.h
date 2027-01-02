@@ -251,7 +251,8 @@ LIS_INT lis_solver_copy_nullspace_vector(
  * lis_solver_prepare_amg_coarse_basis(). Geometry as for
  * lis_solver_prepare_amg_rigid_body_basis().
  *
- * part[A->n] labels the part of every equation, negative: none. Labels need not be
+ * part[A->n] labels the part of every equation. A negative label skips the equation
+ * and its geometry. Labels need not be
  * consecutive. NULL means one part. A mode is zero outside its part, and rotations refer
  * to the center of the part. Modes that vanish or depend on others of the part are left
  * out, e.g. the rotation of a single node. The modes of a part are orthonormal.

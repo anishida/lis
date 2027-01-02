@@ -263,6 +263,8 @@ lis_solver_set_option_replace(
     solver->mfamg_vcycle_smooth_steps = fresh->mfamg_vcycle_smooth_steps;
     solver->mfamg_smoothed_aggregation = fresh->mfamg_smoothed_aggregation;
     solver->projected_maxiter = fresh->projected_maxiter;
+    solver->sequence_residual_restarts = fresh->sequence_residual_restarts;
+    solver->sequence_backward_error = fresh->sequence_backward_error;
     solver->mfamg_sa_refresh = fresh->mfamg_sa_refresh;
     solver->mfamg_sa_fp32 = fresh->mfamg_sa_fp32;
     solver->mfamg_deep_sibling_merge = fresh->mfamg_deep_sibling_merge;
@@ -401,7 +403,9 @@ lis_solver_set_option_replace_if_changed(
     if(!different && (solver->mfamg_sa_refresh!=fresh->mfamg_sa_refresh ||
                       solver->mfamg_sa_fp32!=fresh->mfamg_sa_fp32 ||
                       solver->mfamg_terminal_spai!=fresh->mfamg_terminal_spai ||
-                      solver->projected_maxiter!=fresh->projected_maxiter))
+                      solver->projected_maxiter!=fresh->projected_maxiter ||
+                      solver->sequence_residual_restarts!=fresh->sequence_residual_restarts ||
+                      solver->sequence_backward_error!=fresh->sequence_backward_error))
         different = LIS_TRUE;
     if(!different && solver->mfamg_deep_sibling_merge!=fresh->mfamg_deep_sibling_merge)
         different = LIS_TRUE;
