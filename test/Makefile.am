@@ -435,6 +435,12 @@ testfeanewton_SOURCES = testfeanewton.c
 testfeanewton_LDADD = $(LDADD) -lm
 TESTS += testfeanewton$(EXEEXT)
 
+# Rigid body modes of several parts and their classification.
+test_PROGRAMS += testrigidbody
+testrigidbody_SOURCES = testrigidbody.c
+testrigidbody_LDADD = $(LDADD) -lm
+TESTS += testrigidbody$(EXEEXT)
+
 # KKT preconditioner with smoothed aggregation for the primal block.
 test_PROGRAMS += testkkt
 testkkt_SOURCES = testkkt.c
