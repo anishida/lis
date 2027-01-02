@@ -109,13 +109,13 @@ libmatrix_la_LIBADD =
 am_libmatrix_la_OBJECTS = lis_matrix.lo lis_condense_core.lo \
 	lis_condense_lis.lo lis_matrix_split_view.lo \
 	lis_matrix_materialize.lo lis_matrix_operator.lo \
-	lis_matrix_split_view_i64.lo lis_matrix_bsc.lo \
-	lis_matrix_bsr.lo lis_matrix_csc.lo lis_matrix_coo.lo \
-	lis_matrix_csr.lo lis_matrix_dia.lo lis_matrix_diag.lo \
-	lis_matrix_dns.lo lis_matrix_ell.lo lis_matrix_graph.lo \
-	lis_matrix_ilu.lo lis_matrix_jad.lo lis_matrix_mpi.lo \
-	lis_matrix_msr.lo lis_matrix_ops.lo lis_matrix_rco.lo \
-	lis_matrix_vbr.lo
+	lis_matrix_split_view_i64.lo lis_matrix_split_columns.lo \
+	lis_matrix_bsc.lo lis_matrix_bsr.lo lis_matrix_csc.lo \
+	lis_matrix_coo.lo lis_matrix_csr.lo lis_matrix_dia.lo \
+	lis_matrix_diag.lo lis_matrix_dns.lo lis_matrix_ell.lo \
+	lis_matrix_graph.lo lis_matrix_ilu.lo lis_matrix_jad.lo \
+	lis_matrix_mpi.lo lis_matrix_msr.lo lis_matrix_ops.lo \
+	lis_matrix_rco.lo lis_matrix_vbr.lo
 libmatrix_la_OBJECTS = $(am_libmatrix_la_OBJECTS)
 AM_V_lt = $(am__v_lt_@AM_V@)
 am__v_lt_ = $(am__v_lt_@AM_DEFAULT_V@)
@@ -149,6 +149,7 @@ am__depfiles_remade = ./$(DEPDIR)/lis_condense_core.Plo \
 	./$(DEPDIR)/lis_matrix_mpi.Plo ./$(DEPDIR)/lis_matrix_msr.Plo \
 	./$(DEPDIR)/lis_matrix_operator.Plo \
 	./$(DEPDIR)/lis_matrix_ops.Plo ./$(DEPDIR)/lis_matrix_rco.Plo \
+	./$(DEPDIR)/lis_matrix_split_columns.Plo \
 	./$(DEPDIR)/lis_matrix_split_view.Plo \
 	./$(DEPDIR)/lis_matrix_split_view_i64.Plo \
 	./$(DEPDIR)/lis_matrix_vbr.Plo
@@ -355,7 +356,7 @@ lis_condense_internal.h \
 lis_matrix_split_view.c \
 lis_matrix_materialize.c \
 lis_matrix_operator.c \
-lis_matrix_split_view_i64.c \
+lis_matrix_split_view_i64.c lis_matrix_split_columns.c \
 lis_matrix_bsc.c \
 lis_matrix_bsr.c \
 lis_matrix_csc.c \
@@ -374,6 +375,7 @@ lis_matrix_ops.c \
 lis_matrix_rco.c \
 lis_matrix_vbr.c           
 
+EXTRA_DIST = lis_matrix_split_columns.inc
 AM_CFLAGS = -I$(top_srcdir)/include $(ILIBS)
 CLEANFILES = *.il
 PPF77COMPILE = $(F77) $(AMDEFS) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) \
@@ -463,6 +465,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matrix_operator.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matrix_ops.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matrix_rco.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matrix_split_columns.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matrix_split_view.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matrix_split_view_i64.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/lis_matrix_vbr.Plo@am__quote@ # am--include-marker
@@ -647,6 +650,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/lis_matrix_operator.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_ops.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_rco.Plo
+	-rm -f ./$(DEPDIR)/lis_matrix_split_columns.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_split_view.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_split_view_i64.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_vbr.Plo
@@ -716,6 +720,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/lis_matrix_operator.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_ops.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_rco.Plo
+	-rm -f ./$(DEPDIR)/lis_matrix_split_columns.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_split_view.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_split_view_i64.Plo
 	-rm -f ./$(DEPDIR)/lis_matrix_vbr.Plo

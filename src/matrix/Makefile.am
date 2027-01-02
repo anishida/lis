@@ -6,7 +6,7 @@ lis_condense_internal.h \
 lis_matrix_split_view.c \
 lis_matrix_materialize.c \
 lis_matrix_operator.c \
-lis_matrix_split_view_i64.c \
+lis_matrix_split_view_i64.c lis_matrix_split_columns.c \
 lis_matrix_bsc.c \
 lis_matrix_bsr.c \
 lis_matrix_csc.c \
@@ -24,6 +24,8 @@ lis_matrix_msr.c \
 lis_matrix_ops.c \
 lis_matrix_rco.c \
 lis_matrix_vbr.c           
+
+EXTRA_DIST = lis_matrix_split_columns.inc
 
 AM_CFLAGS = -I$(top_srcdir)/include $(ILIBS)
 CLEANFILES = *.il

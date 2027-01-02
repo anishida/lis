@@ -172,19 +172,20 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusercgerrors$(EXEEXT) testfgmresprojected$(EXEEXT) \
 	testmfamgvcycle$(EXEEXT) testmfamgsmoothed$(EXEEXT) \
 	testfeanewton$(EXEEXT) testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
-	testsequenceblock$(EXEEXT) testsequencerestart$(EXEEXT) \
-	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
-	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testcondensedelasticity$(EXEEXT) testilutras$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
-	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
-	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
-	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
-	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
-	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
-	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
+	testsplitcolumns$(EXEEXT) testsequenceblock$(EXEEXT) \
+	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
+	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testcondensedelasticity$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testuserbicgstabl$(EXEEXT) \
+	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
+	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
+	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
+	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
+	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
+	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
+	testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -1076,6 +1077,9 @@ testsolveroptionreplace_OBJECTS =  \
 	$(am_testsolveroptionreplace_OBJECTS)
 testsolveroptionreplace_LDADD = $(LDADD)
 testsolveroptionreplace_DEPENDENCIES =
+am_testsplitcolumns_OBJECTS = testsplitcolumns.$(OBJEXT)
+testsplitcolumns_OBJECTS = $(am_testsplitcolumns_OBJECTS)
+testsplitcolumns_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am_testsplitview_OBJECTS = testsplitview.$(OBJEXT)
 testsplitview_OBJECTS = $(am_testsplitview_OBJECTS)
 testsplitview_LDADD = $(LDADD)
@@ -1386,7 +1390,8 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/testsolvercapabilities.Po \
 	./$(DEPDIR)/testsolvermonitor.Po \
 	./$(DEPDIR)/testsolveroptionreplace.Po \
-	./$(DEPDIR)/testsplitview.Po ./$(DEPDIR)/testsplitviewi64.Po \
+	./$(DEPDIR)/testsplitcolumns.Po ./$(DEPDIR)/testsplitview.Po \
+	./$(DEPDIR)/testsplitviewi64.Po \
 	./$(DEPDIR)/testsplitviewreal64.Po \
 	./$(DEPDIR)/testsymmdiagguard.Po ./$(DEPDIR)/testthreads.Po \
 	./$(DEPDIR)/testuser.Po ./$(DEPDIR)/testuserbicgadjoint.Po \
@@ -1555,16 +1560,16 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
-	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
-	$(testsplitviewi64_SOURCES) $(testsplitviewreal64_SOURCES) \
-	$(testsymmdiagguard_SOURCES) $(testthreads_SOURCES) \
-	$(testuser_SOURCES) $(testuserbicgadjoint_SOURCES) \
-	$(testuserbicgerrors_SOURCES) $(testuserbicgsafe_SOURCES) \
-	$(testuserbicgstabl_SOURCES) $(testusercgerrors_SOURCES) \
-	$(testusercomplexadjoint_SOURCES) $(testusercrcomplex_SOURCES) \
-	$(testusercrserrors_SOURCES) $(testusercsrbounds_SOURCES) \
-	$(testusereigencgcr_SOURCES) $(testusereigeninverse_SOURCES) \
-	$(testusereigenpower_SOURCES) \
+	$(testsolveroptionreplace_SOURCES) $(testsplitcolumns_SOURCES) \
+	$(testsplitview_SOURCES) $(testsplitviewi64_SOURCES) \
+	$(testsplitviewreal64_SOURCES) $(testsymmdiagguard_SOURCES) \
+	$(testthreads_SOURCES) $(testuser_SOURCES) \
+	$(testuserbicgadjoint_SOURCES) $(testuserbicgerrors_SOURCES) \
+	$(testuserbicgsafe_SOURCES) $(testuserbicgstabl_SOURCES) \
+	$(testusercgerrors_SOURCES) $(testusercomplexadjoint_SOURCES) \
+	$(testusercrcomplex_SOURCES) $(testusercrserrors_SOURCES) \
+	$(testusercsrbounds_SOURCES) $(testusereigencgcr_SOURCES) \
+	$(testusereigeninverse_SOURCES) $(testusereigenpower_SOURCES) \
 	$(testusereigenprojection_SOURCES) \
 	$(testusereigenrqiguard_SOURCES) \
 	$(testusereigenstatus_SOURCES) \
@@ -1685,16 +1690,16 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(testsolvercallbackcert_SOURCES) \
 	$(testsolvercallbackpaths_SOURCES) \
 	$(testsolvercapabilities_SOURCES) $(testsolvermonitor_SOURCES) \
-	$(testsolveroptionreplace_SOURCES) $(testsplitview_SOURCES) \
-	$(testsplitviewi64_SOURCES) $(testsplitviewreal64_SOURCES) \
-	$(testsymmdiagguard_SOURCES) $(testthreads_SOURCES) \
-	$(testuser_SOURCES) $(testuserbicgadjoint_SOURCES) \
-	$(testuserbicgerrors_SOURCES) $(testuserbicgsafe_SOURCES) \
-	$(testuserbicgstabl_SOURCES) $(testusercgerrors_SOURCES) \
-	$(testusercomplexadjoint_SOURCES) $(testusercrcomplex_SOURCES) \
-	$(testusercrserrors_SOURCES) $(testusercsrbounds_SOURCES) \
-	$(testusereigencgcr_SOURCES) $(testusereigeninverse_SOURCES) \
-	$(testusereigenpower_SOURCES) \
+	$(testsolveroptionreplace_SOURCES) $(testsplitcolumns_SOURCES) \
+	$(testsplitview_SOURCES) $(testsplitviewi64_SOURCES) \
+	$(testsplitviewreal64_SOURCES) $(testsymmdiagguard_SOURCES) \
+	$(testthreads_SOURCES) $(testuser_SOURCES) \
+	$(testuserbicgadjoint_SOURCES) $(testuserbicgerrors_SOURCES) \
+	$(testuserbicgsafe_SOURCES) $(testuserbicgstabl_SOURCES) \
+	$(testusercgerrors_SOURCES) $(testusercomplexadjoint_SOURCES) \
+	$(testusercrcomplex_SOURCES) $(testusercrserrors_SOURCES) \
+	$(testusercsrbounds_SOURCES) $(testusereigencgcr_SOURCES) \
+	$(testusereigeninverse_SOURCES) $(testusereigenpower_SOURCES) \
 	$(testusereigenprojection_SOURCES) \
 	$(testusereigenrqiguard_SOURCES) \
 	$(testusereigenstatus_SOURCES) \
@@ -2350,21 +2355,21 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testfgmresprojected$(EXEEXT) testmfamgvcycle$(EXEEXT) \
 	testmfamgsmoothed$(EXEEXT) testfeanewton$(EXEEXT) \
 	testrigidbody$(EXEEXT) testkkt$(EXEEXT) \
-	testsequenceblock$(EXEEXT) testsequencerestart$(EXEEXT) \
-	testbuckling$(EXEEXT) testmfamgfineagg$(EXEEXT) \
-	testmfamgdeepmerge$(EXEEXT) testmfamgilutp$(EXEEXT) \
-	testcondensedelasticity$(EXEEXT) testilutras$(EXEEXT) \
-	testcondense_core$(EXEEXT) testcomposite_core$(EXEEXT) \
-	testcondense_lis$(EXEEXT) testcondense_oom$(EXEEXT) \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh testuserbicgstabl$(EXEEXT) \
-	testusercrcomplex$(EXEEXT) testusercrserrors$(EXEEXT) \
-	testuserfgcrodrerrors$(EXEEXT) testusergcrodrerrors$(EXEEXT) \
-	testusergmreserrors$(EXEEXT) testusergpbic$(EXEEXT) \
-	testuseridrcallback$(EXEEXT) testuserorthominerrors$(EXEEXT) \
-	testusertfqmrcallback$(EXEEXT) testusereigencgcr$(EXEEXT) \
-	testusereigeninverse$(EXEEXT) testusereigenpower$(EXEEXT) \
-	testusereigenprojection$(EXEEXT) \
+	testsplitcolumns$(EXEEXT) testsequenceblock$(EXEEXT) \
+	testsequencerestart$(EXEEXT) testbuckling$(EXEEXT) \
+	testmfamgfineagg$(EXEEXT) testmfamgdeepmerge$(EXEEXT) \
+	testmfamgilutp$(EXEEXT) testcondensedelasticity$(EXEEXT) \
+	testilutras$(EXEEXT) testcondense_core$(EXEEXT) \
+	testcomposite_core$(EXEEXT) testcondense_lis$(EXEEXT) \
+	testcondense_oom$(EXEEXT) testca_mfamg_ilutp.sh \
+	testca_mfamg_profiles.sh testcondense_differential.sh \
+	testuserbicgstabl$(EXEEXT) testusercrcomplex$(EXEEXT) \
+	testusercrserrors$(EXEEXT) testuserfgcrodrerrors$(EXEEXT) \
+	testusergcrodrerrors$(EXEEXT) testusergmreserrors$(EXEEXT) \
+	testusergpbic$(EXEEXT) testuseridrcallback$(EXEEXT) \
+	testuserorthominerrors$(EXEEXT) testusertfqmrcallback$(EXEEXT) \
+	testusereigencgcr$(EXEEXT) testusereigeninverse$(EXEEXT) \
+	testusereigenpower$(EXEEXT) testusereigenprojection$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
@@ -2427,6 +2432,8 @@ testrigidbody_SOURCES = testrigidbody.c
 testrigidbody_LDADD = $(LDADD) -lm
 testkkt_SOURCES = testkkt.c
 testkkt_LDADD = $(LDADD) -lm
+testsplitcolumns_SOURCES = testsplitcolumns.c
+testsplitcolumns_LDADD = $(LDADD) -lm
 testsequenceblock_SOURCES = testsequenceblock.c
 testsequenceblock_LDADD = $(LDADD) -lm
 testsequencerestart_SOURCES = testsequencerestart.c
@@ -3393,6 +3400,10 @@ testsolveroptionreplace$(EXEEXT): $(testsolveroptionreplace_OBJECTS) $(testsolve
 	@rm -f testsolveroptionreplace$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testsolveroptionreplace_OBJECTS) $(testsolveroptionreplace_LDADD) $(LIBS)
 
+testsplitcolumns$(EXEEXT): $(testsplitcolumns_OBJECTS) $(testsplitcolumns_DEPENDENCIES) $(EXTRA_testsplitcolumns_DEPENDENCIES) 
+	@rm -f testsplitcolumns$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(testsplitcolumns_OBJECTS) $(testsplitcolumns_LDADD) $(LIBS)
+
 testsplitview$(EXEEXT): $(testsplitview_OBJECTS) $(testsplitview_DEPENDENCIES) $(EXTRA_testsplitview_DEPENDENCIES) 
 	@rm -f testsplitview$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(testsplitview_OBJECTS) $(testsplitview_LDADD) $(LIBS)
@@ -3763,6 +3774,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvercapabilities.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolvermonitor.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsolveroptionreplace.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitcolumns.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitview.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitviewi64.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testsplitviewreal64.Po@am__quote@ # am--include-marker
@@ -5033,6 +5045,13 @@ testkkt.log: testkkt$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+testsplitcolumns.log: testsplitcolumns$(EXEEXT)
+	@p='testsplitcolumns$(EXEEXT)'; \
+	b='testsplitcolumns'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 testsequenceblock.log: testsequenceblock$(EXEEXT)
 	@p='testsequenceblock$(EXEEXT)'; \
 	b='testsequenceblock'; \
@@ -5574,6 +5593,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/testsolvercapabilities.Po
 	-rm -f ./$(DEPDIR)/testsolvermonitor.Po
 	-rm -f ./$(DEPDIR)/testsolveroptionreplace.Po
+	-rm -f ./$(DEPDIR)/testsplitcolumns.Po
 	-rm -f ./$(DEPDIR)/testsplitview.Po
 	-rm -f ./$(DEPDIR)/testsplitviewi64.Po
 	-rm -f ./$(DEPDIR)/testsplitviewreal64.Po
@@ -5832,6 +5852,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/testsolvercapabilities.Po
 	-rm -f ./$(DEPDIR)/testsolvermonitor.Po
 	-rm -f ./$(DEPDIR)/testsolveroptionreplace.Po
+	-rm -f ./$(DEPDIR)/testsplitcolumns.Po
 	-rm -f ./$(DEPDIR)/testsplitview.Po
 	-rm -f ./$(DEPDIR)/testsplitviewi64.Po
 	-rm -f ./$(DEPDIR)/testsplitviewreal64.Po
