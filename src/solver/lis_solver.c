@@ -4568,7 +4568,7 @@ lis_solver_sequence_retryable(LIS_SOLVER solver)
 
 /* Normwise backward error in the infinity norm (Rigal and Gaches):
  * ||b-A*x|| / (||A||*||x|| + ||b||). Negative if it cannot be computed. */
-LIS_REAL lis_sequence_backward_error_internal(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x)
+static LIS_REAL lis_sequence_backward_error(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x)
 {
     LIS_VECTOR r=NULL;
     LIS_REAL rn=0,an=0,xn=0,bn=0,eta=-1;
@@ -4608,7 +4608,7 @@ static LIS_INT lis_sequence_check(LIS_MATRIX A,LIS_MATRIX P,LIS_VECTOR b,LIS_VEC
        (solver->retcode==LIS_MAXITER || solver->retcode==LIS_BREAKDOWN) &&
        lis_sequence_retry_target(solver,A,P))
     {
-        LIS_REAL eta=lis_sequence_backward_error_internal(A,b,x);
+        LIS_REAL eta=lis_sequence_backward_error(A,b,x);
         if(eta>=0 && eta<=solver->sequence_backward_error)
         {
             solver->retcode=LIS_SUCCESS;

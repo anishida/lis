@@ -6,6 +6,10 @@ They are intended for real-double non-MPI CSR problems. The catalogue
 is deliberately algebraic, not tied to an FE package. Start with one
 OpenMP thread. They are not a contact algorithm or a Newton solver.
 
+For structural tangents, [the multi-step solver example](FEA_SOLVE.md) shows
+how to combine static condensation, MFAMG, Jacobi CG and bounded ILUTP while
+checking the solution against the original system.
+
 ## Build and regression
 
 From the repository root, after configuring and building LIS:

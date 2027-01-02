@@ -36,6 +36,9 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              include/lis_matrix_split_view.h \
              doc/vector-mfamg.md \
              examples/fea_quickstart/ADVANCED.md \
+             examples/fea_quickstart/FEA_SOLVE.md \
+             examples/fea_quickstart/fea_solve.c \
+             examples/fea_quickstart/fea_solve.h \
              examples/fea_quickstart/CONTACT.md \
              examples/fea_quickstart/PAIR_JACOBI.md \
              examples/fea_quickstart/fea_pair_jacobi.h \
