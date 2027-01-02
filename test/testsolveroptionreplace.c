@@ -717,7 +717,7 @@ static int check_fea_profile_selection(void)
     out.profile=-77;
     out.reason="sentinel";
     out.options="sentinel";
-    in.requested=LIS_FEA_PROFILE_AUTO_V5+1;
+    in.requested=LIS_FEA_PROFILE_AUTO_V6+1;
     FEA_CHECK(lis_fea_select_profile(&in,&out)==LIS_ERR_ILL_ARG &&
               out.profile==-77);
     in.requested=-1;
@@ -747,7 +747,7 @@ static int check_fea_profile_selection(void)
     FEA_INVALID(analysis,-1);
     FEA_INVALID(analysis,LIS_FEA_ANALYSIS_LINEAR_STRUCTURE+1);
     FEA_INVALID(contact,-1);
-    FEA_INVALID(contact,LIS_FEA_CONTACT_OTHER+1);
+    FEA_INVALID(contact,LIS_FEA_CONTACT_FRICTION+1);
     FEA_INVALID(explicit_options,2);
     FEA_INVALID(symmetric_psd,2);
     FEA_INVALID(cpu_serial_fp64_csr,2);
@@ -810,6 +810,58 @@ static int check_replaced_extra_options(void)
     return failures!=0;
 }
 #undef CHECK
+
+/* AUTO_V6: FGMRES for the unsymmetric tangent of contact with friction. */
+static int check_fea_profile_friction(void)
+{
+    LIS_FEA_PROFILE_INPUT in={0};
+    LIS_FEA_PROFILE_INPUT_V5 in5={0};
+    LIS_FEA_PROFILE_DECISION old,out;
+    LIS_FEA_PROFILE_DECISION_V5 out5;
+    LIS_SOLVER s=NULL;
+    LIS_INT changed;
+    int k,failed=1;
+#define V6_CHECK(e) do { if(!(e)){fprintf(stderr,"FEA V6 failure line %d: %s\n",__LINE__,#e);goto done;} } while(0)
+    in.struct_size=sizeof(in);in.analysis=LIS_FEA_ANALYSIS_NONLINEAR_STRUCTURE;
+    in.n=100;in.basis_count=6;in.cpu_serial_fp64_csr=1;
+    /* the other classes decide as with AUTO_V4 */
+    for(k=0;k<16;k++){
+        in.contact=k&3;in.symmetric_psd=k>>2&1;in.basis_count=k&8?6:5;
+        in.requested=LIS_FEA_PROFILE_AUTO_V4;
+        V6_CHECK(!lis_fea_select_profile(&in,&old));
+        in.requested=LIS_FEA_PROFILE_AUTO_V6;
+        V6_CHECK(!lis_fea_select_profile(&in,&out) && out.profile==old.profile &&
+                 out.options==old.options && !strcmp(out.reason,old.reason));
+    }
+    in.contact=LIS_FEA_CONTACT_FRICTION;in.symmetric_psd=0;in.basis_count=6;
+    for(in.requested=LIS_FEA_PROFILE_AUTO_V2;in.requested<LIS_FEA_PROFILE_AUTO_V6;in.requested++)
+        V6_CHECK(!lis_fea_select_profile(&in,&out) && !out.options &&
+                 !strcmp(out.reason,LIS_FEA_REASON_CONTACT_CLASS));
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE) || defined(_LONG__LONG)
+    V6_CHECK(!lis_fea_select_profile(&in,&out) && !out.options && !strcmp(out.reason,LIS_FEA_REASON_BUILD));
+#else
+    V6_CHECK(!lis_fea_select_profile(&in,&out) && out.profile==LIS_FEA_PROFILE_MFAMG_SA_FGMRES &&
+             !strcmp(out.reason,LIS_FEA_REASON_FRICTION_CONTACT));
+    V6_CHECK(!lis_solver_create(&s) &&
+             !lis_solver_set_option_replace_if_changed(out.options,s,&changed) && changed);
+    V6_CHECK(s->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGMRES && s->options[LIS_OPTIONS_RESTART]==60 &&
+             s->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG && s->mfamg_smoothed_aggregation==2 &&
+             s->mfamg_block_size==3 && s->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B);
+    in5.struct_size=sizeof(in5);in5.common=in;
+    V6_CHECK(!lis_fea_select_profile_v5(&in5,&out5) && out5.profile==out.profile && !strcmp(out5.options,out.options));
+    in.symmetric_psd=1;
+    V6_CHECK(!lis_fea_select_profile(&in,&out) && out.profile==LIS_FEA_PROFILE_MFAMG_SA &&
+             !strcmp(out.reason,LIS_FEA_REASON_FRICTION_CONTACT) && strstr(out.options,"-i cg "));
+    in.symmetric_psd=0;in.basis_count=5;
+    V6_CHECK(!lis_fea_select_profile(&in,&out) && !out.options && !strcmp(out.reason,LIS_FEA_REASON_AMG_BASIS));
+#endif
+    failed=0;
+done:
+#undef V6_CHECK
+    (void)in5;(void)out5;(void)changed;
+    if(s)lis_solver_destroy(s);
+    return failed;
+}
 
 /* V5 is a separately sized ABI and must not silently apply CG to KKT. */
 static int check_fea_profile_v5(void)
@@ -1299,6 +1351,7 @@ int main(int argc, char **argv)
     failed |= check_replaced_extra_options();
     failed |= check_fea_profile_selection();
     failed |= check_fea_profile_v5();
+    failed |= check_fea_profile_friction();
 
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);
