@@ -447,6 +447,12 @@ testsequenceblock_SOURCES = testsequenceblock.c
 testsequenceblock_LDADD = $(LDADD) -lm
 TESTS += testsequenceblock$(EXEEXT)
 
+# Restarts from the true residual and acceptance by backward error.
+test_PROGRAMS += testsequencerestart
+testsequencerestart_SOURCES = testsequencerestart.c
+testsequencerestart_LDADD = $(LDADD) -lm
+TESTS += testsequencerestart$(EXEEXT)
+
 # Buckling factors and natural frequencies.
 test_PROGRAMS += testbuckling
 testbuckling_SOURCES = testbuckling.c
